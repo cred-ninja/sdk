@@ -17,7 +17,7 @@
  * - 9afac5e the pinned hash could not tell two columns swapped.
  * - CHANGELOG 2.0.0 "Added: tamper-evident audit log; receipts name their
  *   issuer": the contract the points above are held to.
- * - aaf5ab7 (found by the first property here) a lone UTF-16 surrogate in a
+ * - This change (found by the first property here): a lone UTF-16 surrogate in a
  *   text column was hashed as written but stored as U+FFFD, so an untouched
  *   log reported tampering at that entry.
  */
