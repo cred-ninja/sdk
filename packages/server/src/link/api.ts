@@ -114,8 +114,6 @@ export function requireLinkClient(ctx: LinkContext) {
   };
 }
 
-// ── Views ────────────────────────────────────────────────────────────────────
-
 export function connectionView(connection: Connection, grant: ClientGrant | null): LinkConnectionView {
   const view: LinkConnectionView = {
     connection_id: connection.id,
@@ -157,8 +155,6 @@ function permissionView(permission: LinkPermission): LinkPermissionView {
     updated_at: permission.updatedAt,
   };
 }
-
-// ── Pushed authorization request ─────────────────────────────────────────────
 
 type PushOutcome =
   | { ok: true; response: ParResponse }
@@ -254,7 +250,6 @@ export async function pushAuthorizationRequest(ctx: LinkContext, client: LinkCli
     return { ok: true, response: { request_uri, expires_in: LINK_TRANSACTION_TTL_SECONDS } };
   }
 
-  // update and reauth: the connection must belong to (client, subject).
   if (typeof body.connection_id !== 'string' || !isConnectionId(body.connection_id)) return { ok: false, opaque: true };
   const connection = await ctx.store.getSubjectConnection({
     client_id: client.client_id,
@@ -326,8 +321,6 @@ export async function handlePar(ctx: LinkContext, req: Request, res: Response): 
     sendLinkError(req, res, 500, 'server_error');
   }
 }
-
-// ── Connection management ────────────────────────────────────────────────────
 
 async function ownedConnection(ctx: LinkContext, req: Request): Promise<Connection | null> {
   const id = req.params.id;
@@ -415,8 +408,6 @@ export async function handleActivate(ctx: LinkContext, req: Request, res: Respon
     now: nowIso(),
   });
   if (!claim.ok) {
-    // The store already ended the transaction (and revoked what it created)
-    // on expiry or a subject mismatch; the staged tokens go too.
     if ('transaction' in claim) await cleanupEndedTransaction(ctx, claim.transaction);
     sendOpaqueFailure(req, res);
     return;
@@ -435,20 +426,10 @@ export async function handleActivate(ctx: LinkContext, req: Request, res: Respon
       metadata: { reason: 'activate', connection_id: connectionId, client_id: client.client_id, tid: tx.tid },
     });
   } catch {
-    // Nothing changed; the claimed transaction ends at expiry through the sweep.
     sendOpaqueFailure(req, res);
     return;
   }
 
-  // All inside the connection's token lock, in this order: the database
-  // commit, the token move, the permission intersect (onGrantUpdated, for
-  // every activation of an existing grant, with the true previous scopes
-  // and the grant re-read under the lock), then the settle, only if the
-  // intersect succeeded. A failed or interrupted intersect leaves the
-  // transaction unsettled, so the startup heal runs it again. A refresh
-  // either finishes entirely before the activation or starts after the new
-  // tokens are in place. Cleanup that needs the same lock, and onActivate
-  // (permission writes only, no tokens), run after the lock is released.
   type ActivationStep =
     | { kind: 'refused'; storeEnded: boolean }
     | { kind: 'tokens_failed'; connection: Connection; createsConnection: boolean; markedReauth: boolean; intersected: boolean }
@@ -473,10 +454,6 @@ export async function handleActivate(ctx: LinkContext, req: Request, res: Respon
     try {
       activated = await ctx.store.commitActivation({ tid: tx.tid, now: nowIso() });
     } catch (error) {
-      // Refusals the store already ended the transaction for. grant_changed:
-      // the grant's scopes differ from what the confirmation screen showed
-      // (a narrow, a provider scope reduction or another activation since);
-      // a status change alone never refuses.
       const storeEnded = error instanceof LinkStoreError
         && (error.code === 'activation_superseded' || error.code === 'connection_unavailable' || error.code === 'grant_changed');
       if (!storeEnded) {
@@ -491,8 +468,6 @@ export async function handleActivate(ctx: LinkContext, req: Request, res: Respon
       moved = false;
     }
     if (!moved) {
-      // The database says active but the tokens did not move: never leave an
-      // active connection without (or with the wrong) tokens.
       const marked = await ctx.store.setConnectionStatus({
         connection_id: activated.connection.id,
         status: 'needs_reauth',
@@ -502,9 +477,6 @@ export async function handleActivate(ctx: LinkContext, req: Request, res: Respon
       if (marked) {
         ctx.quarantine.delete(activated.connection.id);
       } else {
-        // Still reads as active on its old tokens: hand out nothing for it in
-        // this process (no refresh either, which could rewrite the row), so
-        // the next start can revert it. Added before the lock is released.
         ctx.quarantine.add(activated.connection.id);
       }
       const intersected = await intersect(activated.previous_grant_scopes, activated.grant);
@@ -516,25 +488,19 @@ export async function handleActivate(ctx: LinkContext, req: Request, res: Respon
         intersected,
       };
     }
-    // The tokens moved: whatever quarantined this connection is resolved.
     ctx.quarantine.delete(activated.connection.id);
     if (!(await intersect(activated.previous_grant_scopes, activated.grant))) {
       return { kind: 'hook_failed', connection: activated.connection, grant: activated.grant, previous: activated.previous_grant_scopes };
     }
-    // The move and the intersect finished: mark it settled so the startup
-    // heal leaves it alone. If this write is lost, the heal finds the tokens
-    // moved, runs the intersect again and settles it.
     await ctx.store.settleActivation({ tid: tx.tid, now: nowIso() }).catch(() => false);
     return { kind: 'ok', connection: activated.connection, grant: activated.grant, previous: activated.previous_grant_scopes };
   });
 
   if (step.kind === 'refused') {
     if (step.storeEnded) {
-      // The store ended the transaction and revoked the pending rows it created.
       const ended = await ctx.store.getTransaction(tx.tid);
       if (ended) await cleanupEndedTransaction(ctx, ended);
     } else {
-      // Nothing changed in the store; end the claimed transaction.
       const ended = await ctx.store.endTransaction({ tid: tx.tid, outcome: 'failed', error: 'server_error', now: nowIso() }).catch(() => null);
       if (ended) await cleanupEndedTransaction(ctx, ended);
     }
@@ -543,18 +509,9 @@ export async function handleActivate(ctx: LinkContext, req: Request, res: Respon
   }
   if (step.kind === 'tokens_failed') {
     if (!step.markedReauth) {
-      // The needs_reauth write failed too: the connection may still be
-      // active on its old tokens under the new grant. Keep the staged copy
-      // and leave the transaction unsettled, so the startup heal finds
-      // staged differing from stored on an untouched connection and
-      // reverts it.
       sendOpaqueFailure(req, res);
       return;
     }
-    // Discard the staged tokens under the revocation rule. A connection this
-    // transaction created holds no tokens, so it does not block revocation;
-    // a live connection (update, reauth) does, since revoking the new token
-    // could end the whole authorization its old tokens still use.
     const staged = await ctx.secrets.getStaged(tx.tid).catch(() => null);
     if (staged && tx.provider) {
       await revokeAtProviderIfSafe(ctx, staged, {
@@ -565,18 +522,12 @@ export async function handleActivate(ctx: LinkContext, req: Request, res: Respon
       });
     }
     const deleted = await ctx.secrets.deleteStaged(tx.tid).then(() => true, () => false);
-    // Resolved in process (the connection is needs_reauth) once the staged
-    // copy is gone and the intersect ran; otherwise the startup heal
-    // finishes it.
     if (deleted && step.intersected) await ctx.store.settleActivation({ tid: tx.tid, now: nowIso() }).catch(() => false);
     sendOpaqueFailure(req, res);
     return;
   }
   const { connection, grant, previous } = step;
 
-  // The grant change is committed (also when the intersect failed), so the
-  // success record is written. The pending record already made this fail
-  // closed: a failure here is logged and does not change the response.
   try {
     writeGrantAudit(ctx, {
       action: 'update',
@@ -591,7 +542,6 @@ export async function handleActivate(ctx: LinkContext, req: Request, res: Respon
     console.error('[link] activation success audit failed', { tid: tx.tid, kind: error instanceof Error ? error.name : 'unknown' });
   }
   if (step.kind === 'hook_failed') {
-    // Same answer as any hook failure; the heal re-runs the intersect.
     sendOpaqueFailure(req, res);
     return;
   }
@@ -700,8 +650,6 @@ export async function handleRefreshConnection(ctx: LinkContext, req: Request, re
       return;
     }
     if (ctx.quarantine.has(connection.id)) {
-      // The row still says active, but this process will not use or refresh
-      // the connection, and the next start reverts it: report that.
       res.setHeader('Cache-Control', 'no-store');
       res.json({ connection_id: connection.id, status: 'needs_reauth', status_reason: 'reauth_required' });
       return;
@@ -776,8 +724,6 @@ export async function handleNarrowConnection(ctx: LinkContext, req: Request, res
     return;
   }
   const scopes = body.scopes;
-  // Every entry is checked in canonical form: an entry such as "/" is not
-  // blank but canonicalizes to nothing, and must not shrink the grant.
   if (!Array.isArray(scopes) || scopes.length === 0 || scopes.length > 64
     || !scopes.every((s) => typeof s === 'string' && s.length <= 256 && canonicalScope(s) !== '')) {
     sendLinkError(req, res, 400, 'invalid_scope', { message: 'scopes must be a non-empty list of scope strings; delete the connection to remove all access' });
@@ -819,10 +765,6 @@ export async function handleNarrowConnection(ctx: LinkContext, req: Request, res
     | { kind: 'ok'; grant: ClientGrant; removed: string[] };
   const step = await ctx.locks.run(connection.id, async (): Promise<NarrowStep> => {
     if (!changed) {
-      // Repair path: no write, no version change, no audit; intersect only,
-      // with the grant as it stands now (re-read under the lock). If the
-      // connection or grant moved since the checks above, the caller
-      // retries and the checks run again.
       const currentConnection = await ctx.store.getConnection(connection.id);
       const current = await ctx.store.getGrantForConnection(connection.id);
       if (!currentConnection || currentConnection.status !== 'active' || !current || current.status !== 'active'
@@ -856,8 +798,6 @@ export async function handleNarrowConnection(ctx: LinkContext, req: Request, res
     } catch {
       hookFailed = true;
     }
-    // The grant changed either way, so the success record is written; its
-    // failure is logged and does not abort (the pending record exists).
     try {
       writeGrantAudit(ctx, {
         action: 'update',
@@ -880,12 +820,9 @@ export async function handleNarrowConnection(ctx: LinkContext, req: Request, res
       sendLinkError(req, res, 500, 'server_error');
       return;
     case 'moved':
-      // The grant changed underneath this request: nothing else was written.
       sendLinkError(req, res, 503, 'temporarily_unavailable', { message: 'the grant changed; retry' });
       return;
     case 'hook_failed':
-      // The grant is narrowed (or unchanged); repeating the same request
-      // repairs the permission intersect.
       sendLinkError(req, res, 500, 'server_error', { message: 'retry the same request to finish' });
       return;
     case 'ok': {
@@ -894,7 +831,6 @@ export async function handleNarrowConnection(ctx: LinkContext, req: Request, res
         connection: connectionView(current, step.grant),
         changed,
         removed_scopes: step.removed,
-        // Narrowing never changes the provider token: say what enforces it.
         enforcement: narrowEnforcement(ctx.classifyBrokerCalls !== false, current, step.grant, changed ? step.removed : null),
       };
       res.setHeader('Cache-Control', 'no-store');
@@ -960,7 +896,6 @@ export async function handleSetPermission(ctx: LinkContext, req: Request, res: R
     sendLinkError(req, res, 400, 'invalid_request', { message: 'scopes must be a list of scope strings' });
     return;
   }
-  // Ownership first, so the audit trail never names foreign connections.
   const owned = await ctx.store.getClientConnection({ client_id: client.client_id, connection_id: id });
   if (!owned) {
     sendOpaqueFailure(req, res);
@@ -991,7 +926,6 @@ export async function handleSetPermission(ctx: LinkContext, req: Request, res: R
   });
   if (result.ok) {
     try {
-      // Granting is what ends a hold on this agent, on this connection only.
       const connection = await ctx.store.getConnection(id);
       if (connection) await ctx.vault.clearAgentRevocations([agentId], connection.provider, { userId: linkVaultUserId(id) });
       audit('success', { permission_id: result.permission.id });
@@ -1009,8 +943,6 @@ export async function handleSetPermission(ctx: LinkContext, req: Request, res: R
   }
   sendLinkError(req, res, result.status, result.error);
 }
-
-// ── Admin client registration ────────────────────────────────────────────────
 
 const REDIRECT_PARAM_KEYS = new Set<string>(Object.values(LINK_REDIRECT_PARAMS));
 
@@ -1080,8 +1012,6 @@ export async function handleAdminCreateClient(ctx: LinkContext, req: Request, re
   const bad = (message: string) => res.status(400).json({ error: 'invalid_request', message });
   const clientId = body.client_id === undefined ? `lc_${newSecret().replace(/[^A-Za-z0-9]/g, '').slice(0, 24)}` : body.client_id;
   if (!isLinkClientId(clientId)) return void bad('client_id is malformed');
-  // The display name identifies the app on the consent pages: required, and
-  // held to the theme appName rules (no control, invisible or bidi characters).
   const name = typeof body.name === 'string' ? sanitizeLinkTheme({ appName: body.name }).appName : undefined;
   if (!name || name !== body.name) {
     return void bad('name is required: printable text of at most 64 characters, no invisible or bidirectional characters, no surrounding spaces');

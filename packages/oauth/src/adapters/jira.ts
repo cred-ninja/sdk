@@ -18,7 +18,6 @@ export class JiraAdapter extends BaseServiceAdapter {
   readonly slug = 'jira';
   readonly authorizationUrl = 'https://auth.atlassian.com/authorize';
   readonly tokenUrl = 'https://auth.atlassian.com/oauth/token';
-  // Atlassian does not provide a standard OAuth revocation endpoint
   readonly revocationUrl: string | null = null;
 
   readonly scopeSeparator = ' ';
@@ -31,7 +30,6 @@ export class JiraAdapter extends BaseServiceAdapter {
     url.searchParams.set('redirect_uri', params.redirectUri);
     url.searchParams.set('response_type', 'code');
     url.searchParams.set('state', params.state);
-    // Atlassian requires audience and prompt params
     url.searchParams.set('audience', 'api.atlassian.com');
     url.searchParams.set('prompt', 'consent');
 

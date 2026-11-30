@@ -43,8 +43,6 @@ func main() {
 				Keys []map[string]any `json:"keys"`
 			}
 			must(json.Unmarshal(raw, &jwks))
-			// Cred loads only keys whose JWK "use" is configured; minispire's
-			// JWT bundle carries none, so the out-of-band copy names it.
 			for _, k := range jwks.Keys {
 				k["use"] = "wit-svid"
 			}
@@ -63,8 +61,6 @@ func main() {
 		c := cofide.NewClient()
 		req, err := http.NewRequest(http.MethodGet, os.Args[2], nil)
 		must(err)
-		// Do prints the request and response headers, then fails when the
-		// response carries no WIT signature (Cred does not sign responses).
 		resp, err := c.Do(req)
 		if err != nil {
 			fmt.Printf("client error: %v\n", err)

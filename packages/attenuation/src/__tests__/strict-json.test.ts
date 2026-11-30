@@ -29,7 +29,7 @@ describe('parseStrictJson', () => {
     expect(codeOf('{"del_depth":0,"del_depth":0}')).toBe('duplicate_member');
     expect(codeOf('{"a":{"x":1,"x":2}}')).toBe('duplicate_member');
     expect(codeOf('[{"k":1},{"k":2,"k":3}]')).toBe('duplicate_member');
-    expect(codeOf('{"a":1,"b":{"a":2}}')).toBeNull(); // same name in different objects is fine
+    expect(codeOf('{"a":1,"b":{"a":2}}')).toBeNull();
   });
 
   it('rejects integers outside the binary64 exact range without rounding', () => {
@@ -38,7 +38,6 @@ describe('parseStrictJson', () => {
     expect(codeOf('{"exp":9007199254740992}')).toBe('unsafe_integer');
     expect(codeOf('123456789012345678901234567890')).toBe('unsafe_integer');
     expect(codeOf('9007199254740991')).toBeNull();
-    // Non-integer forms are not subject to the check (binary64 rounding is expected for them).
     expect(codeOf('9007199254740992.0')).toBeNull();
     expect(codeOf('9.007199254740992e15')).toBeNull();
   });

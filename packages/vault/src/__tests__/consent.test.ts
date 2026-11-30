@@ -66,7 +66,6 @@ describe.each(['sqlite', 'file'] as const)('consent records (%s)', (storage) => 
     expect(await v.revokeConsents({ subject: 'user-1' }, 'again')).toEqual(['c2']);
     expect((await v.getConsentRevocation('c1'))).toMatchObject({ consentId: 'c1', reason: 'key compromise' });
     expect(await v.getConsentRevocation('c3')).toBeNull();
-    // The record itself is unchanged.
     expect(await v.getConsent('c1')).toMatchObject({ approvedBy: 'admin' });
   });
 

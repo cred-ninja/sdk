@@ -1,9 +1,3 @@
-# Demonstrates: LangChain agent accesses GitHub via Cred.
-# Token is delegated, not hardcoded.
-#
-# The agent defines a tool that delegates GitHub auth to Cred,
-# then uses the short-lived token to hit the GitHub API.
-
 import os
 import requests
 from cred import Cred

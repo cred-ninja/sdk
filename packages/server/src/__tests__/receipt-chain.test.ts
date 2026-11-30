@@ -3,7 +3,6 @@ import crypto from 'crypto';
 import { createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import { receiptHash, verifyReceiptChain } from '../receipt-chain.js';
 
-// Same key derivation as the server and the subdelegate tests.
 const PASSPHRASE = 'test-passphrase-for-receipt-chain';
 function signingKey(passphrase = PASSPHRASE) {
   const seed = crypto.scryptSync(passphrase, 'cred:local-receipt:v1', 32);
@@ -25,8 +24,6 @@ function mint(payload: Record<string, unknown>, key = signingKey()): string {
 const base = { service: 'google', userId: 'default', appClientId: 'local' };
 const NOW = 1_800_000_000;
 
-// Three hops the way the server would mint them: each child commits to the
-// exact bytes of the receipt it was derived from.
 function chain() {
   const root = mint({ ...base, sub: 'did:key:z6MkRoot', delegationId: 'del_r', chainDepth: 0, scopes: ['crm.*', 'mail.send'], iat: NOW, exp: NOW + 3600 });
   const mid = mint({ ...base, sub: 'did:key:z6MkMid', delegationId: 'del_m', chainDepth: 1, scopes: ['crm.read'], iat: NOW, exp: NOW + 900, parentDelegationId: 'del_r', parentReceiptHash: receiptHash(root), lineage: ['did:key:z6MkRoot'] });

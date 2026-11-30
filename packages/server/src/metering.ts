@@ -28,7 +28,6 @@ export interface ResponseMeasure {
 
 /** Keys measured before the upstream call. */
 export const REQUEST_METERS: Readonly<Record<string, (m: RequestMeasure) => number | string>> = Object.freeze({
-  // Running counts: every exercise is one call.
   calls: () => 1,
   max_calls: () => 1,
   method: (m) => m.method,

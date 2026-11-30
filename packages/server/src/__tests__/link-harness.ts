@@ -62,8 +62,6 @@ export async function makeHarness(overrides: Partial<ServerConfig> = {}): Promis
     tofuPath: path.join(dir, 'tofu.json'),
     adminToken: ADMIN_TOKEN,
     agentToken: AGENT_TOKEN,
-    // The Link agent is an identified principal: a Delegation Token is not
-    // issued to the shared static Bearer identity.
     agentRequestVerifier: (req) => req.headers.authorization === `Bearer ${AGENT_TOKEN}`
       ? { ok: true as const, principal: { type: 'custom', principalId: LINK_AGENT_ID } }
       : { ok: false as const, status: 401, body: { error: 'unauthorized' } },
@@ -91,8 +89,6 @@ export async function makeHarness(overrides: Partial<ServerConfig> = {}): Promis
       fs.rmSync(dir, { recursive: true, force: true });
     },
     async restart(overrides: Partial<ServerConfig> = {}) {
-      // A process restart: the old Link service stops, a fresh one opens
-      // the same database files (and runs the startup heal).
       harness.server.link?.close();
       const next = createServer({ ...harness.config, ...overrides });
       await next.vault.init();
@@ -104,8 +100,6 @@ export async function makeHarness(overrides: Partial<ServerConfig> = {}): Promis
   };
   return harness;
 }
-
-// ── Fake providers ───────────────────────────────────────────────────────────
 
 type RefreshMode = 'ok' | 'invalid_grant' | 'error';
 
@@ -252,8 +246,6 @@ export class FakeProviders {
   }
 }
 
-// ── Clients ──────────────────────────────────────────────────────────────────
-
 export interface RegisteredClient {
   client_id: string;
   client_secret?: string;
@@ -296,8 +288,6 @@ export async function par(app: Server['app'], client: RegisteredClient, override
   expect(res.status).toBe(201);
   return res.body.request_uri as string;
 }
-
-// ── Browser ──────────────────────────────────────────────────────────────────
 
 /**
  * One browser: a cookie jar. `cookie` is the Link binding cookie; `jar`
@@ -374,7 +364,6 @@ export async function toProvider(
     ['e', envelopeOf(picker.text)],
     ['action', 'continue'],
     ['provider', input.provider ?? 'google'],
-    // What the page script reports: did this window have an opener?
     ['opener', input.opener ?? (input.mode === 'popup' ? '1' : '0')],
     ...(input.scopes ?? ['calendar.readonly', 'gmail.send']).map((s): [string, string] => ['scope', s]),
   ]);

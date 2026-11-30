@@ -1,13 +1,3 @@
-// A mock third-party resource server that speaks plain OAuth bearer, not
-// WIMSE. It stands in for the Google Calendar API, so Cred's existing
-// provider tables (scopes, operation classifier, URL allowlist) apply
-// unchanged: a read (GET events, scope calendar.readonly) and a write (POST
-// events, scope calendar.events).
-//
-// Cred only ever calls https://www.googleapis.com. In this process only,
-// globalThis.fetch is wrapped so those calls go to this local server over
-// plain HTTP; every other URL passes through. No Cred code is changed. The
-// headers recorded here are the ones Cred actually sent.
 import http from 'node:http';
 
 export async function startMockProvider() {

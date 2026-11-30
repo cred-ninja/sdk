@@ -83,16 +83,12 @@ export function decideTxnToken(input: {
     return present ? refuse('txn_token_unbound', 'Txn-Token without a WIMSE proof that binds it') : { ok: true };
   }
   const trust = trustByDomain[identity.trustDomain];
-  // The strictest requirement of any trust domain this agent is mapped from
-  // applies, so presenting the workload of a laxer domain does not shed it.
   const mustCarry = credentialRoute && ((trust !== undefined && trust.required !== false) || requiredElsewhere);
   if (!trust) {
     if (present) return refuse('txn_token_untrusted', 'no Txn-Token trust for this trust domain');
     return mustCarry ? refuse('txn_token_required', "this agent's trust domain requires a Txn-Token") : { ok: true };
   }
   if (!present) return mustCarry ? refuse('txn_token_required', 'this trust domain requires a Txn-Token') : { ok: true };
-  // The binding: the WPT source has already required a matching tth; an
-  // HTTP signature must cover the header.
   if (identity.proof === 'http-sig') {
     const covered = identity.attributes.covered;
     if (!Array.isArray(covered) || !covered.includes('txn-token')) return refuse('txn_token_unbound', 'signature does not cover Txn-Token');

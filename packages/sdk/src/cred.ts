@@ -56,17 +56,8 @@ import { createWebBotAuthSigner, WebBotAuthSigner } from './web-bot-auth.js';
 import { createActorToken, createDpopProof, didKeyForPublicKey } from './identity.js';
 import crypto, { createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
 
-// No default base URL — users must explicitly set their server URL.
-
-// Local-mode delegation receipts: default TTL (seconds) for the `exp` claim
-// and for aging out legacy receipts minted without one, and the allowed
-// clock skew when checking `exp`. Mirrors the server's receipt TTL defaults
-// (packages/server/src/server.ts).
 const DEFAULT_LOCAL_RECEIPT_TTL_SECONDS = 3600;
 const LOCAL_RECEIPT_CLOCK_SKEW_SECONDS = 60;
-// The fixed issuer local receipts carried before they named their signing
-// key. Accepted only on a receipt issued before this Cred instance was
-// created, so the allowance ends one receipt lifetime after an upgrade.
 const LEGACY_LOCAL_RECEIPT_ISSUER = 'did:key:local-cred';
 
 /**
@@ -188,7 +179,6 @@ interface VaultInstance {
   ): Promise<boolean>;
   revokeAgent?(agentId: string): Promise<void>;
   getAgentByDid?(did: string): Promise<{ id: string; status: string; scopeCeiling: string[] } | null>;
-  // Rotation methods (exposed by CredVault, proxied from RotationEngine)
   startRotation?(connectionId: string, strategy: string, intervalSeconds?: number): Promise<VaultRotationResult>;
   promoteRotation?(rotationId: string): Promise<VaultRotationResult>;
   rollbackRotation?(rotationId: string): Promise<VaultRotationResult>;
@@ -271,14 +261,12 @@ function isLocalConfig(config: CredConfig): config is CredLocalConfig {
 type LocalVaultEntry = NonNullable<Awaited<ReturnType<NonNullable<VaultInstance['getStored']>>>>;
 
 export class Cred {
-  // ── Cloud mode fields ───────────────────────────────────────────────────────
   private readonly agentToken?: string;
   private readonly baseUrl?: string;
   private readonly webBotAuthSigner?: WebBotAuthSigner;
   private readonly authenticateRequest?: CredExternalIdentityCloudConfig['authenticateRequest'];
   private readonly signRequest?: CredExternalIdentityCloudConfig['signRequest'];
 
-  // ── Local mode fields ───────────────────────────────────────────────────────
   private readonly localConfig?: CredLocalConfig;
   private vault?: VaultInstance;
   private vaultInitPromise?: Promise<void>;
@@ -286,12 +274,10 @@ export class Cred {
   private readonly createdAtSeconds = Math.floor(Date.now() / 1000);
   private localReceiptIssuer: string | undefined;
 
-  // ── Audit fields ────────────────────────────────────────────────────────────
   private auditHmacSecret?: Buffer;
 
   constructor(config: CredConfig) {
     if (isLocalConfig(config)) {
-      // ── Local mode ──────────────────────────────────────────────────────────
       this.isLocal = true;
       this.localConfig = config;
       if (!config.vault?.passphrase) {
@@ -301,7 +287,6 @@ export class Cred {
         throw new CredError('vault.path is required for local mode', 'invalid_config', 0);
       }
     } else {
-      // ── Cloud mode (existing behavior — ZERO changes) ───────────────────────
       this.isLocal = false;
       const authenticate = 'authenticateRequest' in config ? config.authenticateRequest : undefined;
       const signer = 'signRequest' in config ? config.signRequest : undefined;
@@ -343,9 +328,6 @@ export class Cred {
     } catch {
       throw new CredError(`Invalid baseUrl: "${url}" — must be a valid URL`, 'invalid_config', 0);
     }
-    // Allow HTTP for localhost/127.0.0.1/::1 (standard secure context),
-    // require HTTPS for all other hosts. WHATWG URL keeps the brackets on an
-    // IPv6 hostname, so ::1 arrives as '[::1]'.
     const isLocalhost =
       parsed.hostname === 'localhost' ||
       parsed.hostname === '127.0.0.1' ||
@@ -361,8 +343,6 @@ export class Cred {
     }
     return url.replace(/\/$/, '');
   }
-
-  // ── Local mode: lazy vault initialization ───────────────────────────────────
 
   private async ensureVault(): Promise<VaultInstance> {
     if (this.vault) return this.vault;
@@ -399,7 +379,6 @@ export class Cred {
     await vault.init();
     this.vault = vault;
 
-    // Derive an audit-only HMAC key from the vault passphrase using a password KDF.
     this.auditHmacSecret = this.deriveLocalKey('audit');
   }
 
@@ -419,9 +398,6 @@ export class Cred {
       );
     }
     if (typeof oauthModule.toVaultRefreshAdapter !== 'function') {
-      // An older @credninja/oauth: unexpired credentials are still served, and
-      // only an actual refresh is refused, since its native adapter cannot be
-      // called through the vault's contract.
       return {
         refreshAccessToken: async () => {
           throw new CredError(
@@ -434,8 +410,6 @@ export class Cred {
     }
     return oauthModule.toVaultRefreshAdapter(oauthModule.createAdapter(service));
   }
-
-  // ── Core methods ────────────────────────────────────────────────────────────
 
   /**
    * Get a delegated access token for a service on behalf of a user.
@@ -713,8 +687,6 @@ export class Cred {
       );
     }
 
-    // Round-trip through JSON first, so the proof hashes exactly what the
-    // server receives (a Date, say, travels as its ISO string).
     if (!params.token || !params.agentIdentity) {
       throw new CredError('use() needs the Delegation Token and the identity of the agent it was issued to', 'invalid_config', 0);
     }
@@ -724,9 +696,6 @@ export class Cred {
       ...(params.body !== undefined ? { body: params.body } : {}),
       ...(params.extraHeaders ? { extra_headers: params.extraHeaders } : {}),
     })) as Record<string, unknown>;
-    // RFC 9449: the token goes in Authorization, and the proof commits to
-    // the token (ath) and to this exact request body (cred_req), so it
-    // authorizes this one upstream call and no other.
     return this.post<BrokeredUseResult>('/api/v1/use', requestBody, {
       Authorization: `DPoP ${params.token}`,
       DPoP: createDpopProof(params.agentIdentity, 'POST', `${this.baseUrl}/api/v1/use`, params.token, requestBody),
@@ -823,7 +792,6 @@ export class Cred {
       createdBy: string;
     } | null = null;
 
-    // Check agent status and scope ceiling before delegation
     if (params.agentDid && vault.getAgentByDid) {
       agentRecord = await vault.getAgentByDid(params.agentDid);
       if (agentRecord) {
@@ -994,8 +962,6 @@ export class Cred {
       throw err;
     }
 
-    // Check if token is expired (vault.get returns null for expired, but check anyway
-    // in case vault returned an entry without expiry enforcement)
     if (entry.expiresAt && entry.expiresAt.getTime() <= Date.now()) {
       const err = new CredError(
         `Token for ${params.service}/${params.userId} has expired and could not be refreshed.`,
@@ -1016,7 +982,6 @@ export class Cred {
       throw err;
     }
 
-    // Always set a TTL — default 900s (15 min) if no expiry info
     const DEFAULT_TTL_SECONDS = 900;
     let expiresIn: number;
     let expiresAt: Date;
@@ -1037,19 +1002,9 @@ export class Cred {
     let delegatedScopes = grantedScopes;
 
     if (!unnarrowed) {
-      // What the stored connection covers: the scopes stored on it, the reads
-      // those scopes derive, and — for an existing Notion entry with no stored
-      // scopes — the whole connection, since Notion's capabilities live on the
-      // integration and not on the token. That list is what a narrowed
-      // delegation may ask for, and an empty result is a refusal, never the
-      // whole connection.
       const storedCovers = withStoredDerivedScopes(params.service, grantedScopes);
       delegatedScopes = storedCovers;
       if (permission) {
-        // The Permission is read over the same list, so a row naming only the
-        // narrower source of a derived read does not reach the read itself once
-        // the connection is wider: `read_content` over a Notion connection with
-        // no stored scopes grants no `notion.read`.
         const allowed = withDerivedScopesUnder(params.service, permission.allowedScopes, storedCovers);
         delegatedScopes = delegatedScopes.filter((scope) => allowed.includes(scope));
       }
@@ -1061,12 +1016,10 @@ export class Cred {
       }
     }
 
-    // Build HMAC of token for audit (raw token never stored)
     const sensitiveFieldsHmac = this.auditHmacSecret
       ? { accessToken: crypto.createHmac('sha256', this.auditHmacSecret).update(entry.accessToken).digest('hex') }
       : undefined;
 
-    // Write audit event — MUST succeed (fail-closed)
     this.writeAuditEvent({
       id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
       timestamp: new Date(),
@@ -1133,8 +1086,6 @@ export class Cred {
   ): Promise<{ entry: LocalVaultEntry | null; held: string[] } | null> {
     const stored = await vault.getStored?.({ provider: service, userId });
     if (stored === undefined) return null;
-    // No entry at all: no token backs any read, and delegateLocal() refuses the
-    // hop for the same reason.
     if (stored === null) return { entry: null, held: [] };
     return { entry: stored, held: withStoredDerivedScopes(service, stored.scopes ?? []) };
   }
@@ -1164,7 +1115,6 @@ export class Cred {
     for (const key of keys) {
       const row = await vault.getPermission(key, service);
       if (!row) continue;
-      // The DID row and the record-id row can be the same row: count it once.
       if (rows.some((seen) => seen.id === row.id)) continue;
       rows.push({
         id: row.id,
@@ -1175,9 +1125,6 @@ export class Cred {
       });
     }
     if (rows.length === 0) return null;
-    // Coverage is wildcard-aware, and a derived read scope counts as covered
-    // when a row names the wider scope it comes from. The token is unknown
-    // here, so assume the widest: no row derives through a narrower source.
     const covered = (list: string[], scope: string) =>
       scopeCoveredBy(withDerivedScopesUnder(service, list, widestDerivedReadSources()), scope);
     const earliest = rows
@@ -1209,8 +1156,6 @@ export class Cred {
     }
 
     const parent = await this.parseDelegationReceipt(params.parentReceipt);
-    // Local delegation returns a raw token, not a brokered handle. Checking
-    // the parent as well as the request prevents dropping an opaque ceiling.
     await this.assertLocalConstraintsEnforceable(parent.constraints);
     await this.assertLocalConstraintsEnforceable(params.constraints);
     if (parent.service !== params.service) {
@@ -1223,21 +1168,6 @@ export class Cred {
       throw new CredError('Parent receipt app does not match request', 'app_mismatch', 403);
     }
 
-    // ── Ancestor status check ─────────────────────────────────────────────
-    // A revoked/suspended ancestor anywhere in the chain — not just the
-    // immediate parent — must not be able to anchor a fresh sub-delegation
-    // to a still-active descendant DID, mirroring the server's
-    // `/api/v1/subdelegate` check. Local mode has no persisted table of
-    // delegations to walk, so this walks the chain embedded in the signed
-    // receipt itself: every receipt carries a `lineage` of its ancestors'
-    // DIDs (oldest/root first), appended to and re-signed at each hop by
-    // this same trusted local signer, so a requesting agent cannot forge or
-    // truncate it. This also relies on the configured vault supporting
-    // agent records (`getAgentByDid`) — when it doesn't, this check is a
-    // no-op and the parent receipt's own expiry (enforced above in
-    // parseDelegationReceipt) is the only backstop against a stale/revoked
-    // lineage. Legacy receipts minted before the `lineage` claim existed
-    // carry an empty lineage and degrade to a parent-only check.
     const ancestorDids = Array.from(new Set([...parent.lineage, parent.sub]));
     for (const ancestorDid of ancestorDids) {
       let ancestorAgentRecord: { id: string; status: string; scopeCeiling: string[] } | null = null;
@@ -1269,13 +1199,6 @@ export class Cred {
       throw new CredError(`Agent ${params.agentDid} has no permission for ${params.service}`, 'no_permission', 403);
     }
 
-    // ── The grantor's own Permission ──────────────────────────────────────
-    // Local mode is trusted in-process access to this same vault, but the row
-    // that authorizes a handoff is still the one held by the agent handing
-    // off, not only by the agent receiving it: an agent whose row is not
-    // delegatable, or that already sits at its own maxDelegationDepth, may not
-    // pass access on. A grantor the vault holds no row for keeps the
-    // pre-existing recipient-only behaviour.
     const grantorPermission = await this.grantorPermissionFor(vault, parent.sub, params.service);
     if (grantorPermission && !grantorPermission.delegatable) {
       throw new CredError(
@@ -1291,16 +1214,7 @@ export class Cred {
         403,
       );
     }
-    // The stored connection, read once for the whole hop: its scopes answer the
-    // grantor's derived-read check below, and its entry is the credential the
-    // hop issues against when it goes on to delegate.
     let connection: { entry: LocalVaultEntry | null; held: string[] } | null = null;
-    // The grantor's row is a clock and a scope list, not only a boolean. A
-    // receipt names what was granted when it was minted; what its holder may
-    // pass on now is bounded by the row it holds now, exactly as delegate()
-    // bounds what the holder may take now. An expired row hands nothing on,
-    // and a row narrowed since issuance hands on only what it still covers, so
-    // the child gets the intersection and never a scope the grantor has lost.
     if (grantorPermission) {
       if (grantorPermission.expiresAt && grantorPermission.expiresAt.getTime() <= Date.now()) {
         this.writeAuditEvent({
@@ -1321,20 +1235,7 @@ export class Cred {
         );
       }
       const handoffScopes = params.scopes && params.scopes.length > 0 ? params.scopes : parent.scopes;
-      // Only scopes the receipt itself covers are the grantor's to lose: a
-      // scope outside the receipt is the parent's business, and stays
-      // 'scope_escalation_denied' below exactly as it was.
       const receiptScopes = withDerivedScopes(params.service, parent.scopes);
-      // A derived read scope is Cred's name for access the raw token already
-      // carries, so it means what the stored connection can reach, never what
-      // the receipt happens to name: `github.read` over a `repo` token reaches
-      // private repositories, so a grantor narrowed to `public_repo` cannot
-      // hand it on however old its receipt is. The comparison is taken over the
-      // stored scopes, as delegateLocal() already takes its own.
-      // One stored read answers every stored-scope question on this hop, and its
-      // entry is the credential the hop goes on to issue against: a decision
-      // taken over one row and a credential chosen from another is how a
-      // connection replaced in between is issued wider than it was checked.
       connection = hasDerivedReadScope(params.service)
         ? await this.storedConnectionFor(vault, params.service, params.userId)
         : null;
@@ -1387,23 +1288,6 @@ export class Cred {
       },
     });
 
-    // What the receipt will name, and only that, is what the raw token may be
-    // selected for. A membership test against the parent's scopes would drop a
-    // concrete request a wildcard parent covers ("crm.*" covers "crm.read"),
-    // and delegateLocal() reads an empty list as "unspecified" and picks stored
-    // scopes of its own choosing — a wider grant than the receipt describes.
-    //
-    // `validateSubDelegation().grantedScopes` is that validated selection: what
-    // both the parent receipt and the receiving Permission cover, wildcard-aware.
-    // It is not yet bounded by the receiving agent's own ceiling, which this code
-    // applies as a separate hard cap in place, exactly as the server does after
-    // validation, so the receipt, the response and this hop's audit record all
-    // describe the selection that was actually made. A receipt can therefore
-    // never anchor a later hop to a scope this hop did not select.
-    //
-    // The ceiling is exact membership over Cred's scope names, as the local
-    // direct-delegation path has always treated it; it is a cap, not a grant, so
-    // nothing is derived through it. An empty intersection is a refusal.
     const withinCeiling = agentRecord?.scopeCeiling?.length
       ? validation.grantedScopes.filter((scope) => agentRecord!.scopeCeiling.includes(scope))
       : validation.grantedScopes;
@@ -1416,8 +1300,6 @@ export class Cred {
     }
     validation.grantedScopes = withinCeiling;
 
-    // The same row the decision was made on, so the credential cannot differ
-    // from what was checked: see selectLocalCredential().
     const childDelegation = await this.delegateLocal({
       service: params.service,
       userId: params.userId,
@@ -1523,10 +1405,6 @@ export class Cred {
     const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'JWT' })).toString('base64url');
     const nowSeconds = Math.floor(Date.now() / 1000);
     const aud = this.getLocalReceiptAudience();
-    // draft-sweeney-wimse-credential-delegation-02 claim layout: the
-    // principal in `sub`, the acting agent in `client_id` and `act.sub`, the
-    // ancestors as nested `act`, root innermost. parseDelegationReceipt()
-    // also reads receipts minted before this layout (agent in `sub`).
     let act: { sub: string; act?: unknown } | undefined;
     for (const did of input.lineage ?? []) act = act ? { sub: did, act } : { sub: did };
     const payload = Buffer.from(JSON.stringify({
@@ -1594,8 +1472,6 @@ export class Cred {
 
       if (payload.constraints !== undefined) {
         const { parseStrictJson } = await import('@credninja/vault');
-        // Reject duplicate members and unsafe numbers before interpreting
-        // any constraint, including nested opaque values.
         parseStrictJson(Buffer.from(parts[1], 'base64url').toString('utf8'));
       }
 
@@ -1627,11 +1503,6 @@ export class Cred {
         throw new CredError('Parent receipt is missing delegationId', 'invalid_parent', 400);
       }
 
-      // Expiry enforcement. Receipts minted with an `exp` claim are rejected
-      // once they age past it (with a small allowance for clock skew).
-      // Legacy receipts (minted before `exp` existed) fall back to aging out
-      // based on `iat` + the configured receipt TTL, so they don't remain
-      // valid forever.
       const nowSeconds = Math.floor(Date.now() / 1000);
       if (typeof payload.exp === 'number') {
         if (nowSeconds > payload.exp + LOCAL_RECEIPT_CLOCK_SKEW_SECONDS) {
@@ -1643,8 +1514,6 @@ export class Cred {
         }
       }
 
-      // The acting agent: act.sub (equal to client_id) on a draft-02
-      // receipt, sub on a legacy one.
       const act = (payload as { act?: unknown }).act;
       let agentDid = payload.sub;
       if (act !== undefined) {
@@ -1662,10 +1531,6 @@ export class Cred {
         receiptClaims: Array.isArray(payload.receiptClaims)
           ? payload.receiptClaims.filter((claim): claim is string => typeof claim === 'string' && claim.trim().length > 0)
           : [],
-        // Legacy receipts (minted before this claim existed) carry no
-        // lineage — they degrade to a parent-only ancestor check at the
-        // next hop (see subDelegateLocal), which self-heals as those
-        // receipts age out under the receipt TTL.
         lineage: Array.isArray(payload.lineage)
           ? payload.lineage.filter((did): did is string => typeof did === 'string' && did.trim().length > 0)
           : [],
@@ -1708,7 +1573,6 @@ export class Cred {
       service: params.service,
       user_id: params.userId,
       appClientId: params.appClientId,
-      // delegate() returns the provider token; the server's default is a handle.
       token_format: 'raw',
     };
     if (params.scopes && params.scopes.length > 0) {
@@ -1870,8 +1734,6 @@ export class Cred {
     const entry = entries.find((candidate) => candidate.provider === params.service);
     const connected = entry !== undefined
       && (params.accessToken === undefined || sameSecret(entry.accessToken, params.accessToken));
-    // Any *.salesforce.com or *.force.com host passes the URL allowlist, and
-    // anyone can have one, so the token goes only to the stored instance.
     if (connected && params.service === 'salesforce') {
       const instance = (entry as { instanceUrl?: string }).instanceUrl;
       let targetOrigin: string | null = null;
@@ -1926,7 +1788,6 @@ export class Cred {
       const vault = await this.ensureVault();
       await vault.delete({ provider: params.service, userId: params.userId });
 
-      // Audit: revoke event
       this.writeAuditEvent({
         id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
         timestamp: new Date(),
@@ -2084,15 +1945,6 @@ export class Cred {
     await this.post<void>(`/api/v1/agents/${agentId}/revoke-all`, {});
   }
 
-  // ── Permission CRUD (admin-facing, cloud mode only) ─────────────────────────
-  //
-  // Permission records enforce an agent's scope ceiling, rate limit, TTL
-  // override, and delegation depth for a given connection. These are admin
-  // operations — they go through the server's admin-authenticated
-  // `/admin/permissions*` routes, not the per-agent `/api/v1/*` surface, and
-  // are not available in local mode (there is no server to hold an admin
-  // token against).
-
   /**
    * Create a Permission record for an agent/connection pair.
    */
@@ -2191,8 +2043,6 @@ export class Cred {
     await this.delete(`/admin/permissions/${encodeURIComponent(id)}`);
   }
 
-  // ── Private HTTP helpers (cloud mode only) ──────────────────────────────────
-
   private headers(): Record<string, string> {
     return {
       ...(this.agentToken ? { 'Authorization': `Bearer ${this.agentToken}` } : {}),
@@ -2208,7 +2058,6 @@ export class Cred {
       : {};
     const headers = { ...this.headers(), ...identity, ...(extra ?? {}) };
     if (this.signRequest) {
-      // Last, over the final headers and the exact body, so the signature covers them.
       return { ...headers, ...(await this.signRequest({ method, url: `${this.baseUrl}${path}`, headers, ...(body !== undefined ? { body } : {}) })) };
     }
     if (!this.webBotAuthSigner || !this.baseUrl) return headers;
@@ -2299,8 +2148,6 @@ export class Cred {
       // ignore parse errors
     }
 
-    // RFC 9457 problem details (the WIMSE signature failures) carry no `error`:
-    // the code is the type URI's fragment or last path segment.
     if (body.error === undefined && typeof body.type === 'string' && body.type) {
       const code = body.type.split('#').pop()!.replace(/\/+$/, '').split('/').pop() || 'unknown';
       const detail = typeof body.detail === 'string' ? body.detail
@@ -2314,7 +2161,6 @@ export class Cred {
         ? body.error
         : `Request failed with status ${res.status}`;
 
-    // 403 consent_required → ConsentRequiredError
     if (res.status === 403 && body.error === 'consent_required') {
       const consentUrl = typeof body.consent_url === 'string' ? body.consent_url : '';
       throw new ConsentRequiredError(message, consentUrl);
@@ -2337,8 +2183,6 @@ export class Cred {
       res.status,
     );
   }
-
-  // ── Rotation ─────────────────────────────────────────────────────────────────
 
   /**
    * Start a credential rotation for a connection.

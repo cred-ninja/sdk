@@ -66,15 +66,11 @@ export interface StorageBackend {
    */
   list(userId: string): StoredRow[] | Promise<StoredRow[]>;
 
-  // ── Agent record methods (optional — not all backends need these) ─────────
-
   storeAgent?(row: AgentRow): void | Promise<void>;
   getAgent?(id: string): AgentRow | null | Promise<AgentRow | null>;
   getAgentByDid?(did: string): AgentRow | null | Promise<AgentRow | null>;
   getAgentByFingerprint?(fingerprint: string): AgentRow | null | Promise<AgentRow | null>;
   updateAgentStatus?(id: string, status: string, revokedAt?: string): void | Promise<void>;
-
-  // ── Permission methods (optional — not all backends need these) ───────────
 
   storePermission?(row: PermissionRow): void | Promise<void>;
   getPermission?(agentId: string, connectionId: string): PermissionRow | null | Promise<PermissionRow | null>;
@@ -121,16 +117,12 @@ export interface StorageBackend {
     now?: Date,
   ): boolean | Promise<boolean>;
 
-  // ── Agent revocations (optional; CredVault falls back to process memory) ──
-
   storeAgentRevocations?(rows: readonly AgentRevocation[]): void | Promise<void>;
   /** The newest revocation holding for any of these agent ids, on this service and user. */
   getAgentRevocation?(agentIds: readonly string[], service: string, userId: string): AgentRevocation | null | Promise<AgentRevocation | null>;
   /** Remove them for a re-grant; returns how many there were. */
   clearAgentRevocations?(agentIds: readonly string[], service: string, options?: { userId?: string }): number | Promise<number>;
   listAgentRevocations?(filter: AgentRevocationFilter): AgentRevocation[] | Promise<AgentRevocation[]>;
-
-  // ── Audit methods (optional — not all backends need these) ─────────────────
 
   writeAuditEvent?(event: AuditEvent): void | Promise<void>;
   /** Write several events at once, in one transaction where the backend can. */
@@ -140,8 +132,6 @@ export interface StorageBackend {
   setAuditChainKey?(key: Buffer): void;
   verifyAuditChain?(): AuditChainVerification;
   auditChainHead?(): AuditChainHead | null;
-
-  // ── Delegation methods (optional; CredVault falls back to process memory) ─
 
   /**
    * Record an issued delegation. Must refuse, with DelegationRevokedError,
@@ -169,8 +159,6 @@ export interface StorageBackend {
     revokedAt: string,
     options?: DelegationRevocationOptions,
   ): { revoked: RevokedDelegation[]; truncated: boolean } | Promise<{ revoked: RevokedDelegation[]; truncated: boolean }>;
-
-  // ── Rotation methods (optional — not all backends need these) ───────────────
 
   storeRotation?(row: RotationRow): void | Promise<void>;
   getRotation?(id: string): Rotation | null | Promise<Rotation | null>;

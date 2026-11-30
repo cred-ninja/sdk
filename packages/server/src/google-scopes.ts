@@ -90,7 +90,6 @@ export function googleScopeMatches(grantedScope: string, requiredScope: string):
 /** Whether the broker lets these scopes call this (normalized) Google URL. */
 export function isAllowedGoogleScopeEndpoint(normalizedUrl: string, scopes?: string[], classified = true): boolean {
   if (!scopes || scopes.length === 0) return false;
-  // These name less than their family, so only the operation tables can hold them to it.
   if (!classified) scopes = scopes.filter((scope) => !NEEDS_CLASSIFIER.has(brokerCanonicalScope(scope)));
   return GOOGLE_SCOPE_ENDPOINTS.some(({ scopes: requiredScopes, bases }) => (
     bases.some((base) => normalizedUrl.startsWith(base)) &&

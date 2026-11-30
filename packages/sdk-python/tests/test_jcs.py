@@ -18,7 +18,6 @@ def test_matches_typescript_reference(vector):
     assert canonical_json(vector["input"]) == vector["expected"]
 
 
-# RFC 8785 Appendix B: IEEE 754 bit patterns and their serialization.
 APPENDIX_B = [
     ("0000000000000000", "0"),
     ("8000000000000000", "0"),
@@ -65,8 +64,6 @@ def test_rfc8785_section_3_2_3_sample():
 
 
 def test_keys_sort_by_utf16_code_units():
-    # U+1F600 is the surrogate pair D83D DE00, which sorts before U+E000 in
-    # UTF-16 although its code point is larger.
     assert canonical_json({"": 1, "\U0001F600": 2, "a": 3}) == '{"a":3,"\U0001F600":2,"":1}'
 
 

@@ -41,7 +41,6 @@ fn main() {
     };
     match verify(&HttpExchange { response: &response, request: &request }, &get("signature-input"), &get("signature"), &key, &config) {
         Ok(v) => {
-            // Covering content-digest protects the header string; bind the body too.
             if !verify_content_digest(&get("content-digest"), &body) {
                 println!("wimsey response-profile verify: REJECTED content-digest does not match the body");
                 std::process::exit(1);

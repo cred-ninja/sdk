@@ -184,7 +184,6 @@ describe('Cred.subDelegate() local mode: a connection replaced mid-hop', () => {
       const outcome = await inFlight;
       expect(outcome.credentialReleased, JSON.stringify(outcome)).toBe(true);
       if (!outcome.credentialReleased) return;
-      // The one credential read this hop made was the one it decided on.
       expect(pause.spy).toHaveBeenCalledTimes(1);
       expect(outcome.result.accessToken).toBe(ORIGINAL);
       expect(outcome.result.accessToken).not.toBe(REPLACEMENT);
@@ -209,9 +208,6 @@ describe('Cred.subDelegate() local mode: a connection replaced mid-hop', () => {
   }
 
   it('fails closed when the pinned row has expired and the re-read is wider', async () => {
-    // An expired row cannot itself be the credential — `get()` is what may
-    // refresh it — so that one re-read is allowed and its result is compared
-    // against the decision. A wider one is refused, never issued.
     const world = await setup(SHAPES[0]!);
     await world.vault.store({
       provider: 'github', userId: 'alice', accessToken: ORIGINAL, scopes: ['public_repo'], expiresAt: new Date(Date.now() - 60_000),

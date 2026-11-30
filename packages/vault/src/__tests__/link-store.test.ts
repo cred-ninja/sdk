@@ -19,8 +19,6 @@ describe('SqliteLinkStore', () => {
     store.close();
   });
 
-  // ── Schema ─────────────────────────────────────────────────────────────────
-
   describe('schema', () => {
     let dir: string;
     beforeEach(() => {
@@ -67,15 +65,12 @@ describe('SqliteLinkStore', () => {
       const row = raw.prepare('SELECT * FROM link_connections WHERE id = ?').get(connection_id) as Record<string, unknown>;
       const insert = raw.prepare(`INSERT INTO link_connections (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map((k) => `@${k}`).join(', ')})`);
       expect(() => insert.run({ ...row, id: 'conn_dup1' })).toThrow(/UNIQUE/);
-      // Revoked and pending duplicates are allowed: uniqueness covers live rows only.
       expect(() => insert.run({ ...row, id: 'conn_dup2', status: 'revoked' })).not.toThrow();
       expect(() => insert.run({ ...row, id: 'conn_dup3', status: 'pending' })).not.toThrow();
       expect(() => insert.run({ ...row, id: 'conn_dup4', status: 'needs_reauth' })).toThrow(/UNIQUE/);
       raw.close();
     });
   });
-
-  // ── Clients ────────────────────────────────────────────────────────────────
 
   describe('clients', () => {
     const base = {
@@ -113,8 +108,6 @@ describe('SqliteLinkStore', () => {
       expect(await store.getClient('acme')).toMatchObject({ name: 'Acme 2', status: 'disabled', updated_at: at(5) });
     });
   });
-
-  // ── Transactions: create and request_uri ──────────────────────────────────
 
   describe('createTransaction', () => {
     it('starts at picker with attempt 0, no handle, canonical scopes', async () => {
@@ -262,13 +255,10 @@ describe('SqliteLinkStore', () => {
       });
       if (r.kind !== 'fresh') throw new Error(r.kind);
       expect(r.transaction.providers).toEqual(['google']);
-      // drive and gmail.readonly were never pushed; calendar.readonly is required.
       expect(r.transaction.requested_scopes).toEqual({ google: ['calendar.readonly', 'gmail.send'] });
       expect(r.transaction.required_scopes).toEqual({ google: ['calendar.readonly'] });
     });
   });
-
-  // ── Transactions: handles ─────────────────────────────────────────────────
 
   describe('enterByHandle', () => {
     async function authorized(opts: { setCookie?: boolean } = {}) {
@@ -300,7 +290,6 @@ describe('SqliteLinkStore', () => {
       expect(replay).toEqual({ kind: 'rejected', reason: 'replayed' });
       expect(await store.getTransaction(input.tid)).toEqual(before);
 
-      // h2 is still the live handle.
       const next = await store.enterByHandle({
         tid: input.tid, client_id: 'acme', handle_hash: h('h2'), presented_cookie_hash: h('cookie'), new_handle_hash: h('h4'), now: at(4),
       });
@@ -327,7 +316,6 @@ describe('SqliteLinkStore', () => {
       expect(emptyCookie).toEqual({ kind: 'rejected', reason: 'replayed' });
       expect(await store.getTransaction(input.tid)).toEqual(before);
 
-      // The right browser can still use the same handle afterwards.
       const right = await store.enterByHandle({
         tid: input.tid, client_id: 'acme', handle_hash: h('h1'), presented_cookie_hash: h('cookie'), new_handle_hash: h('h2'), now: at(3),
       });
@@ -356,7 +344,6 @@ describe('SqliteLinkStore', () => {
         expect(back.transaction.handle_hash).toBe(h('h3'));
         expect(back.transaction.step).toBe('picker');
       }
-      // h2 was outstanding and is now invalid.
       const stale = await store.enterByHandle({
         tid: input.tid, client_id: 'acme', handle_hash: h('h2'), presented_cookie_hash: null, new_handle_hash: h('h4'), now: at(4),
       });
@@ -378,7 +365,6 @@ describe('SqliteLinkStore', () => {
       });
       if (second.kind !== 'fresh') throw new Error(second.kind);
       expect(second.transaction.binding_cookie_hash).toBe(h('c1'));
-      // Once set, the cookie binds the handle: another browser holding h3 is refused.
       const before = await store.getTransaction(input.tid);
       expect(await store.enterByHandle({
         tid: input.tid, client_id: 'acme', handle_hash: h('h3'), presented_cookie_hash: null,
@@ -398,7 +384,6 @@ describe('SqliteLinkStore', () => {
         tid: input.tid, client_id: 'acme', handle_hash: h('h2'), presented_cookie_hash: h('anything'), new_handle_hash: h('h3'), now: at(3),
       });
       expect(again.kind).toBe('fresh');
-      // Without a binding cookie there is no reentry: a consumed handle is just replayed.
       expect(await store.enterByHandle({
         tid: input.tid, client_id: 'acme', handle_hash: h('h2'), presented_cookie_hash: h('anything'), new_handle_hash: h('h4'), now: at(4),
       })).toEqual({ kind: 'rejected', reason: 'replayed' });
@@ -493,8 +478,6 @@ describe('SqliteLinkStore', () => {
     });
   });
 
-  // ── advanceTransaction ────────────────────────────────────────────────────
-
   describe('advanceTransaction', () => {
     it('is compare-and-set on the step', async () => {
       const input = newTx();
@@ -502,7 +485,6 @@ describe('SqliteLinkStore', () => {
       expect(await store.advanceTransaction({ tid: input.tid, from: 'provider', to: 'confirm', patch: { exchanged_at: at(1) }, now: at(1) })).toBeNull();
       const a = await store.advanceTransaction({ tid: input.tid, from: 'picker', to: 'provider', patch: { provider: 'google' }, now: at(1) });
       expect(a?.step).toBe('provider');
-      // A second identical transition loses: the step is no longer picker.
       expect(await store.advanceTransaction({ tid: input.tid, from: 'picker', to: 'provider', patch: { provider: 'slack' }, now: at(2) })).toBeNull();
       expect((await store.getTransaction(input.tid))?.provider).toBe('google');
     });
@@ -554,8 +536,6 @@ describe('SqliteLinkStore', () => {
       expect(await store.advanceTransaction({ tid: a.tid, from: 'picker', to: 'provider', patch: {}, now: at(2) })).toBeNull();
     });
   });
-
-  // ── commitConfirm ─────────────────────────────────────────────────────────
 
   describe('commitConfirm', () => {
     it('connect: inserts a pending connection and grant exactly once', async () => {
@@ -627,11 +607,9 @@ describe('SqliteLinkStore', () => {
       const ok = await confirm(store, input.tid, { scopes: ['calendar.readonly', 'gmail.send'], granted });
       expect(ok.kind).toBe('committed');
       const connection_id = ok.transaction.connection_id as string;
-      // The connection records everything the provider granted; the grant holds data scopes only.
       expect((await store.getConnection(connection_id))?.provider_scopes).toEqual(tx.provider_granted_scopes);
       expect((await store.getGrantForConnection(connection_id))?.scopes).toEqual(['calendar.readonly', 'gmail.send']);
 
-      // Provider scope changes keep hidden scopes out too.
       await store.claimActivation({ client_id: 'acme', connection_id, activation_code_hash: h(`code-${input.tid}`), subject: 'user-123', now: at(20) });
       await store.commitActivation({ tid: input.tid, now: at(21) });
       const r = await store.applyProviderScopes({ connection_id, provider_scopes: ['openid', 'https://www.googleapis.com/auth/userinfo.email', 'gmail.send'], now: at(30) });
@@ -669,7 +647,6 @@ describe('SqliteLinkStore', () => {
       expect(c.transaction.connection_id).toBe(existing.connection_id);
       expect(c.transaction.grant_id).toBe(existing.grant_id);
       expect(await store.listConnections({ client_id: 'acme', subject: 'user-123' })).toHaveLength(1);
-      // Nothing was written to the connection or grant yet.
       expect((await store.getGrant(existing.grant_id))?.scopes).toEqual(['calendar.readonly']);
     });
 
@@ -726,7 +703,6 @@ describe('SqliteLinkStore', () => {
       expect(await store.replaceActivationCode({ tid: input.tid, activation_code_hash: h('c2'), now: at(11) })).toBe(false);
       const c = await confirm(store, input.tid);
       expect(await store.replaceActivationCode({ tid: input.tid, activation_code_hash: h('c2'), now: at(11) })).toBe(true);
-      // The old code no longer works.
       expect(await store.claimActivation({
         client_id: 'acme', connection_id: c.transaction.connection_id as string, activation_code_hash: h(`code-${input.tid}`), subject: 'user-123', now: at(12),
       })).toEqual({ ok: false, reason: 'invalid_code' });
@@ -737,8 +713,6 @@ describe('SqliteLinkStore', () => {
       expect(await store.replaceActivationCode({ tid: input.tid, activation_code_hash: h('c3'), now: at(13) })).toBe(false);
     });
   });
-
-  // ── Activation ────────────────────────────────────────────────────────────
 
   describe('claimActivation', () => {
     async function confirmed(overrides = {}) {
@@ -779,7 +753,6 @@ describe('SqliteLinkStore', () => {
       expect(r.transaction).toMatchObject({ tid: input.tid, outcome: 'failed', error: 'access_denied', consumed_at: at(20) });
       expect(await store.getConnection(connection_id)).toMatchObject({ status: 'revoked', version: 2 });
       expect(await store.getGrantForConnection(connection_id)).toMatchObject({ status: 'revoked', version: 2 });
-      // The code cannot be retried with the right subject.
       expect(await store.claimActivation({ client_id: 'acme', connection_id, activation_code_hash: code, subject: 'user-123', now: at(21) }))
         .toEqual({ ok: false, reason: 'invalid_code' });
     });
@@ -861,8 +834,6 @@ describe('SqliteLinkStore', () => {
       await expect(store.commitActivation({ tid: input.tid, now: at(21) })).rejects.toMatchObject({ code: 'connection_unavailable' });
     });
   });
-
-  // ── Ending and sweeping ──────────────────────────────────────────────────
 
   describe('endTransaction', () => {
     it('revokes the pending connection and grant the transaction created and returns it once', async () => {
@@ -956,8 +927,6 @@ describe('SqliteLinkStore', () => {
     });
   });
 
-  // ── Connections and grants ───────────────────────────────────────────────
-
   describe('setConnectionStatus', () => {
     it('cascades to the grant per LINK_GRANT_STATUS_FOR_CONNECTION_STATUS and bumps versions', async () => {
       const { connection_id, grant_id } = await connectActive(store);
@@ -1017,13 +986,11 @@ describe('SqliteLinkStore', () => {
       expect(narrowed?.previous_grant_scopes).toEqual(['calendar.readonly', 'gmail.send']);
       const g1 = await store.getGrant(grant_id);
 
-      // The provider reporting more never widens the grant.
       const wider = await store.applyProviderScopes({ connection_id, provider_scopes: ['calendar.readonly', 'gmail.send', 'drive'], now: at(51) });
       expect(wider?.grant?.scopes).toEqual(['calendar.readonly']);
       expect(wider?.grant?.version).toBe(g1?.version);
       expect(wider?.connection.provider_scopes).toEqual(['calendar.readonly', 'drive', 'gmail.send']);
 
-      // No change, no bump.
       const same = await store.applyProviderScopes({ connection_id, provider_scopes: ['gmail.send', 'drive', 'calendar.readonly'], now: at(52) });
       expect(same?.connection.version).toBe(wider?.connection.version);
       expect(same?.grant?.version).toBe(wider?.grant?.version);
@@ -1134,36 +1101,29 @@ describe('SqliteLinkStore', () => {
     });
 
     it('listOpenAccountTransactions returns open, exchanged transactions for the account only', async () => {
-      // Exchanged and confirmed, not activated: open.
       const confirmed = newTx({ client_id: 'acme' });
       await driveToConfirm(store, confirmed);
       await confirm(store, confirmed.tid);
-      // Exchanged, at confirm, another client and subject: open.
       const atConfirm = newTx({ client_id: 'beta', subject: 'user-999' });
       await driveToConfirm(store, atConfirm);
-      // Exchanged but past expiry and not yet swept: still open (tokens still staged).
       const lapsed = newTx({ expires_at: at(100) });
       await driveToConfirm(store, lapsed);
-      // Not exchanged yet (only at provider): excluded.
       const noExchange = newTx();
       await store.createTransaction(noExchange);
       await store.enterByRequestUri({
         request_uri_hash: noExchange.request_uri_hash, presented_cookie_hash: null, new_handle_hash: h('x'), mode: 'popup', now: at(1),
       });
       await store.advanceTransaction({ tid: noExchange.tid, from: 'picker', to: 'provider', patch: { provider: 'google' }, now: at(2) });
-      // Went back to the provider with the exchange cleared: excluded.
       const wentBack = newTx();
       await driveToConfirm(store, wentBack);
       await store.advanceTransaction({
         tid: wentBack.tid, from: 'confirm', to: 'provider',
         patch: { exchanged_at: null, provider_granted_scopes: null, provider_account_id: null }, now: at(20),
       });
-      // Terminal (activated, cancelled): excluded.
       const activated = await connectActive(store, { client_id: 'zeta' });
       const cancelled = newTx();
       await driveToConfirm(store, cancelled);
       await store.endTransaction({ tid: cancelled.tid, outcome: 'cancelled', now: at(30) });
-      // Other account: excluded.
       const other = newTx();
       await driveToConfirm(store, other, { accountId: 'google-sub-OTHER' });
 
@@ -1173,7 +1133,6 @@ describe('SqliteLinkStore', () => {
       expect(open.every((t) => t.exchanged_at !== undefined && t.consumed_at === undefined)).toBe(true);
       expect(await store.listOpenAccountTransactions({ provider: 'github', provider_account_id: 'google-sub-1' })).toEqual([]);
 
-      // Once swept, the lapsed one is gone.
       await store.sweepExpiredTransactions({ now: at(200), limit: 10 });
       expect((await store.listOpenAccountTransactions({ provider: 'google', provider_account_id: 'google-sub-1' })).map((t) => t.tid).sort())
         .toEqual([confirmed.tid, atConfirm.tid].sort());
@@ -1254,7 +1213,6 @@ describe('SqliteLinkStore', () => {
       const b = await activateAt({ client_id: 'beta', subject: 'user-2' }, 'acct-b', 200);
       const a = await activateAt({ client_id: 'acme', subject: 'user-1' }, 'acct-a', 100);
       const c = await activateAt({ client_id: 'gamma', subject: 'user-3' }, 'acct-c', 300);
-      // Noise: an open transaction and a cancelled one.
       const open = newTx({ client_id: 'delta' });
       await driveToConfirm(store, open, { accountId: 'acct-d' });
       const cancelled = newTx();

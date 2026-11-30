@@ -205,7 +205,6 @@ function isJsonValue(value: unknown, depth = 0): boolean {
   if (depth >= 256 || (!Array.isArray(value) && !isPlainObject(value))) return false;
   const keys = Reflect.ownKeys(value);
   if (Array.isArray(value)) {
-    // JCS maps arrays; inherited overrides must never alter the signed value.
     if (Object.getPrototypeOf(value) !== Array.prototype) return false;
     if (keys.length !== value.length + 1) return false;
     for (let i = 0; i < value.length; i++) {
@@ -301,8 +300,6 @@ export function parseConstraints(value: unknown): ConstraintParseResult {
       seen.add(id);
       if (!isJsonValue(entry)) return { ok: false, message: `constraints[${i}] ('${key}') is not a strict JSON value` };
       try {
-        // JCS rejects lone surrogates; strict parsing retains prototype-named
-        // keys and gives the caller a detached, JSON-only copy.
         out.push(parseStrictJson(canonicalJson(entry)) as OpaqueConstraint);
       } catch {
         return { ok: false, message: `constraints[${i}] ('${key}') has no strict JSON/JCS representation` };
@@ -310,17 +307,13 @@ export function parseConstraints(value: unknown): ConstraintParseResult {
       continue;
     }
     if (typeMembers.length !== 1) {
-      // No type, or multiple type/metadata members: malformed, not opaque.
       return { ok: false, message: `constraints[${i}] ('${key}') must carry exactly one constraint type` };
     }
     const type = typeMembers[0]!;
     const extra = members.filter((k) => k !== type && !EXTRA_MEMBERS[type].includes(k));
     if (extra.length > 0) {
-      // Closed object (-02 section 4.2): a member the type does not define.
       return { ok: false, message: `constraints[${i}] ('${key}') ${type} carries undefined member '${extra[0]}'` };
     }
-    // Uniqueness is per (key, type), not per key (-02 section 4.2): a min and
-    // a max on one key form a range; two maxes on one key are malformed.
     const id = JSON.stringify([key, type]);
     if (seen.has(id)) {
       return { ok: false, message: `constraints has duplicate (key, type) ('${key}', ${type})` };
@@ -370,9 +363,6 @@ export function parseConstraints(value: unknown): ConstraintParseResult {
             return { ok: false, message: `constraints[${i}] ('${key}') rank label must be non-empty` };
           }
           if (!hasOrder) {
-            // Legacy (-01) label: resolved through a registered ordering at
-            // subsumption time. -02 calls this malformed; Cred keeps it so
-            // receipts minted before -02 still verify.
             out.push({ key, rank: raw });
             break;
           }
@@ -459,7 +449,6 @@ export function unresolvableRankLabels(
   const out: string[] = [];
   for (const c of constraints) {
     if (!('rank' in c) || typeof c.rank !== 'string') continue;
-    // A label carrying its own order was checked against it at parse time.
     if (c.order) continue;
     if (!resolveRank(c.key, c.rank, orderings).ok) out.push(c.key);
   }
@@ -468,9 +457,6 @@ export function unresolvableRankLabels(
 
 function resolveRank(key: string, rank: number | string, orderings: RankOrderings): RankResolution {
   if (typeof rank === 'number') return { ok: true, value: rank };
-  // Own-property lookup only: constraint keys come off the wire, and a key
-  // like 'constructor' or '__proto__' would otherwise resolve through
-  // Object.prototype to something that is not an ordering.
   const ordering = Object.prototype.hasOwnProperty.call(orderings, key) ? orderings[key] : undefined;
   if (!Array.isArray(ordering)) {
     return { ok: false, message: `No rank ordering is registered for '${key}'; label '${rank}' cannot be compared` };
@@ -569,8 +555,6 @@ export function constraintsSubsume(
           return { ok: false, key: p.key, message: `Rank for '${p.key}' mixes a numeric rank and a label; they cannot be compared` };
         }
         if (pr.order || cr.order) {
-          // -02 section 4.3: the child's order is the parent's, element for
-          // element, or the child is not narrower.
           if (!pr.order || !cr.order || pr.order.length !== cr.order.length
             || pr.order.some((label, idx) => label !== cr.order![idx])) {
             return { ok: false, key: p.key, message: `Rank order for '${p.key}' differs from the parent's` };

@@ -110,8 +110,6 @@ export function verifyDelegationChain(
     return fail('empty_chain', 0, 'Chain has no hops');
   }
 
-  // Per-hop checks first, root to leaf, so a broken token is reported before
-  // any relationship involving it.
   const hopConstraints: import('./constraints.js').DelegationConstraint[][] = [];
   for (let i = 0; i < hops.length; i++) {
     const hop = hops[i];
@@ -128,7 +126,6 @@ export function verifyDelegationChain(
     if (hop.signatureValid !== true) {
       return fail('signature_invalid', i, `Hop ${i} signature did not verify`);
     }
-    // A hop is not usable at its expiry (now < exp), as in agent-delegation.ts and delegation-token.ts.
     if (typeof hop.exp === 'number' && now >= hop.exp + skew) {
       return fail('expired', i, `Hop ${i} expired at ${hop.exp}, now is ${now}`);
     }
@@ -142,7 +139,6 @@ export function verifyDelegationChain(
     return fail('depth_invalid', leafDepth, `Chain depth ${leafDepth} exceeds maximum ${options.maxDepth}`);
   }
 
-  // Pairwise checks, parent to child.
   for (let i = 1; i < hops.length; i++) {
     const parent = hops[i - 1];
     const child = hops[i];
@@ -159,7 +155,6 @@ export function verifyDelegationChain(
       }
     } else if (typeof child.parentHash === 'string' && typeof parent.selfHash === 'string'
       && child.parentHash !== parent.selfHash) {
-      // Even when not required, a commitment that is present must be right.
       return fail('parent_hash_mismatch', i, `Hop ${i} commits to a different parent than the one presented`);
     }
 

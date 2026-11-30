@@ -11,8 +11,6 @@ import { CredGuard, rateLimitPolicy, scopeFilterPolicy, receiptClaimsPolicy, url
 import { SqliteCumulativeLedger } from '@credninja/vault';
 import { newAgent, delegateAs, exerciseAs, actorTokenFor, type AgentIdentity } from './token-helpers.js';
 
-// ── Test fixtures ────────────────────────────────────────────────────────────
-
 const TEST_TOKEN = `cred_at_${crypto.randomBytes(32).toString('hex')}`;
 const TEST_ADMIN_TOKEN = `cred_admin_${crypto.randomBytes(32).toString('hex')}`;
 const TEST_VAULT_PATH = path.join(import.meta.dirname ?? __dirname, '../../.test-vault.json');
@@ -54,13 +52,6 @@ function adminGet(app: any, route: string) {
     .get(route)
     .set('Authorization', `Bearer ${TEST_ADMIN_TOKEN}`);
 }
-
-// ── SSE test helpers ─────────────────────────────────────────────────────────
-//
-// supertest buffers the full response body, so it can't observe an SSE stream
-// incrementally. These helpers use Node's raw `http` client against a real
-// listening server instead, matching the plan's guidance for testing U9's
-// live-streaming behavior end-to-end rather than only at the unit level.
 
 interface OpenSseStreamResult {
   req: http.ClientRequest;
@@ -189,10 +180,7 @@ function signWebBotAuthRequest(input: {
   };
 }
 
-// ── Tests ────────────────────────────────────────────────────────────────────
-
 describe('@credninja/server', () => {
-  // A revocation holds in the vault, so each test starts from a vault of its own.
   beforeEach(() => {
     for (const suffix of ['', '.salt', '.check', '-wal', '-shm']) {
       const p = TEST_SQLITE_VAULT_PATH + suffix;
@@ -201,7 +189,6 @@ describe('@credninja/server', () => {
   });
 
   afterAll(() => {
-    // Cleanup test vault files
     for (const base of [TEST_VAULT_PATH, TEST_SQLITE_VAULT_PATH, TEST_TOFU_PATH, TEST_SQLITE_TOFU_PATH, TEST_SQLITE_NONCE_PATH]) {
       for (const suffix of ['', '.salt', '.check']) {
         const p = base + suffix;
@@ -426,11 +413,6 @@ describe('@credninja/server', () => {
       expect(listed).toBeDefined();
       expect(listed.metadata.label).toBe('native-web-bot-auth');
 
-      // Rotation is one of the two routes hardened by the ownership-check fix
-      // (docs/plans/2026-08-31-002-fix-agent-ownership-check-plan.md): it now
-      // requires a verified Web Bot Auth identity matching the target agent,
-      // regardless of the deployment's global webBotAuthMode — proven here by
-      // using the default config (mode left unset, i.e. 'off').
       const signedHeaders = signWebBotAuthRequest({
         url: `http://localhost:3456/api/v1/web-bot-auth/keys/${createRes.body.agent_id}/rotate`,
         signatureAgent: createRes.body.signature_agent,
@@ -538,8 +520,6 @@ describe('@credninja/server', () => {
     });
   });
 
-  // Ownership-check hardening for revoke-all and rotate:
-  // docs/plans/2026-08-31-002-fix-agent-ownership-check-plan.md
   describe('agent ownership checks (revoke-all, rotate)', () => {
     async function registerWebBotAuthAgent(app: any) {
       const keypair = generateKeyPairSync('ed25519');
@@ -642,8 +622,6 @@ describe('@credninja/server', () => {
       const targetId = `agt_${crypto.randomUUID().replace(/-/g, '')}`;
       const callerId = `agt_${crypto.randomUUID().replace(/-/g, '')}`;
 
-      // A caller with its own verified identity (via a custom verifier
-      // resolving to the caller's own id) attempts to revoke a different agent.
       const { app, vault } = createServer(makeTestConfig({
         vaultStorage: 'sqlite',
         vaultPath: TEST_SQLITE_VAULT_PATH,
@@ -696,8 +674,6 @@ describe('@credninja/server', () => {
       const owner = await registerWebBotAuthAgent(app);
       const originalIdentity = (await tofu.listAgents()).find((agent) => agent.agentId === owner.agentId)!;
 
-      // Bridge the TOFU identity into a vault AgentRecord the way an operator's
-      // out-of-band provisioning process would, using TOFU's exact fingerprint.
       const now = new Date().toISOString();
       await vault.registerAgent({
         id: owner.agentId,
@@ -726,9 +702,6 @@ describe('@credninja/server', () => {
         .send({ public_key: Buffer.from(newKeySpki.slice(-32)).toString('base64') });
       expect(rotateRes.status).toBe(200);
 
-      // Attempt revoke-all signed with the NEW key's identity — the vault
-      // AgentRecord's fingerprint is still the pre-rotation snapshot, so this
-      // must be denied per Key Technical Decisions' accepted trade-off.
       const revokeHeaders = signWebBotAuthRequest({
         url: `http://localhost:3456/api/v1/agents/${owner.agentId}/revoke-all`,
         signatureAgent: owner.signatureAgent,
@@ -810,7 +783,6 @@ describe('@credninja/server', () => {
       expect(res.body.providers[0].clientId).toBeUndefined();
       expect(res.body.providers[0].clientSecret).toBeUndefined();
 
-      // Assert no credential material leaks anywhere in the response body.
       const serialized = JSON.stringify(res.body);
       expect(serialized).not.toContain('test-google-client-secret');
       expect(serialized).not.toContain('test-google-client-id');
@@ -897,7 +869,6 @@ describe('@credninja/server', () => {
       const { app, vault } = createServer(config);
       await vault.init();
 
-      // Pre-store a token in the vault
       await vault.store({
         provider: 'google',
         userId: 'default',
@@ -915,7 +886,6 @@ describe('@credninja/server', () => {
       expect(res.body.provider).toBe('google');
       expect(res.body.accessToken).toBe('ya29.test-access-token');
       expect(res.body.scopes).toEqual(['calendar.readonly']);
-      // Refresh token must NOT be in the response
       expect(res.body.refreshToken).toBeUndefined();
     });
   });
@@ -935,7 +905,6 @@ describe('@credninja/server', () => {
       const { app, vault } = createServer(config);
       await vault.init();
 
-      // Pre-store a token
       await vault.store({
         provider: 'google',
         userId: 'default',
@@ -948,7 +917,6 @@ describe('@credninja/server', () => {
 
       expect(res.status).toBe(204);
 
-      // Verify it's gone
       const entry = await vault.get({ provider: 'google', userId: 'default' });
       expect(entry).toBeNull();
     });
@@ -1054,7 +1022,6 @@ describe('@credninja/server', () => {
 
       expect(res.status).toBe(403);
       expect(res.body.error).toBe('consent_required');
-      // A single-use connect request: the URL carries no user id or scopes.
       const consent = new URL(res.body.consent_url);
       expect(consent.origin).toBe('http://localhost:3456');
       expect(consent.pathname).toBe('/connect/google');
@@ -1062,7 +1029,6 @@ describe('@credninja/server', () => {
       expect(consent.searchParams.get('request')).toMatch(/^[A-Za-z0-9_-]{43}$/);
       expect(res.body.access_token).toBeUndefined();
 
-      // It starts OAuth for the stored user id and scopes, once.
       const start = await adminGet(app, `${consent.pathname}${consent.search}&user_id=someone-else&scopes=drive`);
       expect(start.status).toBe(302);
       const authorize = new URL(start.headers.location);
@@ -1127,7 +1093,6 @@ describe('@credninja/server', () => {
       expect(delegateRes.body.token_type).toBe('DPoP');
       expect(delegateRes.body.user_id).toBe('user-2');
       expect(delegateRes.body.delegation_id).toMatch(/^del_/);
-      // The access_token is the Delegation Token (a JWT), never the provider token.
       const dtHeader = JSON.parse(Buffer.from(delegateRes.body.access_token.split('.')[0], 'base64url').toString());
       expect(dtHeader.typ).toBe('dt+jwt');
       expect(JSON.stringify(delegateRes.body)).not.toContain('ya29.brokered-token');
@@ -1137,7 +1102,6 @@ describe('@credninja/server', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-      // A caller that does not hold the bound key is refused, with or without the token.
       const thief = await newAgent();
       const stolen = await exerciseAs(app, thief, delegateRes.body.access_token, {
         url: 'https://www.googleapis.com/calendar/v3/calendars/primary/events', method: 'GET',
@@ -1184,11 +1148,6 @@ describe('@credninja/server', () => {
       expect(headers['X-Test']).toBe('1');
       fetchSpy.mockRestore();
     });
-
-    // ── draft-asor-wimse-agent-delegation-chain-02 cumulative constraints ──
-    // max_lifetime / max_subtree are checked where the running total is held
-    // (section 6, step 8). The server holds it: /api/v1/use debits the
-    // cumulative ledger atomically before the upstream call.
 
     async function delegateHandle(constraints: unknown, extra: Record<string, unknown> = {}, config: Partial<ServerConfig> = {}) {
       const agent = await newAgent();
@@ -1277,7 +1236,7 @@ describe('@credninja/server', () => {
     });
 
     it('debits the response size it measures under max_subtree and withholds the response that overspends', async () => {
-      const payload = JSON.stringify({ data: 'x'.repeat(98) }); // 110 bytes
+      const payload = JSON.stringify({ data: 'x'.repeat(98) });
       const { app, res, agent } = await delegateHandle([{ key: 'response_bytes', max_subtree: 250 }]);
       expect(res.status).toBe(200);
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(payload, {
@@ -1458,7 +1417,6 @@ describe('@credninja/server', () => {
 
     it.each([
       ['missing Delegation Token and delegation id', {}, 401, 'invalid_token'],
-      // An id alone authorizes nothing, a Cred Link delegation's included.
       ['a delegation id with no token', { delegation_id: 'del_missing', url: CAL, method: 'GET' }, 401, 'invalid_token'],
     ])('refuses a use with no Delegation Token: %s', async (_name, payload, status, errorMatch) => {
       const { app, vault } = createServer(makeTestConfig());
@@ -1605,7 +1563,6 @@ describe('@credninja/server', () => {
         provider: 'salesforce',
         userId: 'sf-user',
         accessToken: '00D.sf-token',
-        // A token goes only to its connection's stored instance; these cases are about the host grammar in front of that.
         instanceUrl: allowed ? new URL(targetUrl).origin : 'https://acme.my.salesforce.com',
         expiresAt: new Date(Date.now() + 3600 * 1000),
         scopes: ['api'],
@@ -1749,8 +1706,6 @@ describe('@credninja/server', () => {
         token_format: 'handle',
       }, { bearer: TEST_TOKEN });
 
-      // Fails closed at issuance: no Delegation Token is minted with no granted
-      // scope, so there is nothing that could reach the upstream.
       expect(delegateRes.status).toBe(400);
       expect(delegateRes.body.error).toBe('invalid_scope');
       expect(delegateRes.body.access_token).toBeUndefined();
@@ -1826,13 +1781,6 @@ describe('@credninja/server', () => {
     });
 
     it('revokes stored DID agents and blocks future delegations for that agent', async () => {
-      // revoke-all is hardened by the ownership-check fix
-      // (docs/plans/2026-08-31-002-fix-agent-ownership-check-plan.md): it now
-      // requires a verified identity matching the target agent. This fixture's
-      // AgentRecord has no real Web Bot Auth key registered, so ownership is
-      // proven via a custom agentRequestVerifier whose principalId equals the
-      // target AgentRecord.id when the caller opts in via a test-only header —
-      // mirroring how a real custom verifier would resolve caller identity.
       const { app, vault } = createServer(makeTestConfig({
         vaultStorage: 'sqlite',
         vaultPath: TEST_SQLITE_VAULT_PATH,
@@ -2466,7 +2414,6 @@ describe('@credninja/server', () => {
       expect(header).toMatchObject({ alg: 'EdDSA', typ: 'JWT' });
       expect(header.kid).toBeTypeOf('string');
       const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
-      // draft-02 layout: the principal in sub, the agent in client_id and act.sub.
       expect(payload.sub).toBe('default');
       expect(payload.client_id).toBe(receiptAgent.did);
       expect(payload.act).toEqual({ sub: receiptAgent.did });
@@ -2640,7 +2587,6 @@ describe('@credninja/server', () => {
         createdBy: 'admin',
       });
 
-      // A TOFU proof is spent when it is presented, so the retry signs a new one.
       const retryProof = createTofuProof(keypair.privateKeyDer, {
         service: 'google',
         userId: 'default',
@@ -2866,8 +2812,6 @@ describe('@credninja/server', () => {
         .set('Authorization', `Bearer ${TEST_TOKEN}`);
 
       expect(res.status).toBe(200);
-      // Both events are returned — omitting `since` does not filter by time,
-      // matching pre-cursor behavior exactly.
       expect(res.body.entries.map((e: any) => e.id).sort()).toEqual(['evt_nocursor_1', 'evt_nocursor_2']);
     });
   });
@@ -2877,9 +2821,6 @@ describe('@credninja/server', () => {
       return makeTestConfig({
         vaultStorage: 'sqlite',
         vaultPath: TEST_SQLITE_VAULT_PATH,
-        // Lets a test prove ownership of a target agent for revoke-all without
-        // hand-rolling Web Bot Auth signatures — mirrors the pattern used by
-        // the "revokes stored DID agents..." test above.
         agentRequestVerifier: (req) => {
           if (req.get('Authorization') !== `Bearer ${TEST_TOKEN}`) {
             return { ok: false, status: 401, error: 'Unauthorized. Provide a valid Bearer token.' };
@@ -2966,8 +2907,6 @@ describe('@credninja/server', () => {
         expect(revokeRes.status).toBe(204);
 
         await waitUntil(() => ownStream!.chunks.join('').includes('"action":"revoke"'));
-        // Give the other, differently-scoped connection at least one more
-        // poll cycle to prove it's excluded, not merely slower.
         await new Promise((resolve) => setTimeout(resolve, 1800));
 
         expect(otherStream.chunks.join('')).not.toContain('"action":"revoke"');
@@ -3004,13 +2943,9 @@ describe('@credninja/server', () => {
         }, { bearer: TEST_TOKEN });
         expect(delegateRes.status).toBe(200);
 
-        // Longer than one poll cycle, so a wrongly-streamed delegate event
-        // would have had time to arrive.
         await new Promise((resolve) => setTimeout(resolve, 1800));
         expect(stream.chunks.join('')).not.toContain('"action":"delegate"');
 
-        // Confirm the stream itself is live (not silently broken) by
-        // following up with a revoke, which should still arrive.
         const agentId = await registerRevokableAgent(vault);
         const revokeRes = await request(app)
           .post(`/api/v1/agents/${agentId}/revoke-all`)
@@ -3097,15 +3032,12 @@ describe('@credninja/server', () => {
     });
 
     it('uses constant-time token comparison', async () => {
-      // Use a separate vault to avoid pollution from other tests
       const isolatedPath = TEST_VAULT_PATH + '.timing';
       const config = makeTestConfig({ singleUserMode: true, vaultPath: isolatedPath });
       const { app, vault } = createServer(config);
       await vault.init();
 
       try {
-        // Timing attack resistance: wrong tokens should take same time as right tokens.
-        // We can't test timing precisely, but we verify both paths execute.
         const res1 = await request(app)
           .get('/api/token/google')
           .set('Authorization', 'Bearer cred_at_wrong');
@@ -3114,10 +3046,8 @@ describe('@credninja/server', () => {
         const res2 = await request(app)
           .get('/api/token/google')
           .set('Authorization', `Bearer ${TEST_TOKEN}`);
-        // Will be 404 (no stored token), not 401 — proves auth passed
         expect(res2.status).toBe(404);
       } finally {
-        // Clean up
         const fs = await import('fs');
         for (const suffix of ['', '.salt', '.check']) {
           const p = isolatedPath + suffix;
@@ -3126,8 +3056,6 @@ describe('@credninja/server', () => {
       }
     });
   });
-
-  // ── New feature tests: default scopes + admin UI ────────────────────────
 
   describe('Default Scopes', () => {
     it('uses default scopes when no ?scopes param is provided', async () => {
@@ -3139,10 +3067,7 @@ describe('@credninja/server', () => {
 
       expect(res.status).toBe(302);
       const location = res.headers.location;
-      // Default scopes from config: openid, email, profile
-      // Google prepends https://www.googleapis.com/auth/ to some scopes
       expect(location).toMatch(/scope=/);
-      // The URL should contain the default scopes
       const url = new URL(location);
       const scopeParam = url.searchParams.get('scope') ?? '';
       expect(scopeParam).toContain('openid');
@@ -3162,8 +3087,6 @@ describe('@credninja/server', () => {
       const url = new URL(location);
       const scopeParam = url.searchParams.get('scope') ?? '';
       expect(scopeParam).toContain('calendar');
-      // Should NOT contain default scopes when overridden
-      // (they're replaced, not merged)
     });
 
     it('stores requested scopes when the OAuth token response omits scope metadata', async () => {
@@ -3221,8 +3144,6 @@ describe('@credninja/server', () => {
       const res = await request(app)
         .get('/connect/google/callback?error=%3Cscript%3Ealert(1)%3C%2Fscript%3E');
 
-      // Provider error text is neither echoed raw nor escaped: a generic
-      // message and a request id only (Cred Link spec 5 gap fix).
       expect(res.status).toBe(400);
       expect(res.text).not.toContain('<script>alert(1)</script>');
       expect(res.text).not.toContain('&lt;script&gt;');
@@ -3271,7 +3192,6 @@ describe('@credninja/server', () => {
 
         expect(callbackRes.status).toBe(500);
         expect(callbackRes.text).toContain('Connection Failed');
-        // The exception message (it names the provider status) is never rendered.
         expect(callbackRes.text).not.toContain('Token exchange failed');
         expect(callbackRes.text).not.toContain('invalid_grant');
         const entry = await vault.get({ provider: 'google', userId: 'exchange-fail-user' });
@@ -3298,11 +3218,9 @@ describe('@credninja/server', () => {
       const res = await adminGet(app, '/connect/github');
 
       expect(res.status).toBe(302);
-      // Should redirect without error even with empty scopes
     });
 
     it('loads default scopes from config correctly', () => {
-      // Test the config interface compliance
       const config = makeTestConfig();
       expect(config.providers[0].defaultScopes).toEqual(['openid', 'email', 'profile']);
     });
@@ -3360,8 +3278,6 @@ describe('@credninja/server', () => {
 
       const res = await adminGet(app, '/connect');
 
-      // Default scopes should be pre-checked
-      // openid, email, profile are in defaultScopes
       expect(res.text).toContain('value="openid"');
       expect(res.text).toMatch(/value="openid"[^>]*checked/);
       expect(res.text).toMatch(/value="email"[^>]*checked/);
@@ -3375,8 +3291,6 @@ describe('@credninja/server', () => {
 
       const res = await adminGet(app, '/connect');
 
-      // gmail.readonly is NOT in defaultScopes, should not be checked
-      // The checkbox for gmail.readonly should exist but not be checked
       expect(res.text).toContain('value="gmail.readonly"');
       expect(res.text).not.toMatch(/value="gmail\.readonly"[^>]*checked/);
     });
@@ -3412,11 +3326,8 @@ describe('@credninja/server', () => {
 
       const res = await adminGet(app, '/connect');
 
-      // Access tokens MUST NOT appear in admin UI HTML
       expect(res.text).not.toContain('ya29.super-secret-access-token');
-      // Refresh tokens MUST NOT appear in admin UI HTML
       expect(res.text).not.toContain('rt_super-secret-refresh-token');
-      // Client secrets MUST NOT appear in admin UI HTML
       expect(res.text).not.toContain('test-google-client-secret');
     });
 
@@ -3490,16 +3401,12 @@ describe('@credninja/server', () => {
 
   describe('Admin UI — XSS Protection', () => {
     it('escapes provider slugs in HTML output', async () => {
-      // Provider slugs come from config (trusted), but verify they're
-      // rendered safely. The slug type is constrained to BuiltinAdapterSlug
-      // so this is defense-in-depth.
       const config = makeTestConfig();
       const { app, vault } = createServer(config);
       await vault.init();
 
       const res = await adminGet(app, '/connect');
 
-      // Verify the HTML is well-formed and contains expected structure
       expect(res.text).toContain('<!DOCTYPE html>');
       expect(res.text).toContain('</html>');
     });
@@ -3511,8 +3418,6 @@ describe('@credninja/server', () => {
 
       const res = await adminGet(app, '/connect');
 
-      // The custom scope input accepts text and is processed client-side
-      // via buildScopes() which uses encodeURIComponent — safe for URL injection
       expect(res.text).toContain('encodeURIComponent');
     });
   });
@@ -3552,12 +3457,9 @@ describe('@credninja/server', () => {
     });
   });
 
-  // ── Guard integration tests ─────────────────────────────────────────────
-
   describe('Guard integration', () => {
     it('works without guard configured (no guard = no policy enforcement)', async () => {
       const config = makeTestConfig({ singleUserMode: true });
-      // No guard in config — default behavior
       const { app, vault } = createServer(config);
       await vault.init();
 
@@ -3575,7 +3477,6 @@ describe('@credninja/server', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.accessToken).toBe('ya29.no-guard-test');
-      // No guard field when guard is not configured
       expect(res.body.guard).toBeUndefined();
     });
 
@@ -3608,7 +3509,6 @@ describe('@credninja/server', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.accessToken).toBe('ya29.guard-allow');
-      // Guard metadata is present
       expect(res.body.guard).toBeDefined();
       expect(res.body.guard.allowed).toBe(true);
       expect(res.body.guard.policies).toHaveLength(1);
@@ -3639,7 +3539,6 @@ describe('@credninja/server', () => {
         scopes: ['gmail.send'],
       });
 
-      // Request a scope that isn't allowed
       const res = await request(app)
         .get('/api/token/google?scopes=gmail.send')
         .set('Authorization', `Bearer ${TEST_TOKEN}`);
@@ -3647,7 +3546,6 @@ describe('@credninja/server', () => {
       expect(res.status).toBe(403);
       expect(res.body.error).toMatch(/denied by guard policy/);
       expect(res.body.policy).toBe('scope-filter');
-      // Access token must NOT leak on denial
       expect(JSON.stringify(res.body)).not.toContain('ya29');
     });
 
@@ -3673,7 +3571,6 @@ describe('@credninja/server', () => {
         scopes: ['calendar.readonly'],
       });
 
-      // First two requests should pass
       const res1 = await request(app)
         .get('/api/token/google')
         .set('Authorization', `Bearer ${TEST_TOKEN}`);
@@ -3684,7 +3581,6 @@ describe('@credninja/server', () => {
         .set('Authorization', `Bearer ${TEST_TOKEN}`);
       expect(res2.status).toBe(200);
 
-      // Third request should be rate-limited
       const res3 = await request(app)
         .get('/api/token/google')
         .set('Authorization', `Bearer ${TEST_TOKEN}`);
@@ -3728,7 +3624,6 @@ describe('@credninja/server', () => {
       const { app, vault } = createServer(config);
       await vault.init();
 
-      // Health and providers should still work
       const healthRes = await request(app).get('/health');
       expect(healthRes.status).toBe(200);
 
@@ -3811,7 +3706,6 @@ describe('@credninja/server', () => {
       await vault.init();
 
       let lastStatus = 200;
-      // adminPermissionsRateLimiter allows 30 requests/60s — the 31st trips it.
       for (let i = 0; i < 31; i++) {
         const res = await adminGet(app, '/admin/permissions?agent_id=agt_1');
         lastStatus = res.status;
@@ -3953,7 +3847,6 @@ describe('@credninja/server', () => {
     });
 
     it('returns a 501 naming the required backend when the vault uses the file storage backend', async () => {
-      // makeTestConfig() defaults to vaultStorage: 'file' — no Permission support.
       const { app, vault } = createServer(makeTestConfig());
       await vault.init();
 
@@ -4048,8 +3941,6 @@ describe('@credninja/server', () => {
         headers: { 'content-type': 'application/json' },
       }));
 
-      // Narrow the permission to an empty scope set: /api/v1/use re-reads it, so
-      // the live delegation it authorized stops too.
       const narrowRes = await request(app)
         .patch(`/admin/permissions/${permission.id}`)
         .set('Authorization', `Bearer ${TEST_ADMIN_TOKEN}`)
@@ -4113,8 +4004,6 @@ describe('@credninja/server', () => {
           .set('Authorization', `Bearer ${TEST_TOKEN}`)
           .expect(200);
 
-        // The existing agent-facing route stays scoped to a single userId —
-        // unchanged by this unit.
         const agentScoped = await request(app)
           .get('/api/v1/audit?user_id=default')
           .set('Authorization', `Bearer ${TEST_TOKEN}`);

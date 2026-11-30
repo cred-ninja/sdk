@@ -110,7 +110,6 @@ describe('external identity replaces the agent token', () => {
   it('authenticates a mapped, active agent without the agent token', async () => {
     const { app } = await setup();
     expect((await connections(app, { 'X-Fake-Id': '1' })).status).toBe(200);
-    // Control: without the source credential and without the token, refused.
     expect((await connections(app)).status).toBe(401);
   });
 
@@ -192,9 +191,7 @@ describe('a channel identity (Tailscale) also needs the agent key', () => {
     const url = `${BASE}/api/v1/connections`;
     const proof = createDpopProof(agent, 'GET', url);
     expect((await connections(app, { 'X-Fake-Id': '1', DPoP: proof })).status).toBe(200);
-    // The same proof again is a replay.
     expect((await connections(app, { 'X-Fake-Id': '1', DPoP: proof })).status).toBe(401);
-    // No proof: the node alone is not the agent.
     const bare = await connections(app, { 'X-Fake-Id': '1' });
     expect(bare.status).toBe(401);
     expect(bare.body).toEqual({ error: 'invalid_tailnet_identity' });
@@ -235,7 +232,6 @@ describe('Guard sees only proven identity', () => {
     const { app, agent } = await setup({ config: { guard: new CredGuard({ policies: [probe] }) } });
     expect((await delegateExternally(app, agent)).status).toBe(200);
     expect(seen[0]).toEqual({ agentDid: agent.did, source: 'did', external: { kind: 'wimse', subject: SUBJECT, trustDomain: 'prod.example', attributes: {} } });
-    // Control: the agent token path, with a body claiming the identity, is denied.
     const forged = await delegateAs(app, agent, {
       service: 'google', user_id: 'default', scopes: ['calendar.readonly'],
       metadata: { externalIdentity: { kind: 'wimse', subject: SUBJECT } }, externalIdentity: { subject: SUBJECT },

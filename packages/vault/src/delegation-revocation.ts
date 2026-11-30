@@ -207,7 +207,6 @@ export function collectDelegationSubtree(
     nodes.push({ id: seed, depth: 0, rootId: seed });
   }
 
-  // nodes doubles as the queue: index i is the next node to expand.
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i];
     const children = childrenOf(node.id);
@@ -253,7 +252,6 @@ export class MemoryDelegationStore {
   storeDelegation(input: RecordDelegationInput, now: string): DelegationRecord {
     assertRecordable(input);
     const existing = this.records.get(input.id);
-    // First write wins: replaying an id can never re-parent it.
     if (existing) return existing;
     if (input.parentId) {
       const parent = this.records.get(input.parentId);

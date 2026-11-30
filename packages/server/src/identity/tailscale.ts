@@ -61,9 +61,6 @@ export interface TailscaleListener {
 }
 
 export const DEFAULT_LOCALAPI_SOCKET = '/var/run/tailscale/tailscaled.sock';
-// client/tailscale/apitype/apitype.go:14 (LocalAPIHost). The LocalAPI handler
-// rejects any other Host, and any request carrying Referer or Origin, unless a
-// RequiredPassword is configured: ipn/localapi/localapi.go:250-253, 286-293.
 const LOCALAPI_HOST = 'local-tailscaled.sock';
 const WHOIS_MAX_BYTES = 1024 * 1024;
 const IDENTITY_TTL_SECONDS = 60;
@@ -262,8 +259,6 @@ function whois(socketPath: string, addr: string, timeoutMs: number): Promise<Who
 }
 
 function normalizeDomain(s: string): string {
-  // Trim leading and trailing dots without a regex: `/\.+$/` backtracks
-  // polynomially on long runs of dots.
   const t = s.trim();
   let start = 0;
   let end = t.length;
@@ -277,9 +272,7 @@ function verifyNode(node: WhoIsNode, cfg: TailscaleSourceConfig, nowMs: number):
   const stableId = node.StableID;
   if (typeof stableId !== 'string' || stableId === '') refuse('no_stable_id', 'WhoIs Node has no StableID');
 
-  // tailcfg.go:514: computed client-side by tailscaled from control's timestamp.
   if (node.Expired === true) refuse('expired', `node ${stableId} key is expired`);
-  // tailcfg.go:391: zero value (omitted, or Go's zero time) means no expiry.
   if (node.KeyExpiry !== undefined && node.KeyExpiry !== null) {
     if (typeof node.KeyExpiry !== 'string') refuse('expired', `node ${stableId} has malformed KeyExpiry`);
     if (!node.KeyExpiry.startsWith('0001-01-01T00:00:00')) {
@@ -288,14 +281,11 @@ function verifyNode(node: WhoIsNode, cfg: TailscaleSourceConfig, nowMs: number):
       if (t <= nowMs) refuse('expired', `node ${stableId} key expired at ${node.KeyExpiry}`);
     }
   }
-  // tailcfg.go:388: non-zero Sharer means the node was shared in from another tailnet.
   if (node.Sharer !== undefined && node.Sharer !== null && node.Sharer !== 0 && node.Sharer !== '') {
     refuse('shared', `node ${stableId} is shared in`);
   }
-  // tailcfg.go:549: a plain WireGuard peer, not a Tailscale node.
   if (node.IsWireGuardOnly === true) refuse('wireguard_only', `node ${stableId} is WireGuard-only`);
 
-  // tailcfg.go:376-380: Name is the MagicDNS FQDN with a trailing dot.
   if (typeof node.Name !== 'string' || node.Name === '') refuse('outside_tailnet', `node ${stableId} has no Name`);
   const name = normalizeDomain(node.Name);
   const tailnet = normalizeDomain(cfg.tailnet);
@@ -391,12 +381,8 @@ export async function startTailscaleListener(
   const source: ExternalIdentitySource = {
     kind: 'tailscale',
     async authenticate(req: IdentityRequest): Promise<VerifiedExternalIdentity | null> {
-      // Not accepted by this listener: Tailscale headers on any other
-      // connection are not a Tailscale identity.
       if (typeof req.socket !== 'object' || req.socket === null || !accepted.has(req.socket)) return null;
       if (!state.enabled) refuse('source_disabled', state.disabledReason ?? 'disabled');
-      // ipn/ipnlocal/serve.go:1173-1176: set by tailscaled for Funnel (public
-      // internet) traffic, after stripping any inbound copy (serve.go:1161-1167).
       if (headerValue(req.headers['tailscale-funnel-request']) !== undefined) {
         refuse('funnel', 'request arrived through Tailscale Funnel');
       }

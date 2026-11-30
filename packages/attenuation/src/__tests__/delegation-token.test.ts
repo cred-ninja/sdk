@@ -89,7 +89,6 @@ describe('Delegation Token', () => {
     const forged = mintDelegationToken(claims(), createKeySigner(other.privateKey, 'ds-1'));
     expect(verifyDelegationToken(forged, verifyOpts)).toEqual({ ok: false, reason: 'bad_signature' });
 
-    // A receipt (typ JWT) signed by the same key is not a Delegation Token.
     const receipt = signCompactJws({ ...claims() }, signer, { typ: 'JWT' });
     expect(verifyDelegationToken(receipt, verifyOpts)).toEqual({ ok: false, reason: 'wrong_type' });
   });

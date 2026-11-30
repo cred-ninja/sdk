@@ -137,8 +137,6 @@ describe('a cached handle decides over the credential it forwards', () => {
 
     expect(response.status, JSON.stringify(response.body)).toBe(403);
     expect(response.body.error).toBe('scope_insufficient');
-    // The credential the handle holds must not leave the server on a decision
-    // its current row could not have taken.
     expect(credentials).toEqual([]);
     expect(credentials).not.toContain(bearerDigest(WIDE_TOKEN));
     expect(credentials).not.toContain(bearerDigest(NARROW_TOKEN));
@@ -156,7 +154,6 @@ describe('a cached handle decides over the credential it forwards', () => {
       maxDelegationDepth: 3,
       createdBy: 'test',
     });
-    // The parent receipt: the delegation the setup issued to the parent agent.
     const parent = world;
     const sub = await request(parent.app).post('/api/v1/subdelegate')
       .set('Authorization', `Bearer ${BEARER}`)
@@ -184,8 +181,6 @@ describe('a cached handle decides over the credential it forwards', () => {
 
     expect(response.status, JSON.stringify(response.body)).toBe(200);
     expect(response.body.ok).toBe(true);
-    // The decision was taken over the wide scope the credential holds, and the
-    // audit record of the forward says so.
     const access = world.server.vault.queryAuditEvents({ limit: 50 }).filter((event) => event.action === 'access');
     expect(access.at(-1)?.scopesGranted).toEqual(['repo']);
     expect(credentials).toEqual([bearerDigest(WIDE_TOKEN)]);
@@ -198,8 +193,6 @@ describe('a cached handle decides over the credential it forwards', () => {
 
     const { response, credentials } = await exercise(world, world.agent, world.token, GMAIL_READ_URL);
 
-    // A wider connection does not widen the handle: the token it holds is the
-    // one it was issued, so this direction stays served and stays narrow.
     expect(response.status, JSON.stringify(response.body)).toBe(200);
     expect(credentials).toEqual([bearerDigest(READ_TOKEN)]);
     expect(credentials).not.toContain(bearerDigest(WIDER_GOOGLE_TOKEN));
@@ -208,15 +201,12 @@ describe('a cached handle decides over the credential it forwards', () => {
   it('keeps the cold-restore path coherent: it forwards and decides over the current row', async () => {
     const world = await delegated({ service: 'github', stored: ['repo'], allowed: ['repo'] });
     await replaceRow(world, NARROW_TOKEN, ['public_repo']);
-    // A different process over the same vault: nothing is cached here, so the
-    // handle is rebuilt from its record and its provider token is read now.
     const restarted = createServer(config(world.dir, 'github'));
     await restarted.vault.init();
 
     const { response, credentials } = await exercise({ app: restarted.app }, world.agent, world.token, REPO_READ_URL);
 
     expect(response.status, JSON.stringify(response.body)).toBe(200);
-    // The row it read is the row it decided over, and the credential it forwards.
     expect(credentials).toEqual([bearerDigest(NARROW_TOKEN)]);
     expect(credentials).not.toContain(bearerDigest(WIDE_TOKEN));
   });

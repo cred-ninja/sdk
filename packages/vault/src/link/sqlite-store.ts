@@ -232,14 +232,6 @@ export class SqliteLinkStore implements LinkStore {
     }
     this.db.transaction(() => {
       if (current >= 1 && current < 2) {
-        // 1 -> 2: new link_transactions columns, nothing else. Activations
-        // recorded by a version 1 build are deliberately left unsettled: one
-        // of them may be a crash between the activation commit and the token
-        // move, and the store cannot tell which. The server's startup heal
-        // resolves each of them once on the first start after the upgrade
-        // (it settles the ones whose tokens moved and marks the others
-        // needs_reauth). The unsettled index is created by LINK_SCHEMA_SQL
-        // below, after the column exists.
         this.addColumnIfMissing('link_transactions', 'tokens_settled_at', 'TEXT');
         this.addColumnIfMissing('link_transactions', 'grant_scopes_at_confirm_json', 'TEXT');
       }
@@ -262,8 +254,6 @@ export class SqliteLinkStore implements LinkStore {
   private write<T>(fn: () => T): T {
     return this.db.transaction(fn).immediate();
   }
-
-  // ── Row access (call inside write() when the result feeds a write) ────────
 
   private txRow(tid: string): TransactionRow | null {
     return (this.db.prepare('SELECT * FROM link_transactions WHERE tid = ?').get(tid) as TransactionRow | undefined) ?? null;
@@ -345,8 +335,6 @@ export class SqliteLinkStore implements LinkStore {
     return this.updateTx(row.tid, { consumed_at: now, outcome, error, updated_at: now });
   }
 
-  // ── Clients ───────────────────────────────────────────────────────────────
-
   async getClient(client_id: string): Promise<LinkClient | null> {
     const row = this.db.prepare('SELECT * FROM link_clients WHERE client_id = ?').get(client_id) as ClientRow | undefined;
     return row ? rowToClient(row) : null;
@@ -412,8 +400,6 @@ export class SqliteLinkStore implements LinkStore {
     const rows = this.db.prepare('SELECT * FROM link_clients ORDER BY client_id ASC').all() as ClientRow[];
     return rows.map(rowToClient);
   }
-
-  // ── Transactions ──────────────────────────────────────────────────────────
 
   async createTransaction(tx: NewLinkTransaction): Promise<LinkTransaction> {
     if (!isTransactionId(tx.tid)) throw new LinkStoreError('invalid_input', 'tid is malformed');
@@ -554,8 +540,6 @@ export class SqliteLinkStore implements LinkStore {
       const handleMatches = row.handle_hash !== null
         && typeof input.handle_hash === 'string'
         && row.handle_hash === input.handle_hash;
-      // Spec 5: once the binding cookie is set, the handle is bound to it. A
-      // matching handle from another browser falls through to 'replayed'.
       if (handleMatches && (row.binding_cookie_hash === null || cookieMatches(row, input.presented_cookie_hash))) {
         const fields: Partial<Record<keyof TransactionRow, unknown>> = { handle_hash: newHandle, updated_at: now };
         if (row.binding_cookie_hash === null && input.new_binding_cookie_hash !== undefined) {
@@ -627,9 +611,6 @@ export class SqliteLinkStore implements LinkStore {
     const now = iso(input.now, 'now');
     const codeHash = requireString(input.activation_code_hash, 'activation_code_hash');
     const confirmed = JSON.parse(scopesJson(input.confirmed_scopes, 'confirmed_scopes')) as string[];
-    // What the confirm screen showed as the current grant: an array is
-    // recorded (canonical), null records nothing, omitted (undefined) means
-    // "the grant as of this commit".
     let shown: string | null | undefined;
     if (input.shown_grant_scopes === null) {
       shown = null;
@@ -655,9 +636,6 @@ export class SqliteLinkStore implements LinkStore {
       const provider = tx.provider as LinkProviderSlug;
       const granted = canonicalScopeSet(tx.provider_granted_scopes ?? []);
 
-      // Scope bounds, on every branch: the browser can only narrow what the
-      // backend pushed (requested_scopes after narrowing), and a grant only
-      // holds non-hidden catalog scopes the provider granted (or Cred enforces).
       if (!isScopeSubset(confirmed, tx.requested_scopes[provider] ?? [])) {
         throw new LinkStoreError('invalid_scopes', 'confirmed_scopes include scopes that were not requested');
       }
@@ -668,8 +646,6 @@ export class SqliteLinkStore implements LinkStore {
       let connectionId: string;
       let grantId: string;
       let creates: boolean;
-      // The grant scopes the user confirmed against, when this transaction
-      // stages onto an existing grant (JSON, canonical). NULL otherwise.
       let grantScopesAtConfirm: string | null = null;
       const scopesAtConfirm = (grant: GrantRow): string | null =>
         shown === undefined ? JSON.stringify(canonicalScopeSet(JSON.parse(grant.scopes_json) as string[])) : shown;
@@ -680,7 +656,6 @@ export class SqliteLinkStore implements LinkStore {
         if (nc.provider_account_id !== tx.provider_account_id) {
           throw new LinkStoreError('invalid_input', 'new_connection.provider_account_id differs from the exchange result');
         }
-        // provider_scopes are stored from the exchange result; a caller value that disagrees is refused.
         if (!Array.isArray(nc.provider_scopes) || !scopeSetsEqual(nc.provider_scopes, granted)) {
           throw new LinkStoreError('invalid_input', 'new_connection.provider_scopes differs from the exchange result');
         }
@@ -697,8 +672,6 @@ export class SqliteLinkStore implements LinkStore {
           grantScopesAtConfirm = scopesAtConfirm(grant);
           creates = false;
         } else {
-          // No live connection: this transaction always gets its own pending
-          // rows, even when another flow holds a pending one for the same key.
           if (!isConnectionId(nc.id)) throw new LinkStoreError('invalid_input', 'new_connection.id is malformed');
           if (!isGrantId(input.new_grant.id)) throw new LinkStoreError('invalid_input', 'new_grant.id is malformed');
           this.db.prepare(`
@@ -728,7 +701,6 @@ export class SqliteLinkStore implements LinkStore {
         }
       } else {
         const conn = tx.connection_id ? this.connRow(tx.connection_id) : null;
-        // A pending target belongs to an unfinished connect flow; it is never updated in place.
         if (!conn || conn.status === 'revoked' || conn.status === 'pending'
           || conn.client_id !== tx.client_id || conn.subject !== tx.subject) {
           return { kind: 'connection_unavailable', transaction: tx };
@@ -833,8 +805,6 @@ export class SqliteLinkStore implements LinkStore {
         throw new LinkStoreError('wrong_step', 'transaction has no confirmed connection');
       }
 
-      // A refusal ends the transaction as failed (revoking the pending rows it
-      // created) and commits that, then the caller gets a LinkStoreError.
       const refuse = (code: LinkStoreErrorCode, message: string): Result => {
         this.endTx(row, 'failed', 'access_denied', now);
         return { ok: false, code, message };
@@ -851,7 +821,6 @@ export class SqliteLinkStore implements LinkStore {
         if (conn.status !== 'pending' || grant.status !== 'pending') {
           return refuse('connection_unavailable', `connection is ${conn.status}, grant is ${grant.status}`);
         }
-        // First activation wins: another flow for the same account already went live.
         if (this.liveConnectionRow(conn.client_id, conn.audience, conn.subject, conn.provider_account_id)) {
           return refuse('activation_superseded', 'another transaction already activated a connection for this account');
         }
@@ -864,15 +833,9 @@ export class SqliteLinkStore implements LinkStore {
         this.update('link_grants', 'id', grant.id, { status: 'active', version: grant.version + 1, updated_at: now });
         previous = null;
       } else {
-        // Only the creating transaction may turn a pending connection active.
         if (conn.status === 'revoked' || conn.status === 'pending' || grant.status === 'revoked' || grant.status === 'pending') {
           return refuse('connection_unavailable', `connection is ${conn.status}, grant is ${grant.status}`);
         }
-        // The consent was given against the grant's scopes at confirm time. A
-        // later change to those scopes (narrowing, provider reduction, another
-        // activation) wins, and this flow has to be run again. A status-only
-        // change (active to needs_reauth) does not count: repairing that is
-        // what a reauth is for. NULL means unknown and is refused.
         if (row.grant_scopes_at_confirm_json === null
           || !scopeSetsEqual(JSON.parse(grant.scopes_json) as string[], JSON.parse(row.grant_scopes_at_confirm_json) as string[])) {
           return refuse('grant_changed', 'the grant scopes changed after this transaction was confirmed');
@@ -968,8 +931,6 @@ export class SqliteLinkStore implements LinkStore {
     return rows.map(rowToTransaction);
   }
 
-  // ── Connections ───────────────────────────────────────────────────────────
-
   async getConnection(connection_id: string): Promise<Connection | null> {
     const row = this.connRow(connection_id);
     return row ? rowToConnection(row) : null;
@@ -1035,7 +996,6 @@ export class SqliteLinkStore implements LinkStore {
     return this.write(() => {
       const conn = this.connRow(input.connection_id);
       if (!conn || conn.status === 'revoked') return null;
-      // A pending connection only becomes usable through activation; here it can only be revoked.
       if (conn.status === 'pending' && status !== 'revoked') return null;
 
       const reason = status === 'active' ? null : (input.reason ?? null);
@@ -1099,8 +1059,6 @@ export class SqliteLinkStore implements LinkStore {
     });
   }
 
-  // ── Grants ────────────────────────────────────────────────────────────────
-
   async getGrant(grant_id: string): Promise<ClientGrant | null> {
     const row = this.grantRowById(grant_id);
     return row ? rowToGrant(row) : null;
@@ -1142,8 +1100,6 @@ export class SqliteLinkStore implements LinkStore {
     });
   }
 }
-
-// ── Helpers ─────────────────────────────────────────────────────────────────
 
 function cookieMatches(row: TransactionRow, presented: string | null): boolean {
   return row.binding_cookie_hash !== null

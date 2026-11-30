@@ -174,7 +174,6 @@ function credentialOf(req: Request): CredentialSource {
   const bodyAssertionType = body.client_assertion_type;
   const hasBodyAssertion = bodyAssertion !== undefined || bodyAssertionType !== undefined;
 
-  // Auth schemes are case-insensitive (RFC 9110 11.1).
   const basicMatch = /^basic[ \t]+(\S+)[ \t]*$/i.exec(header);
   const bearerMatch = /^bearer[ \t]+(\S+)[ \t]*$/i.exec(header);
   if (basicMatch) {
@@ -254,7 +253,6 @@ export class LinkClientAuthenticator {
     const signingInput = `${h}.${p}`;
     if (!candidates.some((k) => verifyJwsSignature(alg, k, signingInput, signature))) return null;
 
-    // Claims.
     const aud = payload.aud;
     const auds = Array.isArray(aud) ? aud : [aud];
     if (auds.length === 0 || !auds.every((a) => typeof a === 'string')) return null;

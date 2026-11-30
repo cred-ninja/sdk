@@ -30,10 +30,6 @@
  *     (see canonicalScopeSet): canonical names, deduplicated, sorted.
  */
 
-// ════════════════════════════════════════════════════════════════════════════
-// Internal helpers (not exported)
-// ════════════════════════════════════════════════════════════════════════════
-
 function includesValue<T extends string>(list: readonly T[], value: unknown): value is T {
   return typeof value === 'string' && (list as readonly string[]).includes(value);
 }
@@ -53,8 +49,6 @@ function hasControlCharacter(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
     const c = value.charCodeAt(i);
     if (c < 0x20 || (c >= 0x7f && c <= 0x9f) || c === 0x2028 || c === 0x2029) return true;
-    // Invisible and bidirectional formatting characters: they let a display
-    // name read differently from its code points (for example U+202E).
     if (c === 0x061c || (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e)
       || (c >= 0x2060 && c <= 0x2069) || c === 0xfeff) return true;
   }
@@ -74,10 +68,6 @@ const INVISIBLE_IN_DISPLAY_NAME =
 function isSafeDisplayName(value: string): boolean {
   return !hasControlCharacter(value) && !INVISIBLE_IN_DISPLAY_NAME.test(value);
 }
-
-// ════════════════════════════════════════════════════════════════════════════
-// 1. Identifiers and enums
-// ════════════════════════════════════════════════════════════════════════════
 
 /**
  * The seven Link providers (spec 3). A subset of @credninja/oauth's
@@ -350,10 +340,6 @@ export const LINK_CLIENT_ASSERTION_TYPE = 'urn:ietf:params:oauth:client-assertio
 /** Upper bound on a client assertion's lifetime. The protocol package choice. Used by the server. */
 export const LINK_CLIENT_ASSERTION_MAX_LIFETIME_SECONDS = 300;
 
-// ════════════════════════════════════════════════════════════════════════════
-// 2. Error codes and bodies
-// ════════════════════════════════════════════════════════════════════════════
-
 /**
  * Widget-facing error codes, returned to the client through onError or the
  * redirect (spec 1, spec 2 "Returned to the client").
@@ -501,10 +487,6 @@ export const LINK_MACHINE_CODE_FOR_GRANT_STATUS: Readonly<Record<LinkGrantStatus
   revoked: 'grant_revoked',
   expired: 'grant_expired',
 };
-
-// ════════════════════════════════════════════════════════════════════════════
-// 3. Scope catalog and scope-set helpers
-// ════════════════════════════════════════════════════════════════════════════
 
 /** A provider-keyed scope map, as in PAR `scopes` and `required_scopes` (spec 2). */
 export type LinkScopeMap = Partial<Record<LinkProviderSlug, string[]>>;
@@ -751,10 +733,6 @@ export function linkAudienceFor(provider: LinkProviderSlug, instance_url?: strin
   return `https://${host}`;
 }
 
-// ════════════════════════════════════════════════════════════════════════════
-// 4. Data model (records)
-// ════════════════════════════════════════════════════════════════════════════
-
 /** Minimal JWK shape (RFC 7517). Mirrors nothing existing. Used by the server. */
 export interface LinkJwk {
   kty: string;
@@ -918,7 +896,6 @@ export interface LinkTransaction {
   /** Theme overrides received at authorize. */
   theme?: LinkTheme;
 
-  // Binding (spec 2, 5)
   request_uri_hash: string;
   request_uri_consumed_at?: string;
   /** Hash of the one outstanding envelope handle. */
@@ -926,7 +903,6 @@ export interface LinkTransaction {
   /** Hash of the __Host-cred_link_tx cookie value, set by the first top-level page. */
   binding_cookie_hash?: string;
 
-  // Provider hop
   step: LinkStep;
   provider?: LinkProviderSlug;
   /** The user's picker toggles, canonical. */
@@ -937,14 +913,12 @@ export interface LinkTransaction {
   /** Starts at 0; incremented each time the provider hop (re)starts. */
   provider_attempt: number;
 
-  // Exchange result, no tokens (spec 2: "granted scopes and account label only")
   exchanged_at?: string;
   provider_granted_scopes?: string[];
   provider_account_id?: string;
   account_label?: string;
   instance_url?: string;
 
-  // Confirm
   confirmed_at?: string;
   confirmed_scopes?: string[];
   activation_code_hash?: string;
@@ -960,7 +934,6 @@ export interface LinkTransaction {
    */
   grant_scopes_at_confirm?: string[];
 
-  // Activation
   activation_claimed_at?: string;
   activated_at?: string;
   /**
@@ -972,7 +945,6 @@ export interface LinkTransaction {
    */
   tokens_settled_at?: string;
 
-  // Lifecycle
   created_at: string;
   updated_at: string;
   /** created_at + LINK_TRANSACTION_TTL_SECONDS. Also the cookie expiry. */
@@ -1067,10 +1039,6 @@ export interface LinkGrantAuditMetadata {
   tid?: TransactionId;
 }
 
-// ════════════════════════════════════════════════════════════════════════════
-// 5. Wire shapes
-// ════════════════════════════════════════════════════════════════════════════
-
 /** All Link routes (spec 2, 4). `:provider` and `:id` are path parameters. */
 export const LINK_PATHS = {
   par: '/link/v1/par',
@@ -1104,8 +1072,6 @@ export function fillLinkPath(path: LinkPath, params: { id?: string; provider?: s
 
 /** Default hosted Link base URL (spec 1). Used by the widget. */
 export const LINK_DEFAULT_BASE_URL = 'https://link.cred.ninja';
-
-// ── POST /link/v1/par ───────────────────────────────────────────────────────
 
 interface ParRequestBase {
   subject: string;
@@ -1157,8 +1123,6 @@ export interface ParResponse {
   expires_in: number;
 }
 
-// ── GET /link/v1/authorize ──────────────────────────────────────────────────
-
 /** Query parameter names on GET /link/v1/authorize. */
 export const LINK_AUTHORIZE_PARAMS = {
   client_id: 'client_id',
@@ -1190,8 +1154,6 @@ export interface LinkAuthorizeQuery {
   theme?: LinkTheme;
 }
 
-// ── GET /link/v1/callback/:provider ─────────────────────────────────────────
-
 /** Provider callback query (spec 2). `state` is the encoded envelope. Used by the server. */
 export interface LinkCallbackQuery {
   state?: string;
@@ -1202,8 +1164,6 @@ export interface LinkCallbackQuery {
   /** Some providers (Google) return granted scopes here. */
   scope?: string;
 }
-
-// ── Hosted page forms ───────────────────────────────────────────────────────
 
 /** Form field names on the hosted picker and confirm pages (x-www-form-urlencoded). Used by the server. */
 export const LINK_FORM_FIELDS = {
@@ -1235,8 +1195,6 @@ export interface LinkConfirmSubmission {
   /** Confirmed scopes; must be a subset of provider_granted_scopes. */
   scopes: string[];
 }
-
-// ── Widget results ──────────────────────────────────────────────────────────
 
 /** onSuccess payload (spec 1). The connection is pending until activated. */
 export interface LinkSuccessPayload {
@@ -1385,8 +1343,6 @@ export const LINK_POPUP_ACK_TIMEOUT_MS = 2000;
  */
 export const LINK_REDIRECT_ONLY_STORAGE_KEY = 'cred.link.redirect_only';
 export const LINK_REDIRECT_ONLY_TTL_DAYS = 30;
-
-// ── Connection management API (spec 4) ──────────────────────────────────────
 
 /** Grant as shown by the management API. */
 export interface LinkGrantView {
@@ -1579,10 +1535,6 @@ export interface LinkDelegateRequestFields {
   token_format?: 'raw' | 'handle';
 }
 
-// ════════════════════════════════════════════════════════════════════════════
-// 6. Storage interfaces
-// ════════════════════════════════════════════════════════════════════════════
-
 /** Result of entering a transaction through a request_uri or an envelope handle. Used by the server. */
 export type LinkTransactionEntry =
   /** The presented secret was current: it is now consumed and `new_handle_hash` is outstanding. */
@@ -1623,14 +1575,12 @@ export type LinkActivationClaim =
  * token material. Methods that "return null" never throw for a missing row.
  */
 export interface LinkStore {
-  // ── Clients ──────────────────────────────────────────────────────────────
   getClient(client_id: string): Promise<LinkClient | null>;
   /** Insert or replace a client registration. */
   putClient(client: LinkClient): Promise<void>;
   /** Every registered client, any status, ordered by client_id (admin listing). */
   listClients(): Promise<LinkClient[]>;
 
-  // ── Transactions ─────────────────────────────────────────────────────────
   /** Insert at PAR time: step 'picker', provider_attempt 0, no handle yet. */
   createTransaction(tx: NewLinkTransaction): Promise<LinkTransaction>;
   getTransaction(tid: TransactionId): Promise<LinkTransaction | null>;
@@ -1822,7 +1772,6 @@ export interface LinkStore {
    */
   listUnsettledActivations(): Promise<LinkTransaction[]>;
 
-  // ── Connections ──────────────────────────────────────────────────────────
   getConnection(connection_id: string): Promise<Connection | null>;
   /** Ownership check by client only (GET, DELETE, refresh, permissions). null if unknown or foreign. */
   getClientConnection(input: { client_id: string; connection_id: string }): Promise<Connection | null>;
@@ -1865,7 +1814,6 @@ export interface LinkStore {
     previous_grant_scopes: string[] | null;
   } | null>;
 
-  // ── Grants ───────────────────────────────────────────────────────────────
   getGrant(grant_id: string): Promise<ClientGrant | null>;
   getGrantForConnection(connection_id: string): Promise<ClientGrant | null>;
   /** Grants for (client, audience, subject). A list: one subject may connect two accounts of one provider. */
@@ -1912,10 +1860,6 @@ export interface LinkSecretStore {
   put(connection_id: ConnectionId, tokens: LinkTokenSet): Promise<void>;
   delete(connection_id: ConnectionId): Promise<void>;
 }
-
-// ════════════════════════════════════════════════════════════════════════════
-// 7. Policy ports and hooks
-// ════════════════════════════════════════════════════════════════════════════
 
 /**
  * Structural mirror of @credninja/vault's Permission (packages/vault/src/
@@ -2130,10 +2074,6 @@ export interface LinkHooks {
 /** How the server obtains LinkHooks from the guard hooks. */
 export type LinkHooksFactory = (deps: { store: LinkStore; permissions: LinkPermissionPort }) => LinkHooks;
 
-// ════════════════════════════════════════════════════════════════════════════
-// 8. Pure helpers: envelope
-// ════════════════════════════════════════════════════════════════════════════
-
 const B64URL_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 const B64URL_PATTERN = /^[A-Za-z0-9_-]*$/;
 
@@ -2224,10 +2164,6 @@ export function decodeLinkEnvelope(input: unknown): LinkEnvelope | null {
   const envelope: LinkEnvelope = { h: candidate.h, tid: candidate.tid, cid: candidate.cid };
   return encodeLinkEnvelope(envelope) === input ? envelope : null;
 }
-
-// ════════════════════════════════════════════════════════════════════════════
-// 9. Pure helpers: query strings, theme, messages, redirect results
-// ════════════════════════════════════════════════════════════════════════════
 
 /** Parsed query: every value for every key, in order. */
 type QueryValues = Map<string, string[]>;
@@ -2621,7 +2557,6 @@ export function parseLinkRedirectResult(input: string | Record<string, unknown>)
       continue;
     }
     if (key === P.flow) {
-      // Only meaningful with the via marker; malformed or stray values fail closed.
       if (v !== undefined && (!isLinkFlowId(v) || single(q, P.via) !== LINK_REDIRECT_VIA_POPUP)) return null;
       continue;
     }

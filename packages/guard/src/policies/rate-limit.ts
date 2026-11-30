@@ -43,39 +43,30 @@ export class RateLimitPolicy implements CredPolicy {
   evaluate(ctx: GuardContext): RateLimitPolicyResult | PolicyResult {
     const { provider, agentTokenHash } = ctx;
 
-    // Get provider-specific or global limits
     const limits = this.config.perProvider?.[provider] ?? {
       maxRequests: this.config.maxRequests,
       windowMs: this.config.windowMs,
     };
 
-    // SKIP if provider not configured and no global limit
     if (!this.config.maxRequests && !this.config.perProvider?.[provider]) {
       return { decision: 'SKIP', policy: this.name, reason: 'No rate limit configured' };
     }
 
     const key = `${agentTokenHash}:${provider}`;
     const now = Date.now();
-    // Bound memory: without eviction the map grows once per unique
-    // agent/provider pair forever. Sweep dead records at most once per window.
     this.evictStale(now);
     const windowStart = now - limits.windowMs;
 
-    // Get or create request record
     let record = this.requests.get(key);
     if (!record) {
       record = { timestamps: [] };
       this.requests.set(key, record);
     }
 
-    // Filter to only timestamps within window (sliding window)
     record.timestamps = record.timestamps.filter((ts) => ts > windowStart);
 
-    // Check if limit exceeded
     if (record.timestamps.length >= limits.maxRequests) {
       const oldestInWindow = record.timestamps[0];
-      // Clamp to 0: the oldest in-window request can age out between the filter
-      // above and this calculation, which would otherwise yield a negative value.
       const retryAfterMs = Math.max(0, oldestInWindow + limits.windowMs - now);
       const retryAfterSec = Math.ceil(retryAfterMs / 1000);
 
@@ -89,7 +80,6 @@ export class RateLimitPolicy implements CredPolicy {
       };
     }
 
-    // Record this request
     record.timestamps.push(now);
 
     return {

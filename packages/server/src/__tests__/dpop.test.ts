@@ -104,7 +104,6 @@ function delegateAs(app: App, agent: AgentIdentity, body: Record<string, unknown
   return delegate(app, agent.did, createDpopProof(agent, 'POST', `${BASE}/api/v1/delegate`), body);
 }
 
-// The token is presented in Authorization, so the body names no delegation.
 function useBody(_token?: string, extra: Record<string, unknown> = {}) {
   return { url: USERINFO, method: 'GET', ...extra };
 }
@@ -310,17 +309,14 @@ describe('DPoP at exercise (/api/v1/use)', () => {
     const { app, id } = await handleFor(agent);
     const upstream = mockUpstream();
     const proof = proofFor(agent, id);
-    // Same handle, same key, a different upstream call: refused before any upstream request.
     expect((await use(app, id, proof, useBody(id, { url: 'https://www.googleapis.com/oauth2/v3/tokeninfo' }))).status).toBe(401);
     expect((await use(app, id, proofFor(agent, id), useBody(id, { method: 'DELETE' }))).status).toBe(401);
     expect((await use(app, id, proofFor(agent, id), useBody(id, { extra_headers: { 'X-HTTP-Method-Override': 'DELETE' } }))).status).toBe(401);
     expect((await use(app, id, proofFor(agent, id), useBody(id, { quantities: { max_calls: 0 } }))).status).toBe(401);
     expect(upstream).not.toHaveBeenCalled();
-    // A proof without cred_req is refused too.
     const { cred_req: _omit, ...unbound } = useClaims(id);
     expect((await use(app, id, craftProof(agent, unbound))).status).toBe(401);
     expect(upstream).not.toHaveBeenCalled();
-    // The proof made for this exact request works.
     expect((await use(app, id, proofFor(agent, id))).status).toBe(200);
     expect(upstream).toHaveBeenCalledTimes(1);
   });
@@ -402,7 +398,6 @@ describe('DPoP across sub-delegation', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { app } = await setup({ requireAgentIdentity: false }, [thief]);
     const parent = await delegateAs(app, root);
-    // A leaked receipt plus the Bearer credential, sub-delegating to the thief's own key.
     const res = await request(app).post('/api/v1/subdelegate').set('Authorization', `Bearer ${TEST_TOKEN}`).send({
       parent_receipt: parent.body.receipt,
       agent_did: thief.did,

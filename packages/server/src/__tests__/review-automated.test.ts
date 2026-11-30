@@ -1,4 +1,3 @@
-// Regressions from automated review.
 import { describe, it, expect, vi, afterAll, afterEach } from 'vitest';
 import fs from 'fs';
 import os from 'os';
@@ -146,7 +145,6 @@ describe('a Salesforce delegation is bound to the instance it was issued for', (
     expect(res.status).toBe(401);
     expect(res.body.error).toBe('delegation_revoked');
     expect(upstream).not.toHaveBeenCalled();
-    // The agent was not at fault: it can be delegated to again, for the new org.
     const again = await delegateAs(app, agent, { service: 'salesforce', user_id: 'alice' }, { bearer: BEARER });
     expect(again.status).toBe(200);
     expect((await vault.getDelegation(again.body.delegation_id))?.grant?.instanceOrigin).toBe(OTHER);

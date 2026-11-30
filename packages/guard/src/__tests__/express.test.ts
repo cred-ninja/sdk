@@ -5,7 +5,6 @@ import type { Request, Response, NextFunction } from 'express';
 import type { CredPolicy } from '../types.js';
 import { receiptClaimsPolicy } from '../policies/receipt-claims.js';
 
-// Import middleware module to register prototype method
 import '../middleware/express.js';
 
 function mockRequest(overrides: Partial<Request> = {}): Request {
@@ -127,7 +126,6 @@ describe('Express Middleware', () => {
 
       await middleware(req, res, next);
 
-      // SHA-256 hash is 64 hex chars
       expect(capturedHash).toMatch(/^[a-f0-9]{64}$/);
       expect(capturedHash).not.toBe('test-agent-token');
     });
@@ -336,16 +334,13 @@ describe('Express Middleware', () => {
           evaluate: () => { throw new Error('Unexpected error'); },
         }],
       });
-      // Override onError to allow so we can test the outer try/catch
       const middleware = createExpressMiddleware(guard);
       const req = mockRequest();
       const res = mockResponse();
       const next = vi.fn();
 
-      // Guard handles the error internally and returns DENY
       await middleware(req, res, next);
 
-      // Default onError is 'deny', so it should be 403
       expect(res._status).toBe(403);
     });
   });
@@ -410,7 +405,7 @@ describe('Express Middleware', () => {
       await middleware(req, res, next);
 
       expect(onAllow).toHaveBeenCalledWith(req, res, next, expect.any(Object));
-      expect(next).not.toHaveBeenCalled(); // onAllow replaced default behavior
+      expect(next).not.toHaveBeenCalled();
     });
 
     it('supports custom onDeny handler', async () => {

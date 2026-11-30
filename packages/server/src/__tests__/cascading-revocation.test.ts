@@ -9,15 +9,11 @@ import { createServer } from '../server.js';
 import type { ServerConfig } from '../config.js';
 import { newAgent, delegateAs, exerciseAs, actorTokenFor, type AgentIdentity } from './token-helpers.js';
 
-// ── Test fixtures ────────────────────────────────────────────────────────────
-
 const TEST_TOKEN = `cred_at_${crypto.randomBytes(32).toString('hex')}`;
 const TEST_ADMIN_TOKEN = `cred_admin_${crypto.randomBytes(32).toString('hex')}`;
 const TEST_PASSPHRASE = 'test-passphrase-for-cascading-revocation';
 const USERINFO_URL = 'https://www.googleapis.com/oauth2/v3/userinfo';
 
-// root ─┬─ mid ─── leaf
-//       └─ sibling
 const BASE = 'http://localhost:3456';
 const ROOT = await newAgent();
 const MID = await newAgent();
@@ -144,8 +140,6 @@ function mockUpstream() {
     { status: 200, headers: { 'content-type': 'application/json' } },
   ));
 }
-
-// ── Tests ────────────────────────────────────────────────────────────────────
 
 describe('cascading revocation', () => {
   beforeEach(() => {
@@ -283,7 +277,6 @@ describe('cascading revocation', () => {
     const { app, vault } = await setup({ guard: new CredGuard({ policies: [revokeMidFlight] }) });
     const { root, leaf } = await chain(app);
 
-    // The handle passed its first revocation check before the guard ran.
     revokeDuringUse = () => vault.revokeDelegations({ delegationIds: [root.delegation_id] });
     const fetchSpy = mockUpstream();
     const res = await use(app, leaf);
@@ -296,7 +289,6 @@ describe('cascading revocation', () => {
     const { app, vault } = await setup();
     const root = await delegateRoot(app);
 
-    // Fan-out 10 over three levels below the root: 10 + 100 + 1,000.
     let level = [root.delegation_id];
     for (let depth = 1; depth <= 3; depth++) {
       const next: string[] = [];

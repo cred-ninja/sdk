@@ -330,7 +330,6 @@ export function verifyAgentDelegationChain(
   if (!Array.isArray(tokens) || tokens.length === 0) return fail('malformed', 0, 'empty token chain');
   if (!Array.isArray(options.acceptedAlgs)) throw new TypeError('acceptedAlgs must be an array of algorithm names');
 
-  // Parse and the parse-time rules, every token, before any step.
   const decoded: DecodedToken[] = [];
   const verified: VerifiedAgentDelegationToken[] = [];
   for (let i = 0; i < tokens.length; i++) {
@@ -354,7 +353,6 @@ export function verifyAgentDelegationChain(
     });
   }
 
-  // Step 1: signatures.
   for (let i = 0; i < decoded.length; i++) {
     const { header, signingInput, signature } = decoded[i]!;
     const failure = checkJwsSignature(header, signingInput, signature, options.acceptedAlgs, options.resolveKey, i);
@@ -364,7 +362,6 @@ export function verifyAgentDelegationChain(
     if (failure) return fail('signature_invalid', i, `token[${i}] signature did not verify (${failure})`);
   }
 
-  // Step 2: parent commitment.
   if (verified[0]!.claims.par_hash !== undefined) return fail('malformed', 0, 'DT_0 must not carry par_hash');
   for (let i = 1; i < verified.length; i++) {
     const got = base64urlDecode(verified[i]!.claims.par_hash ?? '');
@@ -374,7 +371,6 @@ export function verifyAgentDelegationChain(
     }
   }
 
-  // Step 3: depth, then principal invariance.
   const root = verified[0]!.claims;
   if (root.del_depth !== 0) return fail('depth_invalid', 0, 'DT_0 del_depth must be 0');
   if (!isPositiveInteger(root.del_max_depth)) return fail('depth_invalid', 0, 'DT_0 del_max_depth must be a positive integer');
@@ -389,7 +385,6 @@ export function verifyAgentDelegationChain(
     }
   }
 
-  // Step 4: subsumption, rules 1, 2, 3 and 5.
   let depthBound = root.del_max_depth;
   for (let i = 1; i < verified.length; i++) {
     const parent = verified[i - 1]!;
@@ -405,23 +400,19 @@ export function verifyAgentDelegationChain(
       depthBound = own;
     }
   }
-  // A tighter del_max_depth on a child bounds the chain below it, as DT_0's does.
   if (n >= depthBound) {
     return fail('depth_invalid', n, `leaf del_depth ${n} is not below the tightest del_max_depth in the chain (${depthBound})`);
   }
 
-  // Step 5: time, including rule 4.
   for (let i = 0; i < verified.length; i++) {
     const c = verified[i]!.claims;
     if (c.nbf !== undefined && now + skew < c.nbf) return fail('expired', i, `token[${i}] is not valid before ${c.nbf}`);
-    // draft-asor -03 step 5: nbf <= now < exp. A token is not usable at its expiry.
     if (now >= c.exp + skew) return fail('expired', i, `token[${i}] expired at ${c.exp}`);
     if (i > 0 && c.exp > verified[i - 1]!.claims.exp) {
       return fail('expired', i, `token[${i}] expires at ${c.exp}, after its parent at ${verified[i - 1]!.claims.exp}`);
     }
   }
 
-  // Step 8, the audience half.
   const leaf = verified[n]!;
   if (options.audience !== undefined) {
     const aud = leaf.claims.aud;
@@ -521,8 +512,6 @@ export function mintAgentDelegationToken(input: MintAgentDelegationTokenInput): 
     if (input.delMaxDepth !== undefined && bound !== undefined && input.delMaxDepth > bound) {
       throw new AgentDelegationMintError('a child cannot raise del_max_depth', 'not_narrower');
     }
-    // The child's own depth must stay below the tightest bound, as the
-    // verifier's step 3 requires.
     const effective = input.delMaxDepth !== undefined ? Math.min(input.delMaxDepth, bound ?? Infinity) : bound;
     const depth = parent.claims.del_depth + 1;
     if (effective !== undefined && depth >= effective) {

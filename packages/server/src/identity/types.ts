@@ -107,7 +107,6 @@ export function mappedAgentDid(
   identity: Pick<VerifiedExternalIdentity, 'kind' | 'subject'>,
 ): string | undefined {
   const hits = mappings.filter((m) => m.kind === identity.kind && m.subject === identity.subject);
-  // Two mappings for one subject are a configuration error, not a choice.
   return hits.length === 1 ? hits[0].agentDid : undefined;
 }
 
@@ -147,8 +146,6 @@ export function createInMemorySharedReplayStore(maxEntries = 100_000): SharedRep
       if (prior !== undefined && prior >= now) return false;
       if (seen.size >= maxEntries) {
         for (const [k, exp] of seen) if (exp < now) seen.delete(k);
-        // Full of live entries: a capacity failure, not a replay. Rejecting
-        // makes the request refuse as replay_store_unavailable.
         if (seen.size >= maxEntries) throw new Error('shared replay store is full');
       }
       seen.set(key, expiresAtSeconds);
@@ -165,8 +162,6 @@ export function createReplayCache(maxEntries = 100_000): ReplayCache {
       if (prior !== undefined && prior >= nowSeconds) return false;
       if (seen.size >= maxEntries) {
         for (const [k, exp] of seen) if (exp < nowSeconds) seen.delete(k);
-        // Still full of live entries: refuse rather than forget one, so a
-        // flood cannot evict a value and then replay it.
         if (seen.size >= maxEntries) return false;
       }
       seen.set(key, expiresAtSeconds);

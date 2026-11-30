@@ -121,8 +121,6 @@ export interface CredMcpCloudWimseConfig
 
 export type CredMcpConfig = CredMcpCloudConfig | CredMcpCloudWimseConfig | CredMcpLocalConfig;
 
-// No default — users must provide their server URL
-
 function validateBaseUrl(url: string): string {
   let parsed: URL;
   try {
@@ -154,7 +152,6 @@ function parseProviders(raw: string): Record<string, { clientId: string; clientS
       );
     }
     const [name, clientId, ...rest] = parts;
-    // clientSecret may contain colons (some providers do this)
     const clientSecret = rest.join(':');
     providers[name] = { clientId, clientSecret };
   }
@@ -244,7 +241,6 @@ export function loadConfig(args?: string[]): CredMcpConfig {
     };
   }
 
-  // Cloud mode (existing behavior)
   const agentToken = process.env.CRED_AGENT_TOKEN;
   const appClientId = process.env.CRED_APP_CLIENT_ID;
   const rawBaseUrl = process.env.CRED_BASE_URL;

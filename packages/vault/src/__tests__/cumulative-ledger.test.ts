@@ -31,7 +31,6 @@ describe('SqliteCumulativeLedger', () => {
     ledger.register({ id: 'a', parentId: 'r', constraints: [{ key: 'max_spend', max_subtree: 80 }] });
     ledger.register({ id: 'b', parentId: 'r', constraints: [{ key: 'max_spend', max_subtree: 80 }] });
     expect(ledger.debit('a', { max_spend: 60 }).ok).toBe(true);
-    // b's own bound has room (0 + 50 <= 80) but the root's does not (60 + 50 > 100).
     expect(ledger.debit('b', { max_spend: 50 })).toMatchObject({ ok: false, reason: 'exceeded', tokenId: 'r', type: 'max_subtree' });
     expect(ledger.debit('b', { max_spend: 40 }).ok).toBe(true);
     expect(ledger.totals('r').find((t) => t.key === 'max_spend')).toMatchObject({ total: 100 });

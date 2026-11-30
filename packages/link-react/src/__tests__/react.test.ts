@@ -34,7 +34,6 @@ function fakePopup(): FakePopup {
 
 function post(source: unknown, data: unknown, origin = ORIGIN): void {
   const event = new MessageEvent('message', { data, origin });
-  // jsdom only accepts real windows as `source` in the init dict; define it directly instead.
   Object.defineProperty(event, 'source', { value: source });
   act(() => {
     window.dispatchEvent(event);
@@ -46,7 +45,6 @@ let openSpy: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   popup = fakePopup();
-  // The fake popup stands in for a WindowProxy; only closed/close/focus are used.
   openSpy = vi.spyOn(window, 'open').mockImplementation(() => popup as unknown as Window);
 });
 

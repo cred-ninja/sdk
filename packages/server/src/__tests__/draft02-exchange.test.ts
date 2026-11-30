@@ -105,7 +105,6 @@ async function setup(overrides?: Partial<ServerConfig>) {
     expiresAt: new Date(Date.now() + 3600 * 1000),
     scopes: ['openid', 'email', 'profile'],
   });
-  // The vault file is shared across this suite, and a revocation holds.
   await vault.clearAgentRevocations([ROOT.did], 'google');
   for (const agent of [CHILD, SIBLING]) {
     await vault.createPermission!({
@@ -128,7 +127,6 @@ function delegateRoot(app: Parameters<typeof request>[0], body: Record<string, u
 function subdelegate(app: Parameters<typeof request>[0], parentReceipt: string, agent: Agent, body: Record<string, unknown> = {}, delegator: Agent = ROOT) {
   return request(app).post('/api/v1/subdelegate').set('Authorization', `Bearer ${TEST_TOKEN}`).send({
     parent_receipt: parentReceipt,
-    // The delegating agent proves it is the agent the parent receipt names.
     actor_token: actorToken(delegator, { aud: `${BASE}/api/v1/subdelegate` }),
     agent_did: agent.did,
     service: 'google',
@@ -253,10 +251,6 @@ describe('caller identity on /api/v1/subdelegate', () => {
   });
 
   it('refuses a trusted receipt naming a non-did:key agent, even with a fresh actor token', async () => {
-    // The receipt carries this server's own signature, so it is trusted, but
-    // it names `agent:no-key` in the legacy layout: no key exists for that
-    // identity, so the caller cannot prove it is that agent. A valid, freshly
-    // signed actor token does not repair that, and nothing is released.
     const { app } = await setup();
     const receipt = legacyReceipt({
       sub: 'agent:no-key',
@@ -353,7 +347,6 @@ describe('opaque constraints across delegation paths', () => {
 describe('cumulative ledger across hops', () => {
   it('debits every ancestor max_subtree, so siblings share the root budget', async () => {
     const { app } = await setup();
-    // max_calls is metered by the server: one per call.
     const root = await delegateRoot(app, { constraints: [{ key: 'max_calls', max_subtree: 3 }] });
     expect(root.status).toBe(200);
     const a = await subdelegate(app, root.body.receipt, CHILD, { constraints: [{ key: 'max_calls', max_subtree: 2 }] });
@@ -364,7 +357,6 @@ describe('cumulative ledger across hops', () => {
     expect((await use(app, CHILD, a.body.access_token)).status).toBe(200);
     expect((await use(app, CHILD, a.body.access_token)).status).toBe(200);
     expect((await use(app, SIBLING, b.body.access_token)).status).toBe(200);
-    // The sibling is within its own bound (1 of 2) but the root's is spent (3 of 3).
     const over = await use(app, SIBLING, b.body.access_token);
     expect(over.status).toBe(403);
     expect(over.body).toMatchObject({ error: 'cumulative_constraint_exceeded', type: 'max_subtree' });
@@ -387,10 +379,7 @@ describe('Sub-Delegation Exchange', () => {
     const { app, vault, res } = await grantFor(CHILD);
     expect(res.body.delegation_grant).toBeTypeOf('string');
     expect(res.body.agent_did).toBe(CHILD.did);
-    // The child receipt anchors further hops, so the delegator never sees it.
     expect(res.body.receipt).toBeUndefined();
-    // No Delegation Token reaches the delegator: it is minted only when the
-    // receiving agent redeems the grant, and the credential handle stays server-side.
     expect(res.body.access_token).toBeUndefined();
     expect(res.body.token_type).toBeUndefined();
     const recorded = await vault.getDelegation(res.body.delegation_id);
@@ -405,7 +394,6 @@ describe('Sub-Delegation Exchange', () => {
       issued_token_type: 'urn:ietf:params:oauth:token-type:access_token',
       chain_depth: 1,
     });
-    // The access token is the child Delegation Token, bound to the receiving agent.
     expect(decode(issued.body.access_token, 0).typ).toBe('dt+jwt');
     expect(decode(issued.body.access_token, 1)).toMatchObject({ jti: res.body.delegation_id, client_id: CHILD.did, act: { sub: CHILD.did, act: { sub: ROOT.did } } });
     expect(issued.body.access_token).not.toBe(res.body.delegation_id);

@@ -64,10 +64,8 @@ describe('authorize URL', () => {
       expect(url).not.toMatch(/app_name|logo_url|Totally|evil\.example/);
       expect(parseLinkAuthorizeQuery(query(url))?.theme).toEqual({ accent: '#00ff00' });
     }
-    // Only the ignored fields: no theme parameters at all.
     const bare = new URL(buildAuthorizeUrl({ token: TOKEN, theme: { appName: 'Acme', logoUrl: 'https://acme.example/l.png' } }));
     expect([...bare.searchParams.keys()].sort()).toEqual(['mode', 'request_uri']);
-    // Accepted without error by Cred.link, for type compatibility with LinkTheme.
     expect(() => link({ token: TOKEN, theme })).not.toThrow();
   });
 
@@ -90,14 +88,12 @@ describe('Cred.link option validation', () => {
   });
 
   it.each(['client_id', 'subject', 'redirect_uri', 'state', 'origin'])('refuses %s as an option', (key) => {
-    // Deliberately passing a field the type does not allow, as untyped JS would.
     const options = { token: TOKEN, [key]: 'x' } as unknown as Parameters<typeof link>[0];
     expect(thrownCode(() => link(options))).toBe('invalid_options');
   });
 
   it('rejects empty or unknown providers and malformed scopes', () => {
     expect(thrownCode(() => link({ token: TOKEN, providers: [] }))).toBe('invalid_options');
-    // Untyped input, as plain JS would send it.
     expect(thrownCode(() => link({ token: TOKEN, providers: ['myspace'] as unknown as ['google'] }))).toBe('invalid_options');
     expect(thrownCode(() => link({ token: TOKEN, scopes: { google: [''] } }))).toBe('invalid_options');
     expect(thrownCode(() => link({ token: TOKEN, scopes: { myspace: ['x'] } as unknown as { google: string[] } }))).toBe('invalid_options');

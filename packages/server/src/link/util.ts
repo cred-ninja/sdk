@@ -43,7 +43,6 @@ export function hexDigestsEqual(a: string, b: string): boolean {
   const left = Buffer.from(a, 'hex');
   const right = Buffer.from(b, 'hex');
   if (left.length !== 32 || right.length !== 32) {
-    // Still spend the comparison so timing does not reveal the shape.
     crypto.timingSafeEqual(Buffer.alloc(32), Buffer.alloc(32));
     return false;
   }

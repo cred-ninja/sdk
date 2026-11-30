@@ -65,7 +65,6 @@ describe('RFC 8941 structured fields', () => {
     expect(() => parseDictionary('a=1'.padEnd(SF_LIMITS.maxInputLength + 1, ' '))).toThrow(/too long/);
     const many = Array.from({ length: SF_LIMITS.maxMembers + 1 }, (_, i) => `k${i}=1`).join(', ');
     expect(() => parseDictionary(many)).toThrow(/too many/);
-    // A pathological unterminated inner list fails fast rather than backtracking.
     const t0 = Date.now();
     expect(() => parseDictionary(`a=(${'"x" '.repeat(60)}`)).toThrow(StructuredFieldError);
     expect(Date.now() - t0).toBeLessThan(200);

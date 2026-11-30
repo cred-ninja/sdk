@@ -18,7 +18,6 @@ export class UrlAllowlistPolicy implements CredPolicy {
   evaluate(ctx: GuardContext): PolicyResult {
     const { provider, targetUrl, requestedScopes } = ctx;
 
-    // SKIP if no targetUrl (this is a delegation, not a cred_use)
     if (!targetUrl) {
       return {
         decision: 'SKIP',
@@ -32,7 +31,6 @@ export class UrlAllowlistPolicy implements CredPolicy {
     const hasPatterns = Boolean(allowedPatterns && allowedPatterns.length > 0);
     const hasWildcards = Boolean(wildcardSuffixes && wildcardSuffixes.length > 0);
 
-    // SKIP if provider has neither fixed patterns nor wildcard suffixes configured
     if (!hasPatterns && !hasWildcards) {
       return {
         decision: 'SKIP',
@@ -57,7 +55,6 @@ export class UrlAllowlistPolicy implements CredPolicy {
       return { decision: 'DENY', policy: this.name, reason: 'Target URL must use the default HTTPS port' };
     }
 
-    // Wildcard-subdomain match (e.g. Salesforce's per-tenant origin)
     if (hasWildcards) {
       const hostname = parsed.hostname.toLowerCase();
       const looksLikeNumericSubdomain = /^(\d{1,3}\.){3}\d{1,3}\./.test(hostname);
@@ -74,7 +71,6 @@ export class UrlAllowlistPolicy implements CredPolicy {
       }
     }
 
-    // Fixed-pattern match, gated by an optional per-provider scope predicate
     if (hasPatterns) {
       for (const pattern of allowedPatterns!) {
         if (this.matchesPattern(targetUrl, pattern)) {
@@ -95,7 +91,6 @@ export class UrlAllowlistPolicy implements CredPolicy {
       }
     }
 
-    // No pattern or wildcard suffix matched — DENY
     return {
       decision: 'DENY',
       policy: this.name,
@@ -107,12 +102,6 @@ export class UrlAllowlistPolicy implements CredPolicy {
     if (pattern instanceof RegExp) {
       return pattern.test(url);
     }
-    // String patterns are treated as path prefixes scoped to a single origin.
-    // A raw `url.startsWith(pattern)` check is unsafe: an allowlist entry of
-    // `https://api.github.com/` would also match `https://api.github.com.evil.com/`
-    // (attacker-controlled subdomain) or `https://api.github.com@evil.com/`
-    // (userinfo trick, where the request actually targets evil.com). We instead
-    // parse both URLs and require an exact origin match before comparing paths.
     return this.matchesStringPrefix(url, pattern);
   }
 
@@ -123,23 +112,17 @@ export class UrlAllowlistPolicy implements CredPolicy {
       target = new URL(url);
       allowed = new URL(pattern);
     } catch {
-      // Unparseable target or pattern — fail closed.
       return false;
     }
 
-    // Reject embedded credentials (e.g. https://api.github.com@evil.com or
-    // https://user:pass@host); these are a common allowlist-bypass vector.
     if (target.username || target.password) {
       return false;
     }
 
-    // Scheme + host + port must match exactly. This closes subdomain-suffix and
-    // userinfo bypasses while preserving same-origin path-prefix matching.
     if (target.origin !== allowed.origin || target.protocol !== allowed.protocol) {
       return false;
     }
 
-    // Within the same origin, keep the documented prefix semantics on path+query.
     const targetPathRef = target.pathname + target.search;
     const allowedPathRef = allowed.pathname + allowed.search;
     return targetPathRef.startsWith(allowedPathRef);

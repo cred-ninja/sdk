@@ -101,7 +101,6 @@ describe('cloud constraint transport', () => {
   it.each(['delegate', 'delegateHandle', 'subDelegate', 'subDelegateHandle'] as const)('never strips constraints in %s', async (method) => {
     const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ error: 'unknown_constraint' }), { status: 403 }));
     const cred = new Cred({ agentToken: 'cred_at_test', baseUrl: 'https://cred.example.com' });
-    // delegateHandle() binds the token to a key, so it takes the agent identity.
     const agentIdentity = method === 'delegateHandle' ? await generateAgentIdentity() : undefined;
     const params = { service: 'github', userId: 'user-test', appClientId: 'local', agentDid: agentIdentity?.did ?? 'did:key:child', parentReceipt: 'receipt', constraints, ...(agentIdentity ? { agentIdentity } : {}) };
     await expect(cred[method](params)).rejects.toMatchObject({ code: 'unknown_constraint' });

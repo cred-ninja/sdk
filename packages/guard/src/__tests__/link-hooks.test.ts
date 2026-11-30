@@ -20,8 +20,6 @@ import type {
 } from '@credninja/protocol';
 import { createLinkHooks, LINK_CHECK_ERROR_CODE } from '../link/hooks.js';
 
-// ── Fixtures ─────────────────────────────────────────────────────────────────
-
 const NOW = '2026-10-11T12:00:00.000Z';
 const PAST = '2026-10-10T12:00:00.000Z';
 const FUTURE = '2026-10-12T12:00:00.000Z';
@@ -279,8 +277,6 @@ function setup(init: {
   const hooks = createLinkHooks({ store, permissions: port });
   return { hooks, store, state, port, rows };
 }
-
-// ── checkLinkAccess: the decision table, row by row ──────────────────────────
 
 describe('createLinkHooks().checkLinkAccess decision table', () => {
   it('allows when connection, grant and permission all cover the request', async () => {
@@ -566,8 +562,6 @@ describe('createLinkHooks().checkLinkAccess decision table', () => {
   });
 });
 
-// ── checkLinkAccess: effective scopes ────────────────────────────────────────
-
 describe('createLinkHooks().checkLinkAccess effective_scopes', () => {
   it('empty request means everything: grant ∩ permission', async () => {
     const { hooks } = setup({ seed: { allowedScopes: ['calendar.readonly', 'gmail.send'] } });
@@ -610,8 +604,6 @@ describe('createLinkHooks().checkLinkAccess effective_scopes', () => {
     expect(result).toEqual({ ok: false, code: 'permission_required', status: 403 });
   });
 });
-
-// ── checkLinkAccess: fail closed ─────────────────────────────────────────────
 
 describe('createLinkHooks().checkLinkAccess fails closed', () => {
   it.each(['getConnection', 'getClient', 'getGrantForConnection'])('store.%s throws -> denial', async (method) => {
@@ -680,8 +672,6 @@ describe('createLinkHooks().checkLinkAccess fails closed', () => {
     expect(await hooks.checkLinkAccess(check())).toMatchObject({ ok: false, code: 'grant_expired' });
   });
 });
-
-// ── onActivate ───────────────────────────────────────────────────────────────
 
 describe('createLinkHooks().onActivate', () => {
   const activate = (agent_id: string | null, grant = makeGrant()) => ({
@@ -763,8 +753,6 @@ describe('createLinkHooks().onActivate', () => {
   });
 });
 
-// ── onGrantUpdated ───────────────────────────────────────────────────────────
-
 describe('createLinkHooks().onGrantUpdated', () => {
   it('intersects every Permission on the connection with grant.scopes', async () => {
     const { hooks, rows, port } = setup({ seed: null });
@@ -800,13 +788,10 @@ describe('createLinkHooks().onGrantUpdated', () => {
     const SEND = 'gmail.send';
 
     it('review example: a narrowing whose intersect was missed, then a widening, leaves agent A at the narrowed scopes', async () => {
-      // Grant [calendar, gmail.send]; agent A holds both.
       const { hooks, port, state } = setup({ grant: makeGrant({ scopes: [CAL, SEND] }), seed: { allowedScopes: [CAL, SEND] } });
 
-      // A narrowing commits grant [calendar]; its onGrantUpdated call is missed.
       state.grants.set(CONN, makeGrant({ scopes: [CAL], version: 4 }));
 
-      // A later update for another agent widens the grant back.
       const widened = makeGrant({ scopes: [CAL, SEND], version: 5 });
       state.grants.set(CONN, widened);
       await hooks.onGrantUpdated({ grant: widened, previous_scopes: [CAL], reason: 'activate' });
@@ -919,8 +904,6 @@ describe('createLinkHooks().onGrantUpdated', () => {
   });
 });
 
-// ── setAgentPermission ───────────────────────────────────────────────────────
-
 describe('createLinkHooks().setAgentPermission', () => {
   const set = (overrides: Partial<{ client_id: string; connection_id: ConnectionId; agent_id: string; scopes: string[]; actor: string }> = {}) => ({
     client_id: CLIENT,
@@ -1021,7 +1004,6 @@ describe('createLinkHooks().setAgentPermission', () => {
     const { port } = makePort();
     const realCreate = port.create.bind(port);
     port.create = async (input) => {
-      // The grant narrows between the subset check and the write.
       state.grants.set(CONN, makeGrant({ scopes: ['calendar.readonly'], version: 4 }));
       return realCreate(input);
     };

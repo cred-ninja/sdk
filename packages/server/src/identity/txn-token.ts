@@ -104,8 +104,6 @@ export function checkTxnTokenTrust(trust: TxnTokenTrust): void {
       if (!rule.pattern.startsWith('^') || !rule.pattern.endsWith('$')) {
         throw new Error('txn-token: userSubject.pattern must be anchored with ^ and $');
       }
-      // Exactly one capture group: "pattern|" always matches "", and the
-      // match array has one slot per group plus the whole match.
       const groups = new RegExp(`${rule.pattern}|`).exec('')!.length - 1;
       if (groups !== 1) throw new Error('txn-token: userSubject.pattern must have exactly one capture group');
     }
@@ -127,7 +125,6 @@ function userIdFrom(claims: Record<string, unknown>, rule: TxnUserSubjectRule | 
   const v = claimAt(claims, rule.claim);
   if (typeof v !== 'string' || v.length === 0 || v.length > MAX_SUBJECT_LENGTH) return undefined;
   if (rule.pattern === undefined) return v;
-  // Wrapped so an alternation in the pattern cannot leave a branch unanchored.
   const m = new RegExp(`^(?:${rule.pattern})$`).exec(v);
   return m && typeof m[1] === 'string' && m[1].length > 0 ? m[1] : undefined;
 }
@@ -146,7 +143,6 @@ export function verifyTxnToken(token: string, trust: TxnTokenTrust): VerifiedTxn
   const skew = trust.clockSkewSec ?? 60;
   if (typeof token !== 'string') refuse('malformed', 'not a string');
   const t = token.trim();
-  // §12.1: "The value of this header MUST be exactly one Txn-Token."
   if (t.length > MAX_TOKEN_LENGTH || !COMPACT_JWS.test(t)) refuse('malformed', 'not one compact JWS');
   const [h, p, s] = t.split('.');
   let header: unknown;
@@ -161,7 +157,6 @@ export function verifyTxnToken(token: string, trust: TxnTokenTrust): VerifiedTxn
   const hd = header as Record<string, unknown>;
   const c = claims as Record<string, unknown>;
 
-  // §9.1: typ MUST be txntoken+jwt (RFC 8725 §3.11 explicit typing).
   const typ = typeof hd.typ === 'string' ? hd.typ.toLowerCase() : '';
   if (typ !== 'txntoken+jwt' && typ !== 'application/txntoken+jwt') refuse('typ', 'typ is not txntoken+jwt');
   if ('crit' in hd) refuse('crit', 'crit present');
@@ -176,7 +171,6 @@ export function verifyTxnToken(token: string, trust: TxnTokenTrust): VerifiedTxn
   if (!keyFitsAlg(anchor!.key, alg!)) refuse('alg', 'alg does not fit the key');
   if (!verifySignature(alg!, anchor!.key, Buffer.from(`${h}.${p}`, 'ascii'), Buffer.from(s, 'base64url'))) refuse('signature', 'signature invalid');
 
-  // §9.2 aud: "MUST identify the Trust Domain"; "MUST NOT be accepted outside" it.
   const aud = Array.isArray(c.aud) && c.aud.length === 1 ? c.aud[0] : c.aud;
   if (aud !== trust.aud) refuse('aud', 'aud does not name this trust domain');
 

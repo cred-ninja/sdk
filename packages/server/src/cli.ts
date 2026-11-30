@@ -8,7 +8,6 @@
 import fs from 'fs';
 import path from 'path';
 
-// Load .env file if present (zero-dep dotenv)
 const envPath = path.resolve(process.cwd(), '.env');
 if (fs.existsSync(envPath)) {
   const envContent = fs.readFileSync(envPath, 'utf8');
@@ -19,7 +18,6 @@ if (fs.existsSync(envPath)) {
     if (eqIdx === -1) continue;
     const key = trimmed.slice(0, eqIdx).trim();
     let value = trimmed.slice(eqIdx + 1).trim();
-    // Strip surrounding quotes
     if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
       value = value.slice(1, -1);
     }
@@ -37,10 +35,8 @@ async function main() {
   console.log('🔐 Cred Server — credential delegation for AI agents');
   console.log('');
 
-  // Load and validate config
   const config = loadConfig();
 
-  // Ensure data directory exists
   for (const dataDir of new Set([
     path.dirname(path.resolve(config.vaultPath)),
     path.dirname(path.resolve(config.tofuPath)),
@@ -52,13 +48,11 @@ async function main() {
     }
   }
 
-  // Create server and initialize vault
   const { app, vault, tofu, flushAuditAggregates } = createServer(config);
   await vault.init();
   await tofu.init();
   flushOnShutdown(flushAuditAggregates);
 
-  // Start listening
   app.listen(config.port, config.host, () => {
     console.log(`🚀 Listening on http://${config.host}:${config.port}`);
     console.log('');

@@ -116,11 +116,9 @@ describe('brokered handle hardening', () => {
     const token = minted.body.access_token as string;
     const fetchSpy = mockUpstream();
 
-    // Another agent with its own key (and the same runtime identity) is refused.
     const stolen = await useHandle(app, mallory, token);
     expect(stolen.status).toBe(401);
     expect(stolen.body.error).toBe('invalid_dpop_proof');
-    // A leaked token with no proof at all is refused.
     const bare = await request(app).post('/api/v1/use').set('X-Test-Agent', 'alpha')
       .set('Authorization', `DPoP ${token}`).send({ url: CALENDAR, method: 'GET' });
     expect(bare.status).toBe(401);
@@ -161,7 +159,6 @@ describe('brokered handle hardening', () => {
     const minted = await mintHandle(app, alpha);
     const fetchSpy = mockUpstream();
 
-    // Another process sharing the vault deletes the connection directly.
     await vault.delete({ provider: 'google', userId: 'default' });
 
     const res = await useHandle(app, alpha, minted.body.access_token);
@@ -214,7 +211,6 @@ describe('brokered handle hardening', () => {
     expect(handle.status).toBe(400);
     expect(handle.body.error).toBe('agent_key_required');
 
-    // With a key the same anonymous runtime gets a token, bound to that key.
     const agent = await newAgent();
     const keyed = await delegateAs(app, agent, { service: 'google', user_id: 'default', scopes: ['calendar.readonly'] }, { bearer: 'unused', base: BASE });
     expect(keyed.status).toBe(200);

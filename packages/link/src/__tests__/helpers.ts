@@ -1,6 +1,5 @@
 import { vi } from 'vitest';
 
-// Captured before any test fakes timers: Web Crypto digests resolve on the real event loop.
 const realSetTimeout = globalThis.setTimeout;
 
 export const TOKEN = `urn:cred:link:${'a'.repeat(43)}`;
@@ -76,7 +75,6 @@ export class FakeBroadcastChannel {
   /** Deliver as if another context posted `data`. */
   dispatch(data: unknown): void {
     if (this.closed) return;
-    // Only `data` is read by the code under test.
     for (const listener of [...this.listeners]) listener({ data } as MessageEvent);
   }
 }
@@ -89,7 +87,6 @@ export async function flush(): Promise<void> {
 /** Dispatch a message event on the page window as if posted by `source` from `origin`. */
 export function post(source: unknown, data: unknown, origin: string = ORIGIN): void {
   const event = new MessageEvent('message', { data, origin });
-  // jsdom only accepts real windows as `source` in the init dict; define it directly instead.
   Object.defineProperty(event, 'source', { value: source });
   window.dispatchEvent(event);
 }

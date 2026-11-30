@@ -25,7 +25,6 @@ function packFixture(json) {
 }
 test('denylist blocks lowercase plan files and plan directories', () => {
   for (const path of ['plan.md', 'docs/plans/example.md', 'docs/PLAN.md', 'docs/release-plan.md', 'RELEASE-PLAN.MD']) {
-    // Tests execute the real workflow shell, without changing tracked files.
     const result = run('Block denylisted paths', { TEST_PATH: path });
     assert.notEqual(result.status, 0, path);
   }

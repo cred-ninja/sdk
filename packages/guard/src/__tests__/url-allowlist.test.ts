@@ -98,13 +98,11 @@ describe('UrlAllowlistPolicy', () => {
         },
       });
 
-      // Matches
       const result1 = policy.evaluate(makeContext({
         targetUrl: 'https://api.github.com/repos/owner/repo/issues',
       }));
       expect(result1.decision).toBe('ALLOW');
 
-      // Doesn't match (extra path segment)
       const result2 = policy.evaluate(makeContext({
         targetUrl: 'https://api.github.com/repos/owner/repo/issues/123',
       }));
@@ -320,9 +318,6 @@ describe('UrlAllowlistPolicy', () => {
     });
   });
 
-  // U2 (docs/plans/2026-08-31-003-feat-guard-mcp-agent-surface-plan.md):
-  // wildcardSubdomains + scopeGate, generalizing what token-cache.ts used to
-  // hardcode for Salesforce and Google specifically.
   describe('wildcardSubdomains', () => {
     it('allows a hostname matching a configured wildcard suffix', () => {
       const policy = new UrlAllowlistPolicy({

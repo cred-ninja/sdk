@@ -1,13 +1,3 @@
-// Demonstrates: agent receives a scoped, key-bound Google Delegation Token via Cred.
-// Raw OAuth credentials and provider access tokens never touch the agent host.
-//
-// Prerequisites:
-//   1. A running Cred server (npx @credninja/server) with Google configured
-//   2. Google connected via the server's /connect/google endpoint
-//   3. CRED_BASE_URL, CRED_AGENT_TOKEN, and CRED_APP_CLIENT_ID environment variables set
-//
-// Run: npx tsx examples/google-drive-agent.ts
-
 import { Cred, generateAgentIdentity } from "@credninja/sdk";
 
 async function main() {
@@ -31,11 +21,8 @@ async function main() {
     agentToken,
   });
 
-  // The Delegation Token is bound to this agent's key (DPoP): only this
-  // identity can exercise it, and each call carries a fresh proof.
   const agentIdentity = await generateAgentIdentity();
 
-  // Delegate to Google. The returned token is used through Cred's broker.
   const credential = await cred.delegateHandle({
     service: "google",
     userId: "default",

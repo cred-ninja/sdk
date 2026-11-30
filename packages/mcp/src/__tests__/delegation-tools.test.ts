@@ -69,7 +69,6 @@ describe('delegation tools', () => {
     );
 
     expect(result.isError).toBeUndefined();
-    // The model sees an id, never the Delegation Token.
     expect(JSON.stringify(result.content)).not.toContain('dt.secret.token');
     const payload = JSON.parse(String(result.content[0]?.text));
     const cached = tokenCache.get(payload.delegationId);

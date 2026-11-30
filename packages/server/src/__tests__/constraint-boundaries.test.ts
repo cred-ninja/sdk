@@ -51,7 +51,6 @@ it.each(['/api/v1/delegate', '/api/v1/subdelegate'])('rejects unsafe raw constra
       .set('DPoP', createDpopProof(identity, 'POST', `http://localhost:3456${route}`)).type('json')
       .send(JSON.stringify(payload).slice(0, -1) + ',' + members + '}');
   };
-  // Both paths really issue without the malformed constraints (including actor proof).
   expect((await send('"constraints":[]')).status).toBe(200);
   for (const members of [
     '"constraints":[{"key":"destination","future":{"ceiling":1,"ceiling":2}}]',
@@ -69,7 +68,6 @@ it.each(['/api/v1/delegate', '/api/v1/subdelegate'])('rejects unsafe raw constra
     expect(result.body.receipt).toBeUndefined();
     expect(result.body.delegation_id).toBeUndefined();
   }
-  // Unconstrained legacy JSON retains its existing last-member-wins behavior.
   expect((await send('"legacy_note":1,"legacy_note":2')).status).toBe(200);
 });
 

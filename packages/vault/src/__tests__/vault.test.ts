@@ -97,16 +97,12 @@ describe('CredVault — SQLite backend', () => {
   it('rejects decryption with wrong passphrase', async () => {
     const dbPath = join(tmpDir, 'vault.db');
 
-    // Store with correct passphrase
     await vault.store({
       provider: 'google',
       userId: 'user-1',
       accessToken: 'secret-token',
     });
 
-    // Opening the same DB with a wrong passphrase is refused at init,
-    // before any read; the stored check value no longer lets it get as far
-    // as a GCM auth tag failure.
     await expect(createVault({
       passphrase: 'WRONG-passphrase',
       storage: 'sqlite',
@@ -130,7 +126,7 @@ describe('CredVault — SQLite backend', () => {
   });
 
   it('auto-refreshes expired token when adapter provided', async () => {
-    const pastDate = new Date(Date.now() - 10_000); // already expired
+    const pastDate = new Date(Date.now() - 10_000);
 
     await vault.store({
       provider: 'google',
@@ -164,7 +160,6 @@ describe('CredVault — SQLite backend', () => {
     expect(entry!.accessToken).toBe('new-access-token');
     expect(entry!.refreshToken).toBe('new-refresh-token');
 
-    // Verify new token was persisted
     const persisted = await vault.get({ provider: 'google', userId: 'user-1' });
     expect(persisted!.accessToken).toBe('new-access-token');
   });
@@ -274,13 +269,11 @@ describe('CredVault — throws before init', () => {
       path: '/tmp/test-vault-lazy-init.json',
     });
 
-    // Should NOT throw — lazy init kicks in automatically
     await vault.store({ provider: 'google', userId: 'u', accessToken: 'token' });
     const result = await vault.get({ provider: 'google', userId: 'u' });
     expect(result).not.toBeNull();
     expect(result!.accessToken).toBe('token');
 
-    // Cleanup
     const fs = await import('fs');
     try { fs.unlinkSync('/tmp/test-vault-lazy-init.json'); } catch {}
     try { fs.unlinkSync('/tmp/test-vault-lazy-init.json.salt'); } catch {}

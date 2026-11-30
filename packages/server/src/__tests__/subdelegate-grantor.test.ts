@@ -235,8 +235,6 @@ describe("the delegating agent's own Permission bounds a sub-delegation", () => 
   });
 
   it('leaves a registered grantor that holds no Permission row working as before', async () => {
-    // The pre-existing recipient gates still decide when the grantor has no
-    // row for this service: there is no grantor Permission to narrow.
     const s = await setup({ child: PERMISSIVE });
     const receipt = signReceipt({
       sub: s.ghost.agent.did,
@@ -293,15 +291,11 @@ function noNetwork() {
 
 describe("the grantor's present scopes and validity bound a sub-delegation", () => {
   it('refuses a handoff that the grantor\'s narrowed record-id row no longer covers', async () => {
-    // The grantor held both scopes when the receipt was minted; an admin then
-    // narrows its Permission to one. The receipt must not carry the dropped
-    // scope any further.
     const s = await setup({ origin: PERMISSIVE, parent: PERMISSIVE, child: PERMISSIVE });
     const root = await delegateAs(s.app, s.parent.agent, { service: 'google', user_id: 'alice', scopes: SCOPES }, { bearer: BEARER, base: BASE });
     expect(root.status, JSON.stringify(root.body)).toBe(200);
     await patchPermission(s.app, s.vault, s.parent.recordId, { allowedScopes: [RETAINED] });
 
-    // Inheriting the parent receipt's scopes asks for the dropped one too.
     const counts = effectCounters(s.vault);
     const fetches = noNetwork();
     const inherited = await hop(s.app, root.body.receipt, s.parent.agent, s.child.agent, SCOPES);
@@ -313,7 +307,6 @@ describe("the grantor's present scopes and validity bound a sub-delegation", () 
     expect(counts).toEqual({ credentialReads: 0, delegationsRecorded: 0 });
     expect(fetches).toEqual([]);
 
-    // Asking for the dropped scope alone is the same refusal.
     const explicit = await hop(s.app, root.body.receipt, s.parent.agent, s.child.agent, [DROPPED]);
     expect(explicit.status, JSON.stringify(explicit.body)).toBe(403);
     expect(explicit.body.error).toBe('scope_insufficient');
@@ -338,8 +331,6 @@ describe("the grantor's present scopes and validity bound a sub-delegation", () 
   });
 
   it('refuses a handoff that a narrower DID row for the grantor no longer covers', async () => {
-    // Two rows for one grantor, merged tightest-first: the record-id row still
-    // holds both scopes, the DID row holds one. Neither row may widen the other.
     const s = await setup({ origin: PERMISSIVE, parent: PERMISSIVE, child: PERMISSIVE });
     const root = await delegateAs(s.app, s.parent.agent, { service: 'google', user_id: 'alice', scopes: SCOPES }, { bearer: BEARER, base: BASE });
     expect(root.status, JSON.stringify(root.body)).toBe(200);
@@ -433,7 +424,6 @@ describe("the grantor's derived read scopes over the stored connection", () => {
     );
     const root = await delegateAs(s.app, s.parent.agent, { service: 'github', user_id: 'alice', scopes: ['github.read'] }, { bearer: BEARER, base: BASE });
     expect(root.status, JSON.stringify(root.body)).toBe(200);
-    // The receipt names the derived read while the token still backed it.
     expect(root.body.scopes).toEqual(['github.read']);
     await patchPermission(s.app, s.vault, s.parent.recordId, { allowedScopes: ['public_repo'] }, 'github');
 
@@ -445,12 +435,10 @@ describe("the grantor's derived read scopes over the stored connection", () => {
     expect(res.body.error).toBe('scope_insufficient');
     expect(res.body.code).toBe('scope_insufficient');
     expect(res.body.scopes).toEqual(['github.read']);
-    // No credential released, no child recorded, no refresh and no provider call.
     expect(res.body.access_token).toBeUndefined();
     expect(JSON.stringify(res.body)).not.toContain('synthetic-upstream-token');
     expect(counts).toEqual({ credentialReads: 0, delegationsRecorded: 0 });
     expect(fetches).toEqual([]);
-    // The decision came from exactly one metadata read of the stored row.
     expect(stored.reads).toBe(1);
   });
 
@@ -486,8 +474,6 @@ describe("the grantor's derived read scopes over the stored connection", () => {
     expect(counts).toEqual({ credentialReads: 0, delegationsRecorded: 0 });
     expect(fetches).toEqual([]);
 
-    // Widening the DID row back to the token's own scope allows the same hop, so
-    // the refusal above came from that row and not from the service or the token.
     const didRow = await s.vault.getPermission!(s.parent.agent.did, 'github');
     await s.vault.updatePermission!(didRow!.id, { allowedScopes: ['repo'] });
     const allowed = await hop(s.app, root.body.receipt, s.parent.agent, s.child.agent, ['github.read'], 'github');
@@ -566,7 +552,6 @@ describe('a Notion connection with no stored scopes is the whole connection', ()
     );
     const root = await ask(s.app, s.parent.agent, ['notion.read']);
     expect(root.status, JSON.stringify(root.body)).toBe(200);
-    // The receipt names the derived read while the row was still `content`.
     expect(root.body.scopes).toEqual(['notion.read']);
     await patchPermission(s.app, s.vault, s.parent.recordId, { allowedScopes: ['read_content'] }, 'notion');
 
@@ -581,7 +566,6 @@ describe('a Notion connection with no stored scopes is the whole connection', ()
     expect(JSON.stringify(res.body)).not.toContain('synthetic-upstream-token');
     expect(counts).toEqual({ credentialReads: 0, delegationsRecorded: 0 });
     expect(fetches).toEqual([]);
-    // One metadata read of the stored row decided it.
     expect(stored.reads).toBe(1);
   });
 });
@@ -613,7 +597,6 @@ describe('a live Notion delegation stops when its Permission narrows', () => {
     const refused = await exerciseAs(s.app, s.parent.agent, issued.body.access_token, { url: PAGE, method: 'GET' }, { base: BASE });
     expect(refused.status, JSON.stringify(refused.body)).toBe(403);
     expect(refused.body.error).toBe('scope_insufficient');
-    // Refused before the provider was called again.
     expect(upstream.mock.calls.length).toBe(callsBefore);
   });
 });
@@ -738,7 +721,6 @@ describe("the receiving agent's ceiling bounds the child receipt", () => {
     for (const event of recorded) expect(event.scopesGranted).toEqual([RETAINED]);
     expect(fetches).toEqual([]);
 
-    // The child's receipt cannot anchor a hop to the scope it never selected.
     const grand = await hop(s.app, res.body.receipt, s.child.agent, s.ghost.agent, [DROPPED]);
     expect(grand.status, JSON.stringify(grand.body)).toBe(403);
     expect(grand.body.access_token).toBeUndefined();

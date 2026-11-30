@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { constraintTypeOf, constraintsSubsume, parseConstraints } from '../constraints.js';
 import { verifyDelegationChain } from '../chain-verify.js';
 
-// Opaque constraints retain their wire shape; they are not executable policy.
 describe('opaque constraints', () => {
   it('preserves one unknown typed member, including nested JSON values', () => {
     const constraints = [{ key: 'destination', vendor_policy: { z: [null, true, 1, 'x'], a: { b: 2 } } }];

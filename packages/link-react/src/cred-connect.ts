@@ -35,7 +35,6 @@ export function CredConnect(props: CredConnectProps): ReactElement {
   }, [error]);
 
   if (isValidElement(children)) {
-    // The trigger is any element; only its onClick prop is read and replaced.
     const child = children as ReactElement<ClickableProps>;
     return cloneElement(child, {
       onClick: (event: ReactMouseEvent<HTMLElement>) => {

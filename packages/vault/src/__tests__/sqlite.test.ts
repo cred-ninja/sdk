@@ -34,7 +34,6 @@ describe('SQLiteBackend', () => {
   });
 
   it('creates table on init without errors', () => {
-    // init() is called in beforeEach — if it didn't throw, it succeeded
     expect(true).toBe(true);
   });
 
@@ -118,7 +117,7 @@ describe('SQLiteBackend', () => {
   });
 
   it('returns null for expired row without refresh token', () => {
-    const past = new Date(Date.now() - 10_000).toISOString(); // 10 seconds ago
+    const past = new Date(Date.now() - 10_000).toISOString();
     const row = makeRow({ expiresAt: past });
     backend.store(row);
 
@@ -127,7 +126,7 @@ describe('SQLiteBackend', () => {
   });
 
   it('returns row when expires_at is in the future', () => {
-    const future = new Date(Date.now() + 3600_000).toISOString(); // 1 hour from now
+    const future = new Date(Date.now() + 3600_000).toISOString();
     const row = makeRow({ expiresAt: future });
     backend.store(row);
 
@@ -193,8 +192,6 @@ describe('SQLiteBackend', () => {
   });
 });
 
-// ── vault_agents table ───────────────────────────────────────────────────────
-
 describe('SQLiteBackend — vault_agents', () => {
   let backend: SQLiteBackend;
   let tmpDir: string;
@@ -203,7 +200,6 @@ describe('SQLiteBackend — vault_agents', () => {
     tmpDir = mkdtempSync(join(tmpdir(), 'cred-sqlite-agent-'));
     backend = new SQLiteBackend(join(tmpDir, 'vault.db'));
     backend.init();
-    // CredVault.init() derives this from the passphrase; a bare backend needs one.
     backend.setAuditChainKey(Buffer.alloc(32, 7));
   });
 
@@ -304,7 +300,6 @@ describe('SQLiteBackend — vault_agents', () => {
     backend.writeAuditEvents([event('evt_1'), event('evt_2')]);
     expect(backend.queryAuditEvents({ action: 'revoke' }).map((e) => e.id).sort()).toEqual(['evt_1', 'evt_2']);
 
-    // evt_1 again violates the primary key: evt_3 must not be kept either.
     expect(() => backend.writeAuditEvents([event('evt_3'), event('evt_1')])).toThrow();
     expect(backend.queryAuditEvents({ action: 'revoke' })).toHaveLength(2);
   });

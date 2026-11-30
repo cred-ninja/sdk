@@ -9,7 +9,6 @@ import {
   generateAgentIdentity,
 } from '../index';
 
-// Mock global fetch
 const mockFetch = vi.fn();
 vi.stubGlobal('fetch', mockFetch);
 
@@ -55,8 +54,6 @@ function generateTofuKeypair() {
   };
 }
 
-// ── constructor ───────────────────────────────────────────────────────────────
-
 describe('Cred constructor', () => {
   it('throws CredError when agentToken is missing', () => {
     expect(() => new Cred({ agentToken: '', baseUrl: BASE_URL })).toThrow(CredError);
@@ -93,17 +90,8 @@ describe('Cred constructor', () => {
   });
 });
 
-// ── token isolation in errors ─────────────────────────────────────────────────
-//
-// Backs the SECURITY-AUDITS.md design principle: "Agent tokens are not
-// interpolated into thrown errors, response messages, or log output anywhere
-// in the SDK or MCP code paths." If a future refactor starts echoing the
-// token (or any prefix of it) into validation errors or API error bodies,
-// these tests fail.
-
 describe('Cred — token isolation in errors', () => {
   const SECRET = 'cred_at_super_secret_value_do_not_leak_42';
-  // A distinctive prefix catches truncated echoes of the token, not only the full value.
   const SECRET_PREFIX = SECRET.slice(0, 20);
 
   function expectNoLeak(text: string): void {
@@ -173,8 +161,6 @@ describe('Cred — token isolation in errors', () => {
     expectNoLeak((err as Error).stack ?? '');
   });
 });
-
-// ── delegate() ────────────────────────────────────────────────────────────────
 
 describe('Cred.delegate()', () => {
   it('returns DelegationResult on 200', async () => {
@@ -280,7 +266,6 @@ describe('Cred.delegate()', () => {
     mockFetch.mockResolvedValue(mockResponse(200, {
       access_token: 'at', token_type: 'Bearer', service: 'google',
       scopes: [], delegation_id: 'del_1',
-      // no expires_in
     }));
     const result = await cred.delegate({ service: 'google', userId: 'u1', appClientId: 'app1' });
     expect(result.expiresIn).toBe(900);
@@ -598,8 +583,6 @@ describe('Cred.tofuDelegate()', () => {
   });
 });
 
-// ── getUserConnections() ──────────────────────────────────────────────────────
-
 describe('Cred.getUserConnections()', () => {
   it('returns array of Connection objects', async () => {
     mockFetch.mockResolvedValue(mockResponse(200, {
@@ -623,8 +606,6 @@ describe('Cred.getUserConnections()', () => {
     expect(url).toContain('app_client_id=app1');
   });
 });
-
-// ── getConsentUrl() ───────────────────────────────────────────────────────────
 
 describe('Cred.getConsentUrl()', () => {
   it('builds correct URL with all required params', () => {
@@ -651,8 +632,6 @@ describe('Cred.getConsentUrl()', () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 });
-
-// ── revoke() ─────────────────────────────────────────────────────────────────
 
 describe('Cred.revoke()', () => {
   it('calls DELETE and resolves on 204', async () => {
@@ -681,8 +660,6 @@ describe('Cred.revoke()', () => {
     ).rejects.toThrow(CredError);
   });
 });
-
-// ── getAuditLog() ────────────────────────────────────────────────────────────
 
 describe('Cred.getAuditLog()', () => {
   it('returns audit entries on 200', async () => {
@@ -716,8 +693,6 @@ describe('Cred.getAuditLog()', () => {
     expect(init.method).toBe('GET');
   });
 });
-
-// ── Permission CRUD (admin-facing) ──────────────────────────────────────────
 
 describe('Cred.createPermission()', () => {
   it('posts to /admin/permissions and returns the created permission', async () => {
@@ -842,8 +817,6 @@ describe('Cred.revokePermission()', () => {
   });
 });
 
-// ── Web Bot Auth key management ───────────────────────────────────────────────
-
 describe('Cred.listWebBotAuthKeys()', () => {
   it('returns registered identities', async () => {
     mockFetch.mockResolvedValue(mockResponse(200, {
@@ -941,8 +914,6 @@ describe('Cred.rotateWebBotAuthKey()', () => {
   });
 });
 
-// ── error hierarchy ───────────────────────────────────────────────────────────
-
 describe('Error hierarchy', () => {
   it('ConsentRequiredError is instanceof CredError', () => {
     const err = new ConsentRequiredError('test', 'https://example.com');
@@ -958,8 +929,6 @@ describe('Error hierarchy', () => {
     expect(err.message).toBe('test');
   });
 });
-
-// ── Local mode ────────────────────────────────────────────────────────────────
 
 describe('Cred local mode', () => {
   it('throws when vault.passphrase is missing', () => {

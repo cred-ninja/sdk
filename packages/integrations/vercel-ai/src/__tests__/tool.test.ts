@@ -7,7 +7,6 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-// Mock the @credninja/sdk module
 const mockDelegate = vi.fn();
 const mockDelegateHandle = vi.fn();
 const mockUse = vi.fn();
@@ -59,8 +58,6 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-// -- factory function ---------------------------------------------------------
-
 describe('credDelegateTool factory', () => {
   it('returns a tool with description', () => {
     const t = credDelegateTool({
@@ -100,7 +97,6 @@ describe('credDelegateTool factory', () => {
       delegationId: 'del_default',
     });
 
-    // No tokenFormat → secure default.
     const t = credDelegateTool({
       agentToken: TOKEN,
       baseUrl: BASE_URL,
@@ -146,8 +142,6 @@ describe('credDelegateTool factory', () => {
     expect(typeof t.execute).toBe('function');
   });
 });
-
-// -- execute ------------------------------------------------------------------
 
 describe('credDelegateTool execute', () => {
   it('returns delegation result with all fields', async () => {
@@ -473,8 +467,6 @@ describe('credUseTool execute', () => {
     });
   });
 });
-
-// -- a caller-built client (e.g. one that signs WIMSE requests) --------------
 
 describe('passing a prebuilt cred client', () => {
   const opts = { toolCallId: 'tc_1', messages: [], abortSignal: new AbortController().signal };

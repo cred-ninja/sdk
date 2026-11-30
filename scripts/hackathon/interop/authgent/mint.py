@@ -1,6 +1,3 @@
-# Mint Txn-Tokens from a local authgent server (RFC 8693 token exchange,
-# requested_token_type txn_token). Usage: python mint.py <count> <user>
-
 import json, sys, urllib.request, urllib.parse
 B = "http://127.0.0.1:8765"
 def post(path, data=None, js=None):

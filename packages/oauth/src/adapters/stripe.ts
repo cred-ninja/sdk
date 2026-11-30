@@ -19,7 +19,7 @@ export class StripeAdapter extends BaseServiceAdapter {
   readonly revocationUrl = 'https://connect.stripe.com/oauth/deauthorize';
 
   readonly supportsPkce = false;
-  readonly supportsRefresh = false; // Stripe issues long-lived access tokens
+  readonly supportsRefresh = false;
 
   async refreshAccessToken(_params: RefreshTokenParams): Promise<RefreshResponse> {
     throw new Error('Stripe Connect OAuth does not support token refresh — tokens are long-lived');

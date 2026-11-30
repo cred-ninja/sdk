@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-// The final hop with Txn-Tokens minted by ANOTHER implementation's Txn-Token
-// Service. Cred trusts that service's JWKS (a file fetched out of band) for
-// trust domain domain-b.example; the WIT comes from Cred's demo issuer. The
-// agent binds each Txn-Token to its proof (WPT tth, HTTP signature coverage).
-//
-//   node txn-final-hop.mjs <tts-jwks.json> <tokens.json> <user-claim-path> <other-user-token>
-//   tokens.json: [token for /delegate, token for /use, token for the swap case]
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

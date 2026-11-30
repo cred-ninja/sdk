@@ -19,7 +19,7 @@ from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
 from cred import Cred
-from cred.exceptions import ConsentRequiredError  # re-export for convenience
+from cred.exceptions import ConsentRequiredError
 
 if TYPE_CHECKING:
     from cred import DpopSigningIdentity
@@ -44,12 +44,6 @@ def _identity_kwargs(agent_identity: Any) -> dict[str, Any]:
     """``agent_identity=`` for the SDK call, only when one is configured."""
     return {"agent_identity": agent_identity} if agent_identity is not None else {}
 
-
-# ── Delegation token store ────────────────────────────────────────────────────
-#
-# The model only ever sees ``delegation_id``. The Delegation Token that
-# ``cred_use`` needs stays in this in-process mapping (delegation_id ->
-# (token, expiry)), populated by the delegate tool and read by the use tool.
 
 _DELEGATION_TOKENS: dict[str, tuple[str, float, str, str, Optional[str]]] = {}
 
@@ -150,12 +144,10 @@ class CredTool(BaseTool):
         agent = Agent(role="Calendar Manager", tools=[google_tool])
     """
 
-    # langchain_core requires these as class-level annotations
     name: str = "cred_delegate"
     description: str = "Get a delegated OAuth access token for a service"
     args_schema: Type[BaseModel] = _CredToolInput
 
-    # Tool state — set in __init__
     _cred: Any = None
     _user_id: str = ""
     _base_url: str = ""
@@ -163,7 +155,6 @@ class CredTool(BaseTool):
     _app_client_id: str = ""
     _scopes: list[str] = []
     _token_format: str = "raw"
-    # The agent's DPoP signing identity; never part of the tool's input or output.
     _agent_identity: Any = None
     _cached_token: str | None = None
     _cache_expires_at: float = 0.0
@@ -200,7 +191,6 @@ class CredTool(BaseTool):
         self._scopes = scopes or []
         self._token_format = token_format
         self._agent_identity = agent_identity
-        # Set dynamic name and description after init
         self.name = f"cred_{service.replace('-', '_')}_delegate"
         if token_format == "handle":
             self.description = (
@@ -268,7 +258,6 @@ class CredUseTool(BaseTool):
 
     _cred: Any = None
     _base_url: str = ""
-    # The agent's DPoP signing identity; never part of the tool's input or output.
     _agent_identity: Any = None
     _use_user_id: Optional[str] = None
 

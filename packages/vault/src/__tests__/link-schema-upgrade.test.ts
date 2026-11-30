@@ -51,7 +51,6 @@ describe('Link schema upgrade from version 1', () => {
     const cancelled = newTx();
     await scratch.createTransaction(cancelled);
     await scratch.endTransaction({ tid: cancelled.tid, outcome: 'cancelled', now: at(5) });
-    // An update confirmed by the old build: it has no recorded grant scopes.
     const inflight = newTx({ intent: 'update', providers: ['google'], connection_id: activated.connection_id });
     await driveToConfirm(scratch, inflight);
     await confirm(scratch, inflight.tid);
@@ -93,7 +92,6 @@ describe('Link schema upgrade from version 1', () => {
     expect(txCols).toEqual(expect.arrayContaining(['tokens_settled_at', 'grant_scopes_at_confirm_json']));
     const indexes = (raw.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as Array<{ name: string }>).map((r) => r.name);
     expect(indexes).toContain('idx_link_transactions_unsettled');
-    // Every pre-existing row survives, with the old columns unchanged.
     for (const table of ['link_clients', 'link_connections', 'link_grants', 'link_transactions']) {
       const after = raw.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all() as Array<Record<string, unknown>>;
       expect(after).toHaveLength(before.rows[table].length);
@@ -104,9 +102,6 @@ describe('Link schema upgrade from version 1', () => {
     }
     raw.close();
 
-    // No back-fill: the store cannot tell a finished version 1 activation from
-    // one that crashed before the token move, so each comes back unsettled for
-    // the server's startup heal. Nothing else gains a value either.
     for (const tid of [ids.activated, ids.open, ids.cancelled, ids.inflight]) {
       const tx = await store.getTransaction(tid as never);
       expect(tx).not.toHaveProperty('tokens_settled_at');
@@ -120,7 +115,6 @@ describe('Link schema upgrade from version 1', () => {
   });
 
   it('an activation that crashed before the token move stays in the heal list after the upgrade', async () => {
-    // Also covers a file from an intermediate build that already had tokens_settled_at but was labelled 1.
     const path = join(dir, 'intermediate.db');
     const s = new SqliteLinkStore(path);
     const t = newTx();
@@ -131,7 +125,6 @@ describe('Link schema upgrade from version 1', () => {
     });
     expect(claimed.ok).toBe(true);
     await s.commitActivation({ tid: t.tid, now: at(21) });
-    // The process stops here: commitStaged and settleActivation never run.
     s.close();
     const raw = new Database(path);
     raw.exec('ALTER TABLE link_transactions DROP COLUMN grant_scopes_at_confirm_json');
@@ -159,13 +152,11 @@ describe('Link schema upgrade from version 1', () => {
   it('the upgraded file works with the current store', async () => {
     const { path, ids } = await buildV1();
     const store = new SqliteLinkStore(path);
-    // An update confirmed by the old build has no recorded grant scopes, so its activation is refused.
     const inflight = await store.getTransaction(ids.inflight as never);
     await store.claimActivation({
       client_id: 'acme', connection_id: inflight?.connection_id as string, activation_code_hash: h(`code-${ids.inflight}`), subject: 'user-123', now: at(40),
     });
     await expect(store.commitActivation({ tid: ids.inflight as never, now: at(41) })).rejects.toMatchObject({ code: 'grant_changed' });
-    // The heal settles the migrated activation; new flows behave normally, including the settle marker.
     expect(await store.settleActivation({ tid: ids.activated as never, now: at(45) })).toBe(true);
     const fresh = await connectActive(store, { client_id: 'gamma' }, { accountId: 'acct-new' });
     expect((await store.listUnsettledActivations()).map((t) => t.tid)).toEqual([fresh.tid]);

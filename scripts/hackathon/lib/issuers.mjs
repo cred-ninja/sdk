@@ -1,8 +1,3 @@
-// Local issuers for the hackathon demo: a WIT issuer per trust domain
-// (draft-ietf-wimse-workload-creds-03) and a Txn-Token Service per trust
-// domain (draft-ietf-oauth-transaction-tokens-11). Keys are generated at
-// start; public keys are written to files that Cred then loads, the way a
-// trust anchor is exchanged out of band.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';

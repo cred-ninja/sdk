@@ -61,7 +61,6 @@ describe('-02 (key, type) uniqueness', () => {
     expect(p.map(constraintTypeOf)).toEqual(['max', 'min']);
     const c = parsed([{ key: 'tenure_years', max: 10 }, { key: 'tenure_years', min: 2 }]);
     expect(constraintsSubsume(p, c).ok).toBe(true);
-    // Each half is judged on its own: loosening either one fails.
     const looserMax = parsed([{ key: 'tenure_years', max: 31 }, { key: 'tenure_years', min: 2 }]);
     const looserMin = parsed([{ key: 'tenure_years', max: 10 }, { key: 'tenure_years', min: 0 }]);
     expect(constraintsSubsume(p, looserMax).ok).toBe(false);
@@ -133,7 +132,6 @@ describe('-02 rank with order', () => {
   });
 
   it('uses the token order even where it disagrees with the registered default', () => {
-    // Reversed relative to DEFAULT_RANK_ORDERINGS.egress.
     const reversed = ['any', 'internal', 'none'];
     const p = parsed([{ key: 'egress', rank: 'internal', order: reversed }]);
     expect(constraintsSubsume(p, parsed([{ key: 'egress', rank: 'any', order: reversed }])).ok).toBe(true);
@@ -188,8 +186,6 @@ describe('-02 max_lifetime and max_subtree', () => {
   });
 
   it('make no inference across types', () => {
-    // A max_lifetime under a parent max on the same key is not narrower,
-    // whatever the values, and the reverse holds too.
     const r1 = constraintsSubsume(parsed([{ key: 'max_rows', max: 100 }]), parsed([{ key: 'max_rows', max_lifetime: 1 }]));
     expect(r1.ok).toBe(false);
     if (!r1.ok) expect(r1.message).toMatch(/no inference is made across types/);
@@ -235,7 +231,6 @@ describe('-02 producer rule: max is per action only', () => {
   it('does not re-judge a ceiling inherited unchanged from the parent', () => {
     const parent = parsed([{ key: 'max_calls', max: 50 }]);
     expect(producerConstraintViolations(parent, { inherited: parent })).toEqual([]);
-    // A tightened restatement is minted here, so it is judged.
     expect(producerConstraintViolations(parsed([{ key: 'max_calls', max: 10 }]), { inherited: parent })).toHaveLength(1);
   });
 });
