@@ -115,10 +115,10 @@ deployment.
   for every caller: an agent with a vault record must still be active, and for
   delegations other than Cred Link ones the Permission must still cover the
   scopes the call was classified under (Link calls are re-checked by Link).
-- Hackathon tooling: `npm run hackathon:demo` (one-command final-hop demo, no
-  Docker), `npm run hackathon:serve`, `npm run conformance:wimse-419`, and recorded
-  interop runs in `conformance/interop` (SPIRE main WIT-SVIDs, go-spiffe v2.7.0,
-  wimsey, Cofide's PoC and minispire, authgent Txn-Tokens).
+- Conformance tooling: `npm run conformance:wimse-419`, and recorded interop runs
+  in `conformance/interop` (SPIRE main WIT-SVIDs, go-spiffe v2.7.0, wimsey,
+  Cofide's PoC and minispire, authgent Txn-Tokens). The scripts that produced the
+  runs are in the repository history at `ab86141`.
 
 ### Fixed: WIMSE replay and signature windows
 
