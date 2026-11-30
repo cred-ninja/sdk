@@ -34,7 +34,7 @@ Repository = "https://github.com/cred-ninja/sdk"
 Documentation = "https://cred.ninja/docs"
 
 [project.optional-dependencies]
-dev = ["pytest>=7.0", "respx>=0.20", "mypy>=1.10", "hatchling"]
+dev = ["pytest>=7.0", "respx>=0.20", "mypy>=1.10", "hatchling", "hypothesis>=6.141"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["cred"]
