@@ -19,7 +19,7 @@ from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
 from cred import Cred
-from cred.exceptions import ConsentRequiredError
+from cred.exceptions import ConsentRequiredError  # re-export for convenience
 
 if TYPE_CHECKING:
     from cred import DpopSigningIdentity
