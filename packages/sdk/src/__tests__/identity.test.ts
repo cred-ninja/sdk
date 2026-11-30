@@ -14,8 +14,6 @@ import {
 
 const generateKeyPairAsync = promisify(generateKeyPair);
 
-// ── generateAgentIdentity() ──────────────────────────────────────────────────
-
 describe('generateAgentIdentity()', () => {
   it('returns valid did:key string', async () => {
     const identity = await generateAgentIdentity();
@@ -27,8 +25,6 @@ describe('generateAgentIdentity()', () => {
   it('did:key prefix is correct (z6Mk for Ed25519)', async () => {
     const identity = await generateAgentIdentity();
 
-    // z6Mk is the base58btc encoding of multicodec 0xed01 (Ed25519)
-    // 'z' is multibase prefix, '6Mk' comes from base58 of [0xed, 0x01]
     expect(identity.did).toMatch(/^did:key:z6Mk/);
   });
 
@@ -63,12 +59,10 @@ describe('generateAgentIdentity()', () => {
 
     expect(exported.did).toBe(identity.did);
     expect(typeof exported.privateKeyHex).toBe('string');
-    expect(exported.privateKeyHex.length).toBe(64); // 32 bytes = 64 hex chars
+    expect(exported.privateKeyHex.length).toBe(64);
     expect(exported.privateKeyHex).toMatch(/^[0-9a-f]+$/);
   });
 });
-
-// ── importAgentIdentity() ────────────────────────────────────────────────────
 
 describe('importAgentIdentity()', () => {
   it('round-trip: generate → export → import → same DID', async () => {
@@ -105,7 +99,7 @@ describe('importAgentIdentity()', () => {
   it('throws on invalid private key length', () => {
     expect(() => importAgentIdentity({
       did: 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK',
-      privateKeyHex: '00'.repeat(16), // 16 bytes instead of 32
+      privateKeyHex: '00'.repeat(16),
     })).toThrow('Invalid private key: must be 32 bytes');
   });
 
@@ -113,15 +107,12 @@ describe('importAgentIdentity()', () => {
     const identity1 = await generateAgentIdentity();
     const identity2 = await generateAgentIdentity();
 
-    // Use DID from identity1 but private key from identity2
     expect(() => importAgentIdentity({
       did: identity1.did,
       privateKeyHex: identity2.export().privateKeyHex,
     })).toThrow('DID does not match derived public key');
   });
 });
-
-// ── AgentIdentity interface ──────────────────────────────────────────────────
 
 describe('AgentIdentity interface', () => {
   it('has all required properties', async () => {
@@ -139,13 +130,10 @@ describe('AgentIdentity interface', () => {
     const publicKey1 = identity.publicKey;
     const publicKey2 = identity.publicKey;
 
-    // Modifying one should not affect the other
     publicKey1[0] = 0xff;
     expect(publicKey2[0]).not.toBe(0xff);
   });
 });
-
-// ── verifyDelegationReceipt() ────────────────────────────────────────────────
 
 describe('verifyDelegationReceipt()', () => {
   const agentDid = 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK';
@@ -191,7 +179,6 @@ describe('verifyDelegationReceipt()', () => {
   });
 
   it('returns false for invalid signature when using default Cred public key', async () => {
-    // Create a minimal valid-looking JWS
     const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'JWT' })).toString('base64url');
     const payload = Buffer.from(JSON.stringify({ sub: agentDid })).toString('base64url');
     const receipt = `${header}.${payload}.fakesig`;
@@ -227,15 +214,12 @@ describe('verifyDelegationReceipt()', () => {
   });
 
   it('valid JWS with correct structure returns true when signature matches', async () => {
-    // Generate a real key pair for this test
     const { publicKey, privateKey } = await generateKeyPairAsync('ed25519');
 
-    // Extract raw public key bytes
     const spki = publicKey.export({ type: 'spki', format: 'der' });
     const rawPublicKey = spki.slice(-32);
     const credPublicKeyHex = Buffer.from(rawPublicKey).toString('hex');
 
-    // Create a valid receipt
     const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'JWT' })).toString('base64url');
     const payload = Buffer.from(JSON.stringify({
       iss: 'did:web:cred.ninja',
@@ -247,7 +231,6 @@ describe('verifyDelegationReceipt()', () => {
       appClientId: 'app_xxx',
     })).toString('base64url');
 
-    // Sign the message
     const signatureInput = Buffer.from(`${header}.${payload}`, 'utf8');
     const signature = sign(null, signatureInput, privateKey);
     const signatureB64 = signature.toString('base64url');
@@ -272,9 +255,7 @@ describe('verifyDelegationReceipt()', () => {
     };
     const opts = { expectedDid: agentDid, credPublicKey: credPublicKeyHex };
     expect(await verifyDelegationReceipt(signed({ sub: 'user_1', client_id: agentDid, act: { sub: agentDid } }), opts)).toBe(true);
-    // client_id and act.sub must agree.
     expect(await verifyDelegationReceipt(signed({ sub: 'user_1', client_id: agentDid, act: { sub: 'did:key:z6MkOther' } }), opts)).toBe(false);
-    // The principal in sub is never read as the agent.
     expect(await verifyDelegationReceipt(signed({ sub: agentDid, client_id: 'did:key:z6MkOther', act: { sub: 'did:key:z6MkOther' } }), opts)).toBe(false);
   });
 
@@ -290,7 +271,7 @@ describe('verifyDelegationReceipt()', () => {
       iss: 'did:web:cred.ninja',
       sub: agentDid,
       iat: nowSeconds - 7200,
-      exp: nowSeconds - 3600, // expired well past the clock-skew allowance
+      exp: nowSeconds - 3600,
       service: 'google',
       scopes: ['calendar.read'],
       userId: 'user_hash_123',
@@ -320,7 +301,7 @@ describe('verifyDelegationReceipt()', () => {
       iss: 'did:web:cred.ninja',
       sub: agentDid,
       iat: nowSeconds - 3600,
-      exp: nowSeconds - 10, // expired, but within the 60s clock-skew allowance
+      exp: nowSeconds - 10,
       service: 'google',
       scopes: ['calendar.read'],
       userId: 'user_hash_123',
@@ -349,7 +330,7 @@ describe('verifyDelegationReceipt()', () => {
     const payload = Buffer.from(JSON.stringify({
       iss: 'did:web:cred.ninja',
       sub: agentDid,
-      iat: nowSeconds - 7200, // 2 hours old, no exp claim, default max age is 1 hour
+      iat: nowSeconds - 7200,
       service: 'google',
       scopes: ['calendar.read'],
       userId: 'user_hash_123',
@@ -427,15 +408,12 @@ describe('verifyDelegationReceipt()', () => {
   });
 
   it('returns false when signature is invalid', async () => {
-    // Generate a key pair
     const { publicKey } = await generateKeyPairAsync('ed25519');
 
-    // Extract raw public key bytes
     const spki = publicKey.export({ type: 'spki', format: 'der' });
     const rawPublicKey = spki.slice(-32);
     const credPublicKeyHex = Buffer.from(rawPublicKey).toString('hex');
 
-    // Create a receipt with a tampered signature
     const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'JWT' })).toString('base64url');
     const payload = Buffer.from(JSON.stringify({
       iss: 'did:web:cred.ninja',
@@ -447,7 +425,6 @@ describe('verifyDelegationReceipt()', () => {
       appClientId: 'app_xxx',
     })).toString('base64url');
 
-    // Use a fake signature
     const fakeSignature = Buffer.alloc(64, 0x42).toString('base64url');
     const receipt = `${header}.${payload}.${fakeSignature}`;
 
@@ -458,8 +435,6 @@ describe('verifyDelegationReceipt()', () => {
     expect(result).toBe(false);
   });
 });
-
-// ── scopeCeiling and status ──────────────────────────────────────────────────
 
 describe('generateAgentIdentity() — scopeCeiling and status', () => {
   it('defaults to empty scopeCeiling and active status', async () => {
@@ -534,8 +509,6 @@ describe('generateAgentIdentity() — scopeCeiling and status', () => {
   });
 });
 
-// ── CRED_PUBLIC_KEY_HEX constant ─────────────────────────────────────────────
-
 describe('CRED_PUBLIC_KEY_HEX', () => {
   it('is a real Ed25519 public key', () => {
     expect(CRED_PUBLIC_KEY_HEX).not.toBe('PLACEHOLDER_REPLACE_BEFORE_LAUNCH');
@@ -543,11 +516,8 @@ describe('CRED_PUBLIC_KEY_HEX', () => {
   });
 });
 
-// ── Type definitions ─────────────────────────────────────────────────────────
-
 describe('Type definitions', () => {
   it('DelegateParams accepts optional agentDid', () => {
-    // TypeScript compile-time check - if this compiles, the type is correct
     const params: DelegateParams = {
       service: 'google',
       userId: 'user_1',
@@ -567,7 +537,6 @@ describe('Type definitions', () => {
   });
 
   it('DelegationResult includes optional receipt', () => {
-    // TypeScript compile-time check
     const result: DelegationResult = {
       accessToken: 'token',
       tokenType: 'Bearer',

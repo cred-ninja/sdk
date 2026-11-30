@@ -17,8 +17,6 @@ describe('TokenCache', () => {
   beforeEach(() => { cache = new TokenCache(); });
   afterEach(() => { cache.destroy(); });
 
-  // ── Store & retrieve ────────────────────────────────────────────────────────
-
   it('stores and retrieves a token', () => {
     const id = cache.store(makeEntry());
     expect(id).toMatch(/^del_[0-9a-f]{20}$/);
@@ -47,8 +45,6 @@ describe('TokenCache', () => {
     entry.accessToken = 'mutated';
     expect(cache.get(id)?.accessToken).toBe('ya29.test-token');
   });
-
-  // ── SSRF protection — isAllowedUrl ─────────────────────────────────────────
 
   describe('isAllowedUrl', () => {
     it('allows known Google API bases when matching scopes are known', () => {
@@ -112,9 +108,7 @@ describe('TokenCache', () => {
     });
 
     it('rejects attacker domain that looks like a known base', () => {
-      // Attacker registers googleapis.com.evil.com
       expect(cache.isAllowedUrl('google', 'https://googleapis.com.evil.com/steal')).toBe(false);
-      // Attacker uses a URL that starts with the right string but wrong domain
       expect(cache.isAllowedUrl('github', 'https://api.github.com.evil.com/steal')).toBe(false);
     });
 
@@ -127,7 +121,6 @@ describe('TokenCache', () => {
     });
 
     it('rejects cross-service URLs', () => {
-      // Google token cannot be used to call GitHub API
       expect(cache.isAllowedUrl('google', 'https://api.github.com/repos')).toBe(false);
     });
   });

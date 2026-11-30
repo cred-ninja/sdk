@@ -44,7 +44,6 @@ for (const storage of ['sqlite', 'file'] as const) {
       const stored = await vault.getStored({ provider: 'google', userId: 'u1' });
       expect(stored).toMatchObject({ accessToken: 'old', refreshToken: 'r1' });
       expect(stored?.expiresAt?.toISOString()).toBe(expiresAt.toISOString());
-      // Nothing was rewritten: get() with an adapter still sees the expired entry and refreshes it.
       let calls = 0;
       const adapter: RefreshAdapter = {
         async refreshAccessToken() {

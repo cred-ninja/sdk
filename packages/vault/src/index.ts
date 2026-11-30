@@ -115,7 +115,6 @@ export type {
 export { parseStrictJson, StrictJsonError } from '@credninja/attenuation';
 export type { StrictJsonErrorCode } from '@credninja/attenuation';
 
-// Cred Link Phase 1 storage (LinkStore on SQLite, LinkSecretStore over CredVault).
 export {
   SqliteLinkStore,
   LinkStoreError,
@@ -138,11 +137,9 @@ export type {
   LinkStorage,
 } from './link/index.js';
 
-// Running totals for cumulative constraints (max_lifetime, max_subtree).
 export { SqliteCumulativeLedger } from './cumulative-ledger.js';
 export type { CumulativeLedger, CumulativeLedgerRegistration, CumulativeDebitResult, SqliteCumulativeLedgerOptions } from './cumulative-ledger.js';
 
-// Opt-in admission library only; existing HTTP/SDK/MCP paths are unchanged.
 export { DurableBudgetStore, BudgetAdmissionError, prepareBudgetOperation, executeBudgetedOperation } from './durable-budget-admission.js';
 export type {
   DurableBudgetStoreOptions,

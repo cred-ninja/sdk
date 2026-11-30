@@ -63,8 +63,6 @@ function rule(methods: string | readonly string[], pattern: string, needs: Needs
 const read = (pattern: string, needs: Needs): Rule => rule(READ_METHODS, pattern, needs, 'read');
 const write = (methods: string | readonly string[], pattern: string, needs: Needs): Rule => rule(methods, pattern, needs, 'write');
 
-// ── Google ──────────────────────────────────────────────────────────────────
-
 const GMAIL_READ = ['mail.google.com', 'gmail.modify', 'gmail.readonly', 'gmail.metadata'];
 const GMAIL_SEND = ['mail.google.com', 'gmail.modify', 'gmail.compose', 'gmail.send'];
 const GMAIL_DRAFT = ['mail.google.com', 'gmail.modify', 'gmail.compose'];
@@ -81,16 +79,12 @@ const GMAIL_RULES = (prefix: string): Rule[] => [
   read(`${prefix}/threads/*`, GMAIL_READ),
   read(`${prefix}/labels`, GMAIL_READ),
   read(`${prefix}/profile`, GMAIL_READ),
-  // drafts.list/get do not accept gmail.metadata, even for metadata/minimal format.
   read(`${prefix}/drafts`, [...GMAIL_DRAFT, 'gmail.readonly']),
   read(`${prefix}/drafts/*`, [...GMAIL_DRAFT, 'gmail.readonly']),
   write('POST', `${prefix}/drafts`, GMAIL_DRAFT),
   write('POST', `${prefix}/drafts/send`, GMAIL_SEND),
 ];
 
-// Partition scopes (calendar.app.created, calendar.events.owned, calendar.events.public.readonly) and
-// free/busy scopes name a subset this table can't see in a URL. Over a wider token the broker would
-// reach everything, so they are not mapped here.
 const CALENDAR_EVENTS_READ = ['calendar.readonly', 'calendar', 'calendar.events.readonly', 'calendar.events'];
 const CALENDAR_EVENTS_WRITE = ['calendar', 'calendar.events'];
 const CALENDAR_RULES: Rule[] = [
@@ -98,7 +92,6 @@ const CALENDAR_RULES: Rule[] = [
   read('/calendar/v3/calendars/*/events/*', CALENDAR_EVENTS_READ),
   write('POST', '/calendar/v3/calendars/*/events', CALENDAR_EVENTS_WRITE),
   write(['PUT', 'PATCH', 'DELETE'], '/calendar/v3/calendars/*/events/*', CALENDAR_EVENTS_WRITE),
-  // A read that POSTs its query.
   rule('POST', '/calendar/v3/freeBusy', ['calendar.readonly', 'calendar', 'calendar.events.freebusy', 'calendar.freebusy'], 'read'),
   read('/calendar/v3/users/me/calendarList', ['calendar.readonly', 'calendar', 'calendar.calendarlist', 'calendar.calendarlist.readonly']),
   read('/calendar/v3/users/me/calendarList/*', ['calendar.readonly', 'calendar', 'calendar.calendarlist', 'calendar.calendarlist.readonly']),
@@ -135,7 +128,6 @@ const DOCS_RULES: Rule[] = [
   write('POST', '/v1/documents/*:batchUpdate', ['documents']),
 ];
 const PEOPLE_RULES: Rule[] = [
-  // The identity scopes read the user's own profile, not a contact whose id the caller knows.
   read('/v1/people/me', ['contacts', 'contacts.readonly', 'userinfo.email', 'userinfo.profile']),
   read('/v1/people/*', ['contacts', 'contacts.readonly']),
   read('/v1/people/me/connections', ['contacts', 'contacts.readonly']),
@@ -167,8 +159,6 @@ const GOOGLE_BY_ORIGIN: Readonly<Record<string, readonly Rule[]>> = {
   'https://openidconnect.googleapis.com': [read('/v1/userinfo', IDENTITY)],
 };
 
-// ── Slack ───────────────────────────────────────────────────────────────────
-
 const SLACK_CONVERSATION_READ = ['channels:read', 'groups:read', 'im:read', 'mpim:read'];
 const SLACK_CONVERSATION_HISTORY = ['channels:history', 'groups:history', 'im:history', 'mpim:history'];
 /**
@@ -198,8 +188,6 @@ const SLACK_WRITE_METHODS: Readonly<Record<string, Needs>> = {
 
 /** Every Slack method the table maps. */
 export const SLACK_MAPPED_METHODS: readonly string[] = [...Object.keys(SLACK_READ_METHODS), ...Object.keys(SLACK_WRITE_METHODS)];
-
-// ── GitHub ──────────────────────────────────────────────────────────────────
 
 const GH_WRITE = ['repo', 'public_repo'];
 const GH_READ = ['github.read', ...GH_WRITE];
@@ -236,12 +224,9 @@ const GH_REPOSITORY_READS: Rule[] = [
   '/repos/*/*/releases/**',
 ].map((pattern) => read(pattern, GH_READ));
 
-// ── HubSpot ─────────────────────────────────────────────────────────────────
-
 const HUBSPOT_RULES: Rule[] = [
   ...['contacts', 'companies', 'deals', 'tickets', 'line_items', 'quotes'].flatMap((type) => {
     const base = `/crm/v3/objects/${type}`;
-    // HubSpot's legacy `tickets` covers both, and token responses can still name it.
     const legacy = type === 'tickets' ? ['tickets'] : [];
     const canRead = [`crm.objects.${type}.read`, ...legacy];
     const canWrite = [`crm.objects.${type}.write`, ...legacy];
@@ -263,11 +248,6 @@ const HUBSPOT_RULES: Rule[] = [
   read('/crm/v3/properties/tickets/*', ['crm.schemas.tickets.read', 'tickets']),
 ];
 
-// ── Notion and Salesforce: reads named by Cred ──────────────────────────────
-
-// read_content, update_content and insert_content are names /connect used to
-// offer. Notion never saw them, but rows stored under them keep what they said:
-// insert creates and appends, update changes what exists, and only `content` deletes.
 const NOTION_READ = ['notion.read', 'content', 'read_content'];
 const NOTION_INSERT = ['content', 'insert_content'];
 const NOTION_UPDATE = ['content', 'update_content'];
@@ -288,8 +268,6 @@ const TABLES: Readonly<Record<string, ProviderTable>> = {
     origins: new Set(['https://api.github.com']),
     otherScopes: ['workflow', 'user:email', 'read:packages', 'write:packages'],
     rules: [
-      // Who the token belongs to. Every grant may ask, though a `user` token's
-      // answer also includes private profile fields.
       read('/user', ANY_GRANT),
       read('/user/emails', ['user', 'user:email']),
       read('/user/public_emails', ['user', 'user:email']),
@@ -298,17 +276,12 @@ const TABLES: Readonly<Record<string, ProviderTable>> = {
       read('/user/followers', ['user', 'read:user']),
       read('/user/following', ['user', 'read:user']),
       read('/user/following/*', ['user', 'read:user']),
-      // A public profile is public. Below it, what comes back depends on the whole
-      // token (a user's own events include private ones), so it needs a scope that
-      // says so.
       read('/users/*', ANY_GRANT),
       read('/users/**', ['user', ...GH_WRITE]),
       read('/rate_limit', ANY_GRANT),
       ...GH_REPOSITORY_READS,
       read('/repos/**', GH_WRITE),
       read('/search/**', GH_READ),
-      // Named sub-trees only: /orgs also holds secrets, webhooks, runner tokens and
-      // secret-scanning alerts, which GitHub puts under other scopes.
       ...['/orgs/*', '/orgs/*/members', '/orgs/*/members/*', '/orgs/*/memberships/*', '/orgs/*/teams', '/orgs/*/teams/*', '/orgs/*/teams/*/members', '/orgs/*/teams/*/memberships/*']
         .map((pattern) => read(pattern, ['read:org', 'write:org', 'admin:org'])),
       read('/orgs/*/repos', GH_WRITE),
@@ -318,21 +291,17 @@ const TABLES: Readonly<Record<string, ProviderTable>> = {
       read('/gists/**', ['gist']),
       read('/notifications', ['notifications', 'repo']),
       write('DELETE', '/repos/*/*', ['delete_repo']),
-      // Named sub-trees: deploy keys, collaborators, webhooks, transfers and Actions secrets also
-      // live under a repository, and they outlast a revocation here. Same policy as GraphQL's.
       ...['contents/**', 'issues', 'issues/**', 'pulls', 'pulls/**', 'git/**', 'labels', 'labels/**', 'milestones', 'milestones/**', 'releases', 'releases/**', 'commits/**', 'statuses/*', 'check-runs', 'check-runs/**', 'merges', 'forks']
         .map((tail) => write(WRITE_METHODS, `/repos/*/*/${tail}`, GH_WRITE)),
       write('POST', '/user/repos', GH_WRITE),
       write(['PATCH'], '/user', ['user']),
       write(WRITE_METHODS, '/user/emails', ['user']),
       write(WRITE_METHODS, '/user/following/*', ['user']),
-      // Each kind of key has its own scope pair, and only admin deletes.
       ...[['keys', 'public_key'], ['gpg_keys', 'gpg_key'], ['ssh_signing_keys', 'ssh_signing_key']].flatMap(([path, scope]) => [
         write('POST', `/user/${path}`, [`write:${scope}`, `admin:${scope}`]),
         write('DELETE', `/user/${path}/*`, [`admin:${scope}`]),
       ]),
       write('POST', '/orgs/*/repos', GH_WRITE),
-      // write:org manages membership. Teams themselves, and what they can reach, need admin:org.
       write(['PUT', 'DELETE'], '/orgs/*/memberships/*', ['admin:org', 'write:org']),
       write('POST', '/orgs/*/invitations', ['admin:org', 'write:org']),
       write('DELETE', '/orgs/*/invitations/*', ['admin:org', 'write:org']),
@@ -425,8 +394,6 @@ const LINEAR_NARROW_MUTATIONS: Readonly<Record<string, ReadonlySet<string>>> = {
 };
 const LINEAR_SCOPES = ['read', 'write', 'issues:create', 'comments:create', 'timeSchedule:write', 'admin'];
 
-// ── Scopes that share a resource partition ──────────────────────────────────
-
 /**
  * Scopes that narrow by resource rather than by operation. The broker can tell
  * that a Drive read or a Slack listing is allowed, but what comes back depends on
@@ -450,8 +417,6 @@ export function narrowedScopeStaysExposed(service: string, remaining: readonly s
   return partitions.some(({ partitioned, family }) => remaining.some((scope) => partitioned.includes(scope))
     && providerScopes.some((scope) => family.includes(scope) && !remaining.includes(scope)));
 }
-
-// ── Canonical requests ──────────────────────────────────────────────────────
 
 /**
  * The one URL a brokered call may be forwarded to, or null. Parsing resolves dot
@@ -482,11 +447,8 @@ export function canonicalBrokerUrl(url: string): string | null {
   return `https://${parsed.hostname.toLowerCase()}${parsed.pathname}${parsed.search}`;
 }
 
-// ── Override channels ───────────────────────────────────────────────────────
-
 const OVERRIDE_HEADERS = new Set([
   'x-http-method-override', 'x-http-method', 'x-method-override',
-  // Proxies read these as the real target.
   'x-original-url', 'x-rewrite-url', 'x-original-method',
 ]);
 const OVERRIDE_QUERY_KEY = /^(x)?(http)?method(override)?$/i;
@@ -499,7 +461,6 @@ const OVERRIDE_BODY_KEY = /^(?:[_$]+(?:http)?method|.*method[-_]?override)$/i;
  */
 export function methodOverrideChannel(request: { url: string; headers?: Record<string, unknown>; body?: unknown }): 'query' | 'header' | 'body' | null {
   try {
-    // By hand as well as by the parser: some servers also split a query on ';'.
     const keys = new URL(request.url).search.slice(1).split(/[&;]/).map((pair) => decodeURIComponent(pair.split('=', 1)[0]!.replace(/\+/g, ' ')));
     if (keys.some((key) => OVERRIDE_QUERY_KEY.test(key.replace(/[-_$.\s]/g, '')))) return 'query';
   } catch {
@@ -522,10 +483,7 @@ export function contentTypeMismatch(headers: Record<string, unknown> | undefined
     && !(typeof value === 'string' && /^application\/json\s*(;\s*charset=utf-8\s*)?$/i.test(value.trim())));
 }
 
-// ── Classifying ─────────────────────────────────────────────────────────────
-
 function segmentMatches(pattern: string, segment: string): boolean {
-  // An empty segment is a trailing slash, which only a pattern spelled with one takes.
   if (segment === '') return pattern === '';
   if (pattern === '*') return true;
   if (pattern.startsWith('*:')) return segment.length > pattern.length - 1 && segment.endsWith(pattern.slice(1));
@@ -582,7 +540,6 @@ type GraphqlShape =
 function topLevelFields(selectionSet: SelectionSetNode): string[] | null {
   const fields: string[] = [];
   for (const selection of selectionSet.selections) {
-    // The field's name, never its alias: an alias is whatever the caller says.
     if (selection.kind !== Kind.FIELD) return null;
     fields.push(selection.name.value);
   }
@@ -597,13 +554,10 @@ function classifyGraphql(body: unknown): GraphqlShape {
   if (Array.isArray(body)) return { kind: 'refused', reason: 'graphql_batch' };
   if (!body || typeof body !== 'object') return { kind: 'refused', reason: 'graphql_body' };
   const { query, extensions } = body as { query?: unknown; extensions?: unknown };
-  // A persisted query runs a document this check never sees.
   if (extensions !== undefined) return { kind: 'refused', reason: 'graphql_extensions' };
   if (typeof query !== 'string') return { kind: 'refused', reason: 'graphql_body' };
   let document: DocumentNode;
   try {
-    // Adopt GraphQL 17 grammar, including empty selections. Parsing is not
-    // provider schema validation; every operation still needs a covering grant.
     document = parse(query, { noLocation: true, maxTokens: 10_000 });
   } catch {
     return { kind: 'refused', reason: 'graphql_unparseable' };
@@ -686,8 +640,6 @@ function classify(request: OperationRequest): Mapped | { reason: string } {
 
   let rules: readonly Rule[] | undefined;
   if (service === 'google') {
-    // Google accepts $alt as alt. Refuse duplicate/unknown spellings rather
-    // than guessing which representation an upstream parser will choose.
     const seen = new Set<string>();
     for (const key of parsed.searchParams.keys()) {
       const canonical = key.replace(/^\$/, '').toLowerCase();
@@ -704,14 +656,11 @@ function classify(request: OperationRequest): Mapped | { reason: string } {
   if (!rules) return { reason: 'not_in_table' };
   const found = findRule(rules, method, segments);
   if (!found) return { reason: 'not_in_table' };
-  // Notion trashes through an ordinary update, so update_content must not reach it.
-  // Present at any value: this table does not guess what a value does.
   if (service === 'notion' && method === 'PATCH' && NOTION_TRASHABLE.has(found.pattern)
     && request.body && typeof request.body === 'object'
     && NOTION_TRASH_FIELDS.some((field) => Object.prototype.hasOwnProperty.call(request.body, field))) {
     return { operation: `${method} ${found.pattern}`, access: found.access, needs: NOTION_WHOLE };
   }
-  // A metadata scope reaches a message or a file's content through a query parameter.
   if (service === 'google' && method === 'GET' && found.needs !== ANY_GRANT) {
     const format = parsed.searchParams.get('format');
     const gmailContent = /\/(messages|threads|drafts)\/\*$/.test(found.pattern) && format !== 'metadata' && format !== 'minimal';

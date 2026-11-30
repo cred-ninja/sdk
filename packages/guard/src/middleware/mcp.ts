@@ -86,7 +86,6 @@ export function wrapMcpToolHandler<TInput extends CredToolInput>(
 
   return async (input: TInput, ctx: McpToolContext): Promise<CallToolResult> => {
     try {
-      // Get or compute agent token hash
       const agentTokenHash = ctx.agentTokenHash || (ctx.agentToken ? hashToken(ctx.agentToken) : '');
 
       if (!agentTokenHash) {
@@ -98,12 +97,11 @@ export function wrapMcpToolHandler<TInput extends CredToolInput>(
 
       const link = resolveLinkContext ? await resolveLinkContext(input, ctx) : undefined;
 
-      // Build guard context
       const guardCtx: GuardContext = {
         provider: input.provider,
         agentTokenHash,
         requestedScopes: input.scopes || [],
-        consentedScopes: input.scopes || [], // In MCP, scopes are pre-validated
+        consentedScopes: input.scopes || [],
         timestamp: new Date().toISOString(),
         targetUrl: input.targetUrl,
         targetMethod: input.targetMethod,
@@ -118,10 +116,8 @@ export function wrapMcpToolHandler<TInput extends CredToolInput>(
         ...(link ? { link } : {}),
       };
 
-      // Evaluate policies
       const decision = await guard.evaluate(guardCtx);
 
-      // Attach audit event to context for logging
       const auditEvent = buildAuditEvent(guardCtx, decision);
       (ctx as any).guardAuditEvent = auditEvent;
       (ctx as any).guardDecision = decision;
@@ -130,15 +126,12 @@ export function wrapMcpToolHandler<TInput extends CredToolInput>(
         return onDeny(input, ctx, decision, guardCtx);
       }
 
-      // Update scopes if narrowed
       if (decision.effectiveScopes.length !== input.scopes?.length) {
         input.scopes = decision.effectiveScopes;
       }
 
-      // Call the wrapped handler
       return await handler(input, ctx);
     } catch (error) {
-      // Fail-closed: return error on guard failures
       const message = error instanceof Error ? error.message : String(error);
       return {
         content: [{ type: 'text', text: `Guard evaluation failed: ${message}` }],
@@ -213,7 +206,6 @@ declare module '../guard.js' {
   }
 }
 
-// Add method to prototype
 CredGuard.prototype.wrapMcpTool = function <TInput extends CredToolInput>(
   this: CredGuard,
   handler: (input: TInput, ctx: McpToolContext) => Promise<CallToolResult>,

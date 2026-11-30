@@ -1,4 +1,3 @@
-// Final review regressions.
 import { describe, it, expect, vi, afterAll, afterEach } from 'vitest';
 import fs from 'fs';
 import os from 'os';

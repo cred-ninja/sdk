@@ -2,9 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { verifyDelegationChain } from '../chain-verify.js';
 import type { DelegationChainHop } from '../chain-verify.js';
 
-// Shapes mirror attenu-guard tests/vectors/*.json: a 3-hop chain
-// orchestrator -> summarizer -> formatter, scopes {crm.*, mail.send} -> {crm.read} -> {crm.read},
-// exp 3600 -> 900 -> 300, evaluated at now = 0.
 function chain(): DelegationChainHop[] {
   return [
     { agentDid: 'orchestrator', delegationId: 'chain:n0', chainDepth: 0, scopes: ['crm.*', 'mail.send'], iat: 0, exp: 3600, signatureValid: true, selfHash: 'h0' },
@@ -75,8 +72,6 @@ describe('verifyDelegationChain', () => {
   });
 
   it('rejects a chain longer than maxDepth allows', () => {
-    // attenu-guard reject_depth_exceeded: root del_max_depth tampered to 2, so the
-    // leaf at depth 2 is one past what the ceiling admits (Cred maxDepth = del_max_depth - 1).
     expect(verifyDelegationChain(chain(), { now: 0, maxDepth: 1 })).toMatchObject({ ok: false, reason: 'depth_invalid', hop: 2 });
   });
 
@@ -86,7 +81,6 @@ describe('verifyDelegationChain', () => {
   });
 
   it('refuses a hop at the instant it expires (now < exp)', () => {
-    // The last hop expires at 300.
     expect(verifyDelegationChain(chain(), { now: 299 }).ok).toBe(true);
     expect(verifyDelegationChain(chain(), { now: 300 })).toMatchObject({ ok: false, reason: 'expired', hop: 2 });
     expect(verifyDelegationChain(chain(), { now: 359, clockSkewSeconds: 60 }).ok).toBe(true);

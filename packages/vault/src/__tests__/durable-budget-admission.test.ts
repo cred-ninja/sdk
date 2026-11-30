@@ -82,7 +82,6 @@ afterEach(async () => {
 
 describe('durable budget admission', () => {
   it('R3 uses the OS temporary directory when TMPDIR is absent', () => {
-    // Capture the configured root before removing TMPDIR; never use the real OS fallback here.
     const root = os.tmpdir();
     const fallback = vi.spyOn(os, 'tmpdir').mockReturnValue(root);
     vi.stubEnv('TMPDIR', undefined);
@@ -492,7 +491,6 @@ describe('durable budget admission', () => {
     store.registerConnection(connection); store.registerGrant({ ...grant, maxCalls: Number.MAX_SAFE_INTEGER });
     store.registerToken({ ...token, constraints: [{ key: 'max_calls', max_lifetime: Number.MAX_SAFE_INTEGER }] });
     const db = new Database(path);
-    // Synthetic pre-existing history at the upper boundary, not generated dispatches.
     db.prepare('UPDATE admission_accounts SET charged=?').run(Number.MAX_SAFE_INTEGER - 1); db.close();
     let sends = 0;
     const send = async () => { sends++; return { reference: 'last-exact-unit' }; };

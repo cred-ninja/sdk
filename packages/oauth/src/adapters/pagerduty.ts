@@ -37,7 +37,6 @@ export class PagerDutyAdapter extends BaseServiceAdapter {
       },
     });
 
-    // 204 = success, 404 = already revoked
     if (response.status === 204 || response.status === 404) {
       return;
     }

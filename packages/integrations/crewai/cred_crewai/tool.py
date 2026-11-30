@@ -37,7 +37,6 @@ if TYPE_CHECKING:
     from cred import DpopSigningIdentity
 
 
-# Intentionally separate from every other integration, even in one process.
 _token_store = DelegationTokenStore()
 _remember_delegation_token = _token_store.remember
 _lookup_delegation_token = _token_store.lookup
@@ -84,12 +83,10 @@ class CredTool(BaseTool):
                       backstory="An assistant using delegated access", tools=[google_tool])
     """
 
-    # Framework-facing tool metadata; private configuration is not an input.
     name: str = "cred_delegate"
     description: str = "Get a delegated OAuth access token for a service"
     args_schema: Type[BaseModel] = _CredToolInput
 
-    # Tool state — set in __init__
     _cred: Any = PrivateAttr(default=None)
     _user_id: str = PrivateAttr(default="")
     _base_url: str = PrivateAttr(default="")
@@ -97,7 +94,6 @@ class CredTool(BaseTool):
     _app_client_id: str = PrivateAttr(default="")
     _scopes: list[str] = PrivateAttr(default_factory=list)
     _token_format: str = PrivateAttr(default="raw")
-    # The agent's DPoP signing identity; never part of the tool's input or output.
     _agent_identity: Any = PrivateAttr(default=None)
     _cached_token: str | None = PrivateAttr(default=None)
     _cache_expires_at: float = PrivateAttr(default=0.0)
@@ -134,7 +130,6 @@ class CredTool(BaseTool):
         self._scopes = scopes or []
         self._token_format = token_format
         self._agent_identity = agent_identity
-        # Set dynamic name and description after init
         self.name = f"cred_{service.replace('-', '_')}_delegate"
         if token_format == "handle":
             self.description = (
@@ -202,7 +197,6 @@ class CredUseTool(BaseTool):
 
     _cred: Any = PrivateAttr(default=None)
     _base_url: str = PrivateAttr(default="")
-    # The agent's DPoP signing identity; never part of the tool's input or output.
     _agent_identity: Any = PrivateAttr(default=None)
     _use_user_id: Optional[str] = PrivateAttr(default=None)
 

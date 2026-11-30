@@ -31,7 +31,6 @@ if TYPE_CHECKING:
     from cred import DpopSigningIdentity
 
 
-# Intentionally separate from every other integration, even in one process.
 _token_store = DelegationTokenStore()
 _remember_delegation_token = _token_store.remember
 _lookup_delegation_token = _token_store.lookup

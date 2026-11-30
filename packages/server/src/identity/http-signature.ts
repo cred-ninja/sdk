@@ -114,7 +114,6 @@ function refuse(code: string, detail: string): never {
 function headerValue(headers: HttpSigMessage['headers'], name: string): string | undefined {
   const v = headers[name];
   if (v === undefined) return undefined;
-  // RFC 9421 §2.1: field lines are trimmed and combined with ", ".
   return (Array.isArray(v) ? v : [v as string]).map((x) => x.trim()).join(', ');
 }
 
@@ -156,7 +155,6 @@ export function selectWimseSignature(headers: HttpSigMessage['headers']): Select
     if (tag?.type === 'string' && tag.value === WIMSE_SIGNATURE_TAG) tagged.push(label);
   }
   if (tagged.length === 0) return null;
-  // §3: "If more than one signature has that tag value, the recipient MUST reject the message."
   if (tagged.length > 1) refuse('duplicate_wimse_tag', `${tagged.length} signatures carry the WIMSE tag`);
   const label = tagged[0];
   const input = inputs.get(label)!;
@@ -200,11 +198,9 @@ function components(input: InnerList, allowReq: boolean): Component[] {
   for (const item of input.items) {
     if (item.value.type !== 'string') refuse('bad_component', 'component identifier is not a string');
     const name = (item.value as { value: string }).value;
-    // RFC 9421 §2.1: identifiers are lower case.
     if (name.length === 0 || name !== name.toLowerCase()) refuse('bad_component', 'component name is not lower case');
     let req = false;
     for (const [k, v] of item.params) {
-      // Only `req` is supported; sf, key, bs, tr and name are refused, not ignored.
       if (k !== 'req' || !allowReq || v.type !== 'boolean' || v.value !== true) refuse('bad_component', `unsupported component parameter "${k}"`);
       req = true;
     }
@@ -232,7 +228,6 @@ function componentValue(c: Component, msg: HttpSigMessage, req: HttpSigMessage |
     case '@path':
       return m.path && m.path.length > 0 ? m.path : '/';
     case '@query':
-      // RFC 9421 §2.2.7: includes the leading "?"; "?" alone when there is no query.
       return `?${m.query ?? ''}`;
     case '@authority':
       if (!m.authority) refuse('bad_component', '@authority unavailable');
@@ -300,7 +295,6 @@ interface CommonParams {
 }
 
 function commonParams(params: Parameters, cfg: HttpSigVerifyConfig): CommonParams {
-  // §3: "The following signature parameters ... MUST NOT be used: keyid, alg".
   if (params.has('keyid')) refuse('forbidden_parameter', 'keyid present');
   if (params.has('alg')) refuse('forbidden_parameter', 'alg present');
   const created = intParam(params, 'created');
@@ -320,12 +314,10 @@ function checkWindow(p: CommonParams, cfg: HttpSigVerifyConfig, now: number): vo
   if (p.expires <= p.created) refuse('bad_window', 'expires is not after created');
   if (p.expires - p.created > max) refuse('bad_window', 'signature lifetime exceeds the configured maximum');
   if (p.created > now + skew) refuse('bad_window', 'created is in the future');
-  // §3: "Recipients MUST reject signatures that fall outside their validity time window."
   if (now >= p.expires) refuse('expired_signature', 'signature expired');
 }
 
 function checkCryptoSignature(base: string, signature: Buffer, wit: VerifiedWit): void {
-  // §3.1: the algorithm is cnf.jwk.alg; the key is cnf.jwk.
   const alg = sigAlg(wit.cnfAlg);
   if (alg !== 'ES256' && alg !== 'EdDSA') refuse('bad_alg', 'cnf.jwk.alg is not acceptable for HTTP signatures');
   if (!keyFitsAlg(wit.cnfKey, alg)) refuse('bad_alg', 'cnf key does not fit cnf.jwk.alg');
@@ -356,7 +348,6 @@ export function verifyWimseRequestSignature(msg: HttpSigMessage, cfg: HttpSigVer
   const params = input.params;
   const common = commonParams(params, cfg);
   const aud = strParam(params, 'wimse-aud');
-  // §3: "For requests only ... MUST also be included: wimse-aud".
   if (aud === undefined) refuse('missing_parameter', 'wimse-aud missing');
   if (params.has('wimse-req-nonce')) refuse('bad_parameter', 'wimse-req-nonce on a request');
   const signResponseParam = params.get('wimse-sign-response');
@@ -366,7 +357,6 @@ export function verifyWimseRequestSignature(msg: HttpSigMessage, cfg: HttpSigVer
   const covered = coveredSet(cs);
   const isConnect = msg.method.toUpperCase() === 'CONNECT';
   if (isConnect) {
-    // §3 CONNECT exception.
     for (const n of ['@method', '@authority']) if (!covered.has(n)) refuse('coverage', `${n} not covered`);
     for (const n of ['@path', '@query']) if (covered.has(n)) refuse('coverage', `${n} covered on CONNECT`);
   } else {
@@ -377,13 +367,11 @@ export function verifyWimseRequestSignature(msg: HttpSigMessage, cfg: HttpSigVer
   }
   if (!hasHeader(msg.headers, 'workload-identity-token')) refuse('wit_missing', 'no Workload-Identity-Token');
 
-  // §3: the WIT is validated before the HTTP message signature.
   const wit = witFrom(msg, cfg);
   const now = (cfg.now ?? (() => Math.floor(Date.now() / 1000)))();
   checkWindow(common, cfg, now);
   checkContentDigest(msg);
   checkCryptoSignature(signatureBase(input, msg), signature, wit);
-  // §3.2: simple string comparison against configured values, never Host.
   if (!cfg.audiences.includes(aud!)) refuse('audience', 'wimse-aud is not a configured audience');
   if (cfg.replay) {
     const until = common.expires + (cfg.clockSkewSec ?? DEFAULT_SKEW);
@@ -415,7 +403,6 @@ export function verifyWimseResponseSignature(
 ): VerifiedHttpSignature | null {
   const selected = selectWimseSignature(response.headers);
   if (!selected) {
-    // §3.5: "The client MUST reject an unsigned response when ... wimse-sign-response ... true."
     if (signResponseRequested) refuse('unsigned_response', 'signed response required but absent');
     return null;
   }
@@ -423,9 +410,7 @@ export function verifyWimseResponseSignature(
   const params = input.params;
   const common = commonParams(params, { ...cfg, audiences: [] });
   const reqNonce = strParam(params, 'wimse-req-nonce');
-  // §3.4: "Every signed response MUST include wimse-req-nonce."
   if (reqNonce === undefined) refuse('missing_parameter', 'wimse-req-nonce missing');
-  // §3.5: "MUST verify that wimse-req-nonce is present and equals the nonce from the corresponding request."
   const a = Buffer.from(reqNonce!, 'utf8');
   const b = Buffer.from(requestNonce, 'utf8');
   if (a.length !== b.length || !timingSafeEqual(a, b)) refuse('req_nonce_mismatch', 'wimse-req-nonce differs from the request nonce');
@@ -456,8 +441,6 @@ export function verifyWimseResponseSignature(
   }
   return { wit, label, nonce: common.nonce, created: common.created, expires: common.expires, covered, signResponse: false };
 }
-
-// ── Signing (client side: demo, interop, tests) ─────────────────────────────
 
 export interface SignRequestInput {
   method: string;
@@ -500,7 +483,6 @@ export function signWimseRequest(input: SignRequestInput): Record<string, string
   const params: Parameters = new Map<string, BareItem>([
     ['created', { type: 'integer', value: created }],
     ['expires', { type: 'integer', value: created + (input.lifetimeSec ?? 60) }],
-    // §3: at least 64 bits from a CSPRNG; 128 here.
     ['nonce', { type: 'string', value: input.nonce ?? randomBytes(16).toString('base64url') }],
     ['tag', { type: 'string', value: WIMSE_SIGNATURE_TAG }],
     ['wimse-aud', { type: 'string', value: input.audience }],

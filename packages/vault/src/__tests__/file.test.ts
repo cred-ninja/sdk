@@ -74,14 +74,10 @@ describe('FileBackend', () => {
   });
 
   it('file content is NOT plaintext token values', () => {
-    // The backend stores ciphertext in the JSON — raw tokens are never passed here.
-    // This test verifies the actual token value ('my-plain-token') is NOT in the file.
-    // (In real usage, the value stored would be ciphertext anyway.)
     const row = makeRow({ accessTokenEnc: 'cipher-aabbccdd' });
     backend.store(row);
 
     const raw = readFileSync(filePath, 'utf8');
-    // The ciphertext should be present, not any "plain" token
     expect(raw).toContain('cipher-aabbccdd');
     expect(raw).not.toContain('my-plain-token');
   });
@@ -96,7 +92,6 @@ describe('FileBackend', () => {
 
   it('delete is idempotent (no throw for missing)', () => {
     expect(() => backend.delete('google', 'nonexistent')).not.toThrow();
-    // Also idempotent when file doesn't exist
     expect(() => backend.delete('google', 'user-123')).not.toThrow();
   });
 

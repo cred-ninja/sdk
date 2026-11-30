@@ -1,6 +1,3 @@
-// Wildcard-aware per-agent scope ceilings, exercised through the HTTP surface
-// at each of the three enforcement sites: the direct-delegation request
-// check, the stored-consent filter, and the sub-delegation cap.
 import { describe, it, expect, afterAll } from 'vitest';
 import request from 'supertest';
 import fs from 'fs';

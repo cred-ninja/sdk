@@ -124,7 +124,6 @@ describe('POST /link/v1/connections/:id/narrow', () => {
     expect((await ctx.permissions.get('server-agent', conn))!.allowedScopes).toEqual(['calendar.readonly']);
     expect((await ctx.permissions.get('agent-2', conn))!.allowedScopes).toEqual(['calendar.readonly']);
 
-    // No provider round trip, no token change, provider scopes untouched.
     expect(h!.fake.spy!.mock.calls.length).toBe(fetchesBefore);
     expect(await ctx.secrets.get(conn as never)).toEqual(tokensBefore);
     expect((await ctx.store.getConnection(conn))!.provider_scopes).toEqual(connBefore!.provider_scopes);
@@ -144,7 +143,6 @@ describe('POST /link/v1/connections/:id/narrow', () => {
     const grant = await ctx.store.getGrantForConnection(conn);
     const auditCount = grantAudits(hx).length;
 
-    // Simulate a narrow whose permission intersect step did not run.
     const p = await ctx.permissions.get('agent-2', conn);
     await ctx.permissions.update(p!.id, { allowedScopes: ['calendar.readonly', 'gmail.send'] });
 
@@ -171,8 +169,6 @@ describe('POST /link/v1/connections/:id/narrow', () => {
     const original = store.narrowGrant.bind(store);
     const before = await store.getGrantForConnection(conn);
     let sawExpected: number | undefined;
-    // The version the request read is stale by the time it writes, so the
-    // store's compare-and-set refuses it.
     store.narrowGrant = async (input) => {
       sawExpected = input.expected_version;
       return original({ ...input, expected_version: (input.expected_version ?? 0) - 1 });
@@ -209,8 +205,6 @@ describe('POST /link/v1/connections/:id/narrow', () => {
   });
 });
 
-// ── Reconnect diff ───────────────────────────────────────────────────────────
-
 function listOf(html: string, id: string): string[] {
   const m = new RegExp(`<ul id="${id}">([\\s\\S]*?)</ul>`).exec(html);
   if (!m) throw new Error(`no list ${id}`);
@@ -231,7 +225,6 @@ describe('reconnect diff on the confirmation screen', () => {
     const hx = await harness();
     const client = await registerClient(hx.app);
     await connectAndActivate(hx.app, client);
-    // Offered: both (selected only calendar). gmail.send is offered but unchecked.
     const { page } = await reconnectConfirmPage(hx, client, { parScopes: ['calendar.readonly', 'gmail.send'], pick: ['calendar.readonly'] });
     expect(page.text).toContain('id="cred-link-reconnect"');
     expect(page.text).toContain('already connected');
@@ -242,7 +235,6 @@ describe('reconnect diff on the confirmation screen', () => {
     expect(listOf(page.text, 'cred-reconnect-removed')).toEqual(['gmail.send']);
     expect(page.text).toContain('Send email as you');
 
-    // Not offered at all (not requested this time): removed unconditionally.
     const notOffered = await reconnectConfirmPage(hx, client, { parScopes: ['calendar.readonly'], pick: ['calendar.readonly'] });
     expect(listOf(notOffered.page.text, 'cred-reconnect-removed')).toEqual(['gmail.send']);
     expect(notOffered.page.text).not.toContain('name="scope" value="gmail.send"');
@@ -320,15 +312,12 @@ describe('reconnect diff on the confirmation screen', () => {
   it('a page rendered before another flow went live for the account is re-rendered with the current diff, not committed', async () => {
     const hx = await harness();
     const client = await registerClient(hx.app);
-    // Flow A reaches its confirm page while the account is not connected.
     const a = await reconnectConfirmPage(hx, client, { parScopes: ['calendar.readonly', 'gmail.send'], pick: ['calendar.readonly', 'gmail.send'] });
     expect(a.page.text).not.toContain('cred-link-reconnect');
     expect(a.page.text).toContain('name="reconnect_basis" value="none"');
-    // Flow B connects and activates the same account first.
     const conn = await connectAndActivate(hx.app, client);
     const grantBefore = await hx.server.link!.context.store.getGrantForConnection(conn);
 
-    // Submitting A's stale page shows the diff it did not show, and commits nothing.
     const again = await confirm(hx.app, a.browser, a.page.text, ['calendar.readonly']);
     expect(again.status).toBe(200);
     expect(again.text).toContain('id="cred-link-reconnect"');
@@ -337,7 +326,6 @@ describe('reconnect diff on the confirmation screen', () => {
     expect(() => resultOf(again)).toThrow();
     expect(await hx.server.link!.context.store.getGrantForConnection(conn)).toEqual(grantBefore);
 
-    // Confirming the re-rendered page goes through and replaces the grant.
     const result = resultOf(await confirm(hx.app, a.browser, again.text, ['calendar.readonly']));
     if (result.outcome !== 'success') throw new Error('flow failed');
     expect(result.connection_id).toBe(conn);

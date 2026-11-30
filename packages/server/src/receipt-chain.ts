@@ -82,8 +82,6 @@ function decodeReceipt(receipt: string, keys: { acceptedAlgs: readonly string[];
   const valid = checkReceiptSignature(receipt, keys) === null;
   let payload: Record<string, unknown> | null = null;
   try {
-    // Strict JSON: duplicate members and unsafe integers make the receipt
-    // undecodable rather than silently resolved (see vault strict-json).
     const parsedJson: unknown = parseStrictJson(Buffer.from(payloadB64, 'base64url').toString('utf8'));
     if (typeof parsedJson === 'object' && parsedJson !== null && !Array.isArray(parsedJson)) {
       payload = parsedJson as Record<string, unknown>;
@@ -103,7 +101,6 @@ function decodeReceipt(receipt: string, keys: { acceptedAlgs: readonly string[];
 export function parseReceiptPayload(payload: Record<string, unknown>): ParsedReceipt | null {
   const { service, delegationId } = payload;
   if (typeof service !== 'string' || typeof delegationId !== 'string') return null;
-  // The acting agent and the principal, in either claim layout.
   const actor = readReceiptActor(payload);
   if (!actor.ok) return null;
   const sub = actor.agentDid;
@@ -156,7 +153,6 @@ export function verifyReceiptChain(
       agentDid: p.sub,
       delegationId: p.delegationId,
       chainDepth: p.chainDepth,
-      // A hop's wider scope covers the read scope derived from it, as at issuance.
       scopes: withDerivedScopes(p.service, p.scopes),
       ...(p.iat !== undefined ? { iat: p.iat } : {}),
       ...(p.exp !== undefined ? { exp: p.exp } : {}),
@@ -167,7 +163,6 @@ export function verifyReceiptChain(
     });
   }
 
-  // Cred-specific: every hop in a chain is for one service, one user, one app.
   for (let i = 1; i < parsed.length; i++) {
     const a = parsed[i - 1];
     const b = parsed[i];

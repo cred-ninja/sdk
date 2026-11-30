@@ -5,7 +5,6 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-    # "edited" re-runs the PR text check when a title or body changes.
     types: [opened, synchronize, reopened, edited]
 
 concurrency:
@@ -72,7 +71,7 @@ jobs:
                 ;;
             esac
 
-            if [[ -f "$path" ]] && grep -qE -- "$marker" "$path"; then
+            if [[ -f "$path" ]] && grep -qE -- "$marker" "./$path"; then
               printf 'Flagged path: %q\n' "$path"
               echo "::error::Internal process marker found in public file."
               fail=1
@@ -85,10 +84,6 @@ jobs:
 
           exit "$fail"
 
-      # Standards registers (thread positions, pending replies, sweep reports)
-      # are built from private mail and live in cred-ninja/standards-private.
-      # These markers are what that content looks like: Gmail message, thread
-      # and draft ids, off-list replies, and register stances.
       - name: Block private correspondence markers in public files
         shell: bash
         run: |
@@ -106,7 +101,7 @@ jobs:
                 ;;
             esac
 
-            if [[ -f "$path" ]] && grep -qE -- "$private" "$path"; then
+            if [[ -f "$path" ]] && grep -qE -- "$private" "./$path"; then
               printf 'Flagged path: %q\n' "$path"
               echo "::error::Private correspondence marker found in public file. Registers belong in cred-ninja/standards-private."
               fail=1
@@ -133,8 +128,6 @@ jobs:
           private='Gmail (draft|drafts|thread|message|messages|id|ids|evidence|checked|delay|HOLD)\b|[Pp]rivate Gmail\b|Gmail r-?[0-9]{10,}|Gmail[^|)]{0,40}\b[0-9a-f]{16}\b|\b[Oo]ff-list\b|\b[Pp]rivately\b|Stance: (SPEAK|WATCH|DROP)\b|\b[Ss]peak[- ]by\b|(^|[[:space:]/])reports/'
           fail=0
 
-          # CodeRabbit writes its own summary of the diff into the PR body. The diff
-          # itself is checked file by file above, so skip that generated block.
           body=$(printf '%s\n' "$PR_BODY" | sed '/<!-- This is an auto-generated comment: release notes by coderabbit.ai -->/,/<!-- end of auto-generated comment: release notes by coderabbit.ai -->/d')
 
           if printf '%s\n%s\n' "$PR_TITLE" "$body" | grep -E "$private" >/dev/null; then
@@ -150,15 +143,12 @@ jobs:
 
           exit "$fail"
 
-      # Every published package has a "files" allowlist, so reports/ cannot ship
-      # today. This keeps it that way if an allowlist is widened or removed.
       - name: Block reports from npm packages
         shell: bash
         run: |
           set -euo pipefail
 
           npm pack --dry-run --json --workspaces --ignore-scripts > "$RUNNER_TEMP/pack.json"
-          # JavaScript template literals must reach Node without shell expansion.
           # shellcheck disable=SC2016
           node --input-type=module -e '
             import { readFileSync } from "node:fs";

@@ -18,8 +18,6 @@ test('CI has no custom review lifecycle or credential-bearing model jobs', () =>
   assert.ok(scripts.every((file) => !/^(?:review-gate|review-policy|publication-race|claude-runtime)(?:\.|$)/.test(file)));
 });
 
-// Structural regressions complement actionlint and zizmor; they are not proof
-// that a hosted review executed or that the GitHub ruleset requires it.
 test('Python CI runs for every main PR, including docs-only changes', () => {
   const trigger = load('python-ci').on.pull_request;
   assert.equal(trigger.paths, undefined);

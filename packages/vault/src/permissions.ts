@@ -55,9 +55,6 @@ export class PermissionStore {
       throw new Error('Permission storage not supported by this backend');
     }
 
-    // requiresApproval and the approver share a column: turning approval on
-    // without naming an approver keeps the one already set, never resetting
-    // 'admin' or 'both' to 'subject'. An empty update reads the row.
     if (input.requiresApproval === true && input.approver === undefined) {
       const current = this.rowToPermission(await this.backend.updatePermission(id, {}));
       if (current.requiresApproval && current.approver) input = { ...input, approver: current.approver };
@@ -229,7 +226,6 @@ export class PermissionStore {
           }
         : undefined,
       ttlOverride: row.ttl_override ?? undefined,
-      // Any non-zero code requires approval; an unknown code fails closed to both.
       requiresApproval: row.requires_approval !== 0,
       ...(row.requires_approval !== 0
         ? { approver: (Object.entries(APPROVAL_CODES).find(([, code]) => code === row.requires_approval)?.[0] ?? 'both') as PermissionApprover }
@@ -237,7 +233,6 @@ export class PermissionStore {
       delegatable: row.delegatable === 1,
       maxDelegationDepth: row.max_delegation_depth,
       createdAt: new Date(row.created_at),
-      // Legacy rows written before the updated_at migration have NULL here.
       updatedAt: row.updated_at ?? row.created_at,
       expiresAt: row.expires_at ? new Date(row.expires_at) : undefined,
       createdBy: row.created_by,

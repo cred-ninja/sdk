@@ -25,7 +25,6 @@ function packFixture(json) {
 }
 test('denylist blocks lowercase plan files and plan directories', () => {
   for (const path of ['plan.md', 'docs/plans/example.md', 'docs/PLAN.md', 'docs/release-plan.md', 'RELEASE-PLAN.MD']) {
-    // Tests execute the real workflow shell, without changing tracked files.
     const result = run('Block denylisted paths', { TEST_PATH: path });
     assert.notEqual(result.status, 0, path);
   }
@@ -61,7 +60,7 @@ for (const filename of ['docs/é-release-plan.md', 'docs/tab\t-release-plan.md',
     assert.notEqual(trackedStep(filename, 'ordinary fixture', 'Block denylisted paths').status, 0);
   });
 }
-for (const filename of ['docs/é-notes.md', 'docs/tab\t-notes.md', 'docs/line\n-notes.md', '--notes.md']) {
+for (const filename of ['docs/é-notes.md', 'docs/tab\t-notes.md', 'docs/line\n-notes.md', '--notes.md', '-']) {
   test(`real Git inventory handles every marker consumer for ${JSON.stringify(filename)}`, () => {
     assert.equal(trackedStep(filename, 'ordinary fixture', 'Block denylisted paths').status, 0);
     assert.equal(trackedStep(filename, 'ordinary fixture', 'Block internal markers in public files').status, 0);

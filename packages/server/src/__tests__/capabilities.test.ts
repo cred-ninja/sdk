@@ -17,7 +17,6 @@ const drive = (operations: string[], resources?: string[]): CredDelegationDetail
   ({ type: 'cred_delegation', provider: 'google', operations, ...(resources ? { resources } : {}) });
 const noScopes = () => false;
 
-// One allowed request per catalogue entry, and a near miss it must refuse.
 const CASES: Record<string, { method: string; allow: string; deny: [string, string] }> = {
   'github.user.get': { method: 'GET', allow: 'https://api.github.com/user', deny: ['GET', 'https://api.github.com/user/emails'] },
   'github.repos.get': { method: 'GET', allow: 'https://api.github.com/repos/acme/app', deny: ['DELETE', 'https://api.github.com/repos/acme/app'] },
@@ -45,7 +44,6 @@ describe('operation catalogue', () => {
       const details = [{ type: 'cred_delegation' as const, provider: op.provider, operations: [op.name] }];
       expect(capabilitiesAllow(details, op.provider, c.method, c.allow, noScopes)).toBe(true);
       expect(capabilitiesAllow(details, op.provider, c.deny[0], c.deny[1], noScopes)).toBe(false);
-      // Another provider's entry never matches.
       expect(capabilitiesAllow(details, op.provider === 'github' ? 'google' : 'github', c.method, c.allow, noScopes)).toBe(false);
     });
   }
@@ -116,8 +114,6 @@ describe('validateCapabilities', () => {
   });
 
   it('refuses scope operations beside catalogue operations, which would widen them', () => {
-    // A GitHub scope operation allows the whole API: beside a narrowed entry it
-    // would turn a token that looks narrow into a broad one.
     expect(validateCapabilities([gh(['github.issues.list'], ['repo:a/b']), gh(['read:user'])], 'github', ['repo', 'read:user']))
       .toMatchObject({ ok: false, message: /not both/ });
     expect(validateCapabilities([gh(['repo', 'github.issues.list'])], 'github', ['repo'])).toMatchObject({ ok: false, message: /not both/ });

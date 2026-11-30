@@ -24,7 +24,6 @@ from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from .exceptions import CredError
 
 WIMSE_SIGNATURE_TAG = "wimse-workload-to-workload"
-# Section 3: request headers that MUST be signed when they exist.
 _COVER_IF_PRESENT = ("content-type", "content-digest", "authorization", "txn-token", "workload-identity-token")
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
@@ -111,7 +110,6 @@ def create_wimse_http_signer(
         components = [
             ("@method", method.upper()),
             ("@path", parts.path or "/"),
-            # RFC 9421 section 2.2.7: the leading "?" included; "?" alone for no query.
             ("@query", f"?{parts.query}"),
         ]
         for name in _COVER_IF_PRESENT:

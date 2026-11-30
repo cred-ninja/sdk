@@ -27,7 +27,6 @@ if TYPE_CHECKING:
     from cred import DpopSigningIdentity
 
 
-# Intentionally separate from every other integration, even in one process.
 _token_store = DelegationTokenStore()
 _remember_delegation_token = _token_store.remember
 _lookup_delegation_token = _token_store.lookup
@@ -86,8 +85,6 @@ class CredPlugin:
         self._user_id = user_id
         self._app_client_id = app_client_id
         self._token_format = token_format
-        # The agent's DPoP signing identity; never part of a kernel function's
-        # parameters or result.
         self._agent_identity = agent_identity
 
     @kernel_function(

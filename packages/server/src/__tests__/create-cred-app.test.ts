@@ -1,5 +1,3 @@
-// A generated app, end to end: its own .env configures the server, its own grant
-// script gives its agent a Permission, and that agent completes a brokered call.
 import { describe, it, expect, vi, afterAll, afterEach } from 'vitest';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';

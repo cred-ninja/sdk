@@ -29,10 +29,8 @@
  * ```
  */
 
-// Core
 export { CredGuard } from './guard.js';
 
-// Operation classification
 export {
   evaluateOperation,
   canonicalBrokerUrl,
@@ -46,7 +44,6 @@ export {
 export type { OperationAccess, OperationRequest, OperationRow, OperationVerdict } from './operations.js';
 export { withDerivedScopes, withDerivedScopesUnder, withStoredDerivedScopes, withoutRedundantDerivedScopes, isBrokerOnlyScope, providerScopesFor } from '@credninja/protocol';
 
-// Types
 export type {
   GuardContext,
   PolicyResult,
@@ -65,7 +62,6 @@ export type {
   GuardExternalIdentity,
 } from './types.js';
 
-// Policies
 export {
   RateLimitPolicy,
   rateLimitPolicy,
@@ -82,7 +78,6 @@ export {
 } from './policies/index.js';
 export type { MaxTtlPolicyResult, RateLimitPolicyResult } from './policies/index.js';
 
-// Cred Link policy
 export { createLinkHooks, LINK_CHECK_ERROR_CODE, clientGrantPolicy, CLIENT_GRANT_POLICY_NAME } from './link/index.js';
 export type {
   LinkHooksDeps,
@@ -91,10 +86,8 @@ export type {
   ClientGrantPolicyResult,
 } from './link/index.js';
 
-// Audit
 export { buildAuditEvent, formatAuditLog } from './audit.js';
 
-// Middleware (imports add methods to CredGuard prototype)
 import './middleware/express.js';
 import './middleware/mcp.js';
 

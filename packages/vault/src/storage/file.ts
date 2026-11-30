@@ -31,12 +31,10 @@ export class FileBackend implements StorageBackend {
   }
 
   init(): void {
-    // Ensure parent directory exists
     const dir = path.dirname(this.filePath);
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
-    // File itself is created on first store() — nothing to do here
   }
 
   private readAll(): Record<string, StoredRow> {
@@ -48,7 +46,6 @@ export class FileBackend implements StorageBackend {
       const raw = fs.readFileSync(this.filePath, 'utf8');
       return JSON.parse(raw) as Record<string, StoredRow>;
     } catch {
-      // Corrupted file — treat as empty (don't silently leak)
       throw new Error(`Failed to read vault file at ${this.filePath} — file may be corrupted`);
     }
   }
@@ -56,7 +53,6 @@ export class FileBackend implements StorageBackend {
   private writeAll(data: Record<string, StoredRow>): void {
     const json = JSON.stringify(data, null, 2);
 
-    // Atomic write: write to temp file, then rename
     fs.writeFileSync(this.tempPath, json, { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(this.tempPath, this.filePath);
   }
@@ -76,8 +72,6 @@ export class FileBackend implements StorageBackend {
     expected: { accessTokenEnc: string; accessTokenIv: string },
   ): 'replaced' | 'missing' | 'changed' {
     if (!fs.existsSync(this.filePath)) return 'missing';
-    // Read, compare and write with no await between them, so nothing else in
-    // this process can write in between.
     const data = this.readAll();
     const key = this.rowKey(row.provider, row.userId);
     const current = data[key];
@@ -97,8 +91,6 @@ export class FileBackend implements StorageBackend {
     const row = data[this.rowKey(provider, userId)] ?? null;
     if (!row) return null;
 
-    // Filter out expired rows that have no refresh token
-    // (expired rows with refresh tokens are kept so vault can attempt auto-refresh)
     if (row.expiresAt) {
       const expiresAt = new Date(row.expiresAt);
       const hasRefreshToken = !!row.refreshTokenEnc;
@@ -121,7 +113,7 @@ export class FileBackend implements StorageBackend {
 
   delete(provider: string, userId: string): void {
     if (!fs.existsSync(this.filePath)) {
-      return; // idempotent
+      return;
     }
 
     const data = this.readAll();

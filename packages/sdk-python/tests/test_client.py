@@ -36,8 +36,6 @@ def run(coro):
     return asyncio.run(coro)
 
 
-# ── constructor ───────────────────────────────────────────────────────────────
-
 class TestConstructor:
     def test_raises_when_token_empty(self):
         with pytest.raises(CredError):
@@ -55,8 +53,6 @@ class TestConstructor:
         with Cred(agent_token=TOKEN, base_url=BASE_URL) as c:
             assert c._base_url == BASE_URL
 
-
-# ── delegate() ────────────────────────────────────────────────────────────────
 
 class TestDelegate:
     @respx.mock
@@ -259,8 +255,6 @@ class TestDelegateHandleAndUse:
         assert route.calls[0].request.headers["Authorization"] == "DPoP jwt.delegation.token"
 
 
-# ── get_user_connections() ────────────────────────────────────────────────────
-
 class TestGetUserConnections:
     @respx.mock
     def test_returns_list_of_connections(self, cred):
@@ -311,8 +305,6 @@ class TestListConnections:
         assert connections == [{"slug": "google", "scopesGranted": ["calendar.readonly"]}]
 
 
-# ── get_consent_url() ─────────────────────────────────────────────────────────
-
 class TestGetConsentUrl:
     def test_builds_correct_url(self, cred):
         url = cred.get_consent_url(
@@ -330,16 +322,13 @@ class TestGetConsentUrl:
         assert "redirect_uri=" in url
 
     def test_makes_no_http_call(self, cred):
-        # No respx mock — if fetch fires, respx raises
         with respx.mock:
             url = cred.get_consent_url(
                 service="google", user_id="u1", app_client_id="app1",
                 scopes=["calendar.readonly"], redirect_uri="https://example.com/cb",
             )
-        assert url  # just confirm it returned something
+        assert url
 
-
-# ── revoke() ──────────────────────────────────────────────────────────────────
 
 class TestRevoke:
     @respx.mock
@@ -385,8 +374,6 @@ class TestRevokeAgent:
         cred.revoke_agent("agt_1")
         assert route.called
 
-
-# ── error hierarchy ───────────────────────────────────────────────────────────
 
 class TestErrorHierarchy:
     def test_consent_required_is_cred_error(self):

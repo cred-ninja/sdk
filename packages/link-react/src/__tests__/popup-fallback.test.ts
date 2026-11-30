@@ -8,7 +8,6 @@ const TOKEN = `urn:cred:link:${'a'.repeat(43)}`;
 const ORIGIN = 'https://link.cred.ninja';
 const CODE = `cred_lac_${'b'.repeat(43)}`;
 const RELAY = 'cred.link.relay.v2';
-// Captured before timers are faked: Web Crypto digests resolve on the real event loop.
 const realSetTimeout = globalThis.setTimeout;
 
 async function flowIdOf(token: string): Promise<string> {
@@ -53,7 +52,6 @@ class FakeChannel {
     FakeChannel.open.delete(this);
   }
   private emit(data: unknown): void {
-    // Only `data` is read by the code under test.
     if (!this.closed) for (const fn of [...this.listeners]) fn({ data } as MessageEvent);
   }
 }
@@ -70,7 +68,6 @@ let openSpy: ReturnType<typeof vi.spyOn>;
 
 function post(data: unknown): void {
   const event = new MessageEvent('message', { data, origin: ORIGIN });
-  // jsdom only accepts real windows as `source` in the init dict; define it directly instead.
   Object.defineProperty(event, 'source', { value: popup });
   act(() => {
     window.dispatchEvent(event);
@@ -91,7 +88,6 @@ beforeEach(() => {
   FakeChannel.open.clear();
   vi.stubGlobal('BroadcastChannel', FakeChannel);
   popup = { closed: false, close: vi.fn(() => { popup.closed = true; }), focus: vi.fn(), postMessage: vi.fn() };
-  // The fake popup stands in for a WindowProxy.
   openSpy = vi.spyOn(window, 'open').mockImplementation(() => popup as unknown as Window);
 });
 
@@ -142,8 +138,7 @@ describe('popup fallback in React', () => {
     expect(latest?.error).toBeNull();
     rerender(createElement(Probe, { options: { token: TOKEN, onSuccess: second }, onResult }));
 
-    // Play the return page by hand: offer for this flow, read the claim, deliver, expect the receipt.
-    await flush(); // let the widget finish hashing its token
+    await flush();
     const page = new FakeChannel(RELAY);
     const seen: Array<{ type: string; claim_id: string }> = [];
     page.addEventListener('message', (e) => seen.push(e.data as { type: string; claim_id: string }));
@@ -173,7 +168,6 @@ describe('popup fallback in React', () => {
     const cbs = { onSuccess: vi.fn(), onError: vi.fn(), onExit: vi.fn() };
     render(createElement(Probe, { options: { token: TOKEN, ...cbs }, onResult: (r: UseCredLinkResult) => { latest = r; } }));
     act(() => latest?.open());
-    // jsdom cannot navigate; the assignment to top.location is what the widget does here.
     const navigate = vi.fn();
     vi.spyOn(window, 'top', 'get').mockReturnValue({ location: { set href(v: string) { navigate(v); } } } as unknown as Window);
     post({ type: 'cred.link.step', v: 1, step: 'provider', provider: 'google', handoff: 'redirect' });

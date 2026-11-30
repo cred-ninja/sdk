@@ -33,9 +33,7 @@ export class GoogleAdapter extends BaseServiceAdapter {
     url.searchParams.set('response_type', 'code');
     url.searchParams.set('state', params.state);
 
-    // Required for refresh token issuance
     url.searchParams.set('access_type', 'offline');
-    // Force consent screen to get refresh token on re-auth
     url.searchParams.set('prompt', 'consent');
 
     if (params.scopes.length > 0) {

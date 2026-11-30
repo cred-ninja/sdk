@@ -69,7 +69,6 @@ export class MemoryConsentStore {
 
   storeConsent(input: RecordConsentInput, now: string): ConsentRecord {
     const existing = this.records.get(input.id);
-    // Immutable: replaying an id never rewrites the record.
     if (existing) return existing;
     const record: ConsentRecord = { ...input, grantedAt: now };
     this.records.set(record.id, record);

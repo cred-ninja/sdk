@@ -15,8 +15,6 @@ import { OpenAIAdapter } from '../adapters/openai.js';
 import { SendGridAdapter } from '../adapters/sendgrid.js';
 import { SalesforceAdapter, SALESFORCE_PRODUCTION, SALESFORCE_SANDBOX } from '../adapters/salesforce.js';
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
-
 function mockFetch(data: unknown, status = 200) {
   return vi.fn().mockResolvedValue({
     ok: status >= 200 && status < 300,
@@ -32,8 +30,6 @@ const BASE_PARAMS = {
   redirectUri: 'http://localhost:3000/callback',
   state: 'test-state-abc',
 };
-
-// ── Google ────────────────────────────────────────────────────────────────────
 
 describe('GoogleAdapter', () => {
   it('builds auth URL with access_type=offline and prompt=consent', () => {
@@ -83,8 +79,6 @@ describe('GoogleAdapter', () => {
   });
 });
 
-// ── GitHub ────────────────────────────────────────────────────────────────────
-
 describe('GitHubAdapter', () => {
   beforeEach(() => { vi.stubGlobal('fetch', mockFetch({ access_token: 'ghu_tok', token_type: 'bearer' })); });
   afterEach(() => { vi.unstubAllGlobals(); });
@@ -127,8 +121,6 @@ describe('GitHubAdapter', () => {
     await expect(adapter.revokeToken({ token: 'tok', clientId: 'cid', clientSecret: 'sec' })).resolves.toBeUndefined();
   });
 });
-
-// ── Slack ─────────────────────────────────────────────────────────────────────
 
 describe('SlackAdapter', () => {
   it('uses comma-separated scopes', () => {
@@ -188,8 +180,6 @@ describe('SlackAdapter', () => {
   });
 });
 
-// ── Notion ────────────────────────────────────────────────────────────────────
-
 describe('NotionAdapter', () => {
   it('uses Basic auth header on token exchange', async () => {
     vi.stubGlobal('fetch', mockFetch({ access_token: 'notion-tok', token_type: 'Bearer' }));
@@ -226,8 +216,6 @@ describe('NotionAdapter', () => {
   });
 });
 
-// ── Salesforce ────────────────────────────────────────────────────────────────
-
 describe('SalesforceAdapter', () => {
   it('handles instance_url in token response', async () => {
     vi.stubGlobal('fetch', mockFetch({
@@ -257,8 +245,6 @@ describe('SalesforceAdapter', () => {
     expect(adapter.authorizationUrl).toContain('login.salesforce.com');
   });
 });
-
-// ── Linear ────────────────────────────────────────────────────────────────────
 
 import { LinearAdapter } from '../adapters/linear.js';
 import { HubSpotAdapter } from '../adapters/hubspot.js';
@@ -360,8 +346,6 @@ describe('LinearAdapter', () => {
     expect(new LinearAdapter().slug).toBe('linear');
   });
 });
-
-// ── HubSpot ───────────────────────────────────────────────────────────────────
 
 describe('HubSpotAdapter', () => {
   it('uses space-separated scopes', () => {
@@ -479,8 +463,6 @@ describe('HubSpotAdapter', () => {
   });
 });
 
-// ── Stripe ────────────────────────────────────────────────────────────────────
-
 describe('StripeAdapter', () => {
   it('slug is stripe', () => {
     expect(new StripeAdapter().slug).toBe('stripe');
@@ -524,8 +506,6 @@ describe('StripeAdapter', () => {
     expect(url.searchParams.get('scope')).toBe('read_write');
   });
 });
-
-// ── Discord ───────────────────────────────────────────────────────────────────
 
 describe('DiscordAdapter', () => {
   beforeEach(() => {
@@ -582,8 +562,6 @@ describe('DiscordAdapter', () => {
   });
 });
 
-// ── Twilio ────────────────────────────────────────────────────────────────────
-
 describe('TwilioAdapter', () => {
   beforeEach(() => {
     vi.stubGlobal('fetch', mockFetch({ access_token: 'twilio_tok', token_type: 'Bearer', expires_in: 3600, refresh_token: 'twilio_refresh' }));
@@ -626,8 +604,6 @@ describe('TwilioAdapter', () => {
     expect(tokens.access_token).toBe('twilio_tok');
   });
 });
-
-// ── Jira (Atlassian) ──────────────────────────────────────────────────────────
 
 describe('JiraAdapter', () => {
   it('slug is jira', () => {
@@ -684,8 +660,6 @@ describe('JiraAdapter', () => {
     expect(url.searchParams.get('code_challenge_method')).toBe('S256');
   });
 });
-
-// ── Zoom ──────────────────────────────────────────────────────────────────────
 
 describe('ZoomAdapter', () => {
   beforeEach(() => {
@@ -749,8 +723,6 @@ describe('ZoomAdapter', () => {
   });
 });
 
-// ── Asana ─────────────────────────────────────────────────────────────────────
-
 describe('AsanaAdapter', () => {
   beforeEach(() => {
     vi.stubGlobal('fetch', mockFetch({ access_token: 'asana_tok', token_type: 'bearer', expires_in: 3600, refresh_token: 'asana_refresh' }));
@@ -797,8 +769,6 @@ describe('AsanaAdapter', () => {
     expect(init.method).toBe('POST');
   });
 });
-
-// ── PagerDuty ─────────────────────────────────────────────────────────────────
 
 describe('PagerDutyAdapter', () => {
   it('slug is pagerduty', () => {
@@ -849,8 +819,6 @@ describe('PagerDutyAdapter', () => {
   });
 });
 
-// ── AWS ───────────────────────────────────────────────────────────────────────
-
 describe('AwsAdapter', () => {
   it('slug defaults to aws', () => {
     expect(new AwsAdapter().slug).toBe('aws');
@@ -894,8 +862,6 @@ describe('AwsAdapter', () => {
   });
 });
 
-// ── OpenAI (API key) ──────────────────────────────────────────────────────────
-
 describe('OpenAIAdapter', () => {
   it('slug is openai', () => {
     expect(new OpenAIAdapter().slug).toBe('openai');
@@ -937,8 +903,6 @@ describe('OpenAIAdapter', () => {
       .rejects.toThrow('OpenAI API keys must be revoked manually');
   });
 });
-
-// ── SendGrid (API key) ────────────────────────────────────────────────────────
 
 describe('SendGridAdapter', () => {
   it('slug is sendgrid', () => {

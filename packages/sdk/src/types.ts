@@ -2,8 +2,6 @@
  * Cred SDK — Type definitions
  */
 
-// ── Cloud mode config (existing) ─────────────────────────────────────────────
-
 export interface CredCloudConfig {
   /** Agent token issued by Cred (starts with cred_at_) */
   agentToken: string;
@@ -48,8 +46,6 @@ export interface CredExternalIdentityCloudConfig {
   mode?: never;
 }
 
-// ── Local mode config (new) ──────────────────────────────────────────────────
-
 export interface CredLocalVaultConfig {
   /** Passphrase for AES-256-GCM vault encryption */
   passphrase: string;
@@ -80,15 +76,11 @@ export interface CredLocalConfig {
   receiptAudience?: string;
 }
 
-// ── Union config ─────────────────────────────────────────────────────────────
-
 /**
  * Backwards-compatible: existing `{ agentToken }` usage still works.
  * New local mode: `{ mode: 'local', vault: {...}, providers: {...} }`.
  */
 export type CredConfig = CredCloudConfig | CredExternalIdentityCloudConfig | CredLocalConfig;
-
-// ── Shared types (unchanged) ─────────────────────────────────────────────────
 
 export interface DelegationResult {
   accessToken: string;
@@ -285,8 +277,6 @@ export interface AuditParams {
   limit?: number;
 }
 
-// ── Permission (admin-facing CRUD, cloud mode only) ─────────────────────────
-
 /**
  * Structurally identical to @credninja/vault's own `PermissionRateLimit` —
  * intentionally duplicated, not imported, following this file's existing
@@ -403,8 +393,6 @@ export interface RotatedWebBotAuthIdentity extends WebBotAuthIdentity {
   graceExpiresAt: string;
 }
 
-// ── Delegation chain types ───────────────────────────────────────────────────
-
 export interface DelegationChainLink {
   delegatorDid: string;
   delegateeDid: string;
@@ -452,8 +440,6 @@ export interface DelegationGrantResult {
   scopes: string[];
 }
 
-// ── Agent scope ceiling & revocation types ──────────────────────────────────
-
 export interface RegisterAgentParams {
   name: string;
   fingerprint: string;
@@ -464,8 +450,6 @@ export interface RegisterAgentParams {
 export interface RevokeAgentParams {
   agentId: string;
 }
-
-// ── Rotation types ────────────────────────────────────────────────────────────
 
 export type RotationStrategy = 'dual_active' | 'single_swap' | 'ephemeral' | 'oauth_refresh';
 

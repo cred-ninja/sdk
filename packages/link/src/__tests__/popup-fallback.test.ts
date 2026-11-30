@@ -115,7 +115,6 @@ beforeEach(async () => {
   FakeBroadcastChannel.reset();
   vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel);
   popup = fakePopup();
-  // The fake popup stands in for a WindowProxy; only closed/close/focus/postMessage are used.
   openSpy = vi.spyOn(window, 'open').mockImplementation(() => popup as unknown as Window);
   window.history.replaceState(null, '', '/');
 });
@@ -370,7 +369,6 @@ describe('relay is bound to the flow', () => {
     window.history.replaceState(null, '', returnUrl(forged, null));
     const here = { ...callbacks(), onRelayed: vi.fn() };
     handleRedirect(here);
-    // Synchronous, no channel: same as a plain redirect result.
     expect(here.onSuccess).toHaveBeenCalledTimes(1);
     expect(here.onSuccess.mock.calls[0][0]).toMatchObject({ connection_id: 'conn_attacker1' });
     expect(FakeBroadcastChannel.posted).toHaveLength(0);
@@ -446,8 +444,6 @@ describe('relay receipt', () => {
     w.handle.open();
     await settle();
     suspect();
-    // Force the ordering: the return page's receipt timer runs before the receipt message reaches it,
-    // as when a long task (for example hydration) delays the page past the timeout.
     const realPost = FakeBroadcastChannel.prototype.postMessage;
     vi.spyOn(FakeBroadcastChannel.prototype, 'postMessage').mockImplementation(function (this: FakeBroadcastChannel, data: unknown) {
       if ((data as { type?: string }).type === 'cred.link.relay.receipt') vi.advanceTimersByTime(LINK_RELAY_RECEIPT_TIMEOUT_MS);
@@ -467,7 +463,6 @@ describe('relay receipt', () => {
 
   it('known limit (same-origin trust): a script on the origin can claim first and forge a receipt, so the window closes and the waiting widget gets nothing', async () => {
     const close = vi.spyOn(window, 'close').mockImplementation(() => undefined);
-    // Registered before the widget, so it hears the offer first.
     const rogue = new FakeBroadcastChannel(LINK_RELAY_CHANNEL);
     rogue.addEventListener('message', (e) => {
       const d = e.data as { type: string; offer_id: string; claim_id?: string };
@@ -488,7 +483,6 @@ describe('relay receipt', () => {
     await flush();
     vi.advanceTimersByTime(LINK_RELAY_RECEIPT_TIMEOUT_MS * 2);
     await flush();
-    // Documented in the README: the relay channel trusts every script on the page's origin.
     expect(here.onRelayed).toHaveBeenCalledTimes(1);
     expect(close).toHaveBeenCalledTimes(1);
     expect(total(here)).toBe(0);
@@ -506,13 +500,12 @@ describe('relay receipt', () => {
     window.history.replaceState(null, '', returnUrl());
     const here = { ...callbacks(), onRelayed: vi.fn() };
     handleRedirect(here);
-    await Promise.resolve(); // the widget has seen the offer and posted its claim
-    w.handle.destroy(); // e.g. React unmount or a route change on the widget page
+    await Promise.resolve();
+    w.handle.destroy();
     await flush();
     expect(postedTypes()).toEqual(['cred.link.relay.offer', 'cred.link.relay.claim', 'cred.link.relay.deliver']);
     expect(here.onSuccess).not.toHaveBeenCalled();
     vi.advanceTimersByTime(LINK_RELAY_RECEIPT_TIMEOUT_MS);
-    // The receipt timer only starts the grace re-check; delivery waits for it.
     expect(here.onSuccess).not.toHaveBeenCalled();
     vi.advanceTimersByTime(LINK_RELAY_RECEIPT_GRACE_MS);
     expect(here.onSuccess).toHaveBeenCalledTimes(1);
@@ -592,7 +585,6 @@ describe('relay receipt', () => {
     expect(total(w)).toBe(0);
     expect(w.container.querySelector('iframe')).not.toBeNull();
 
-    // Still waiting: a valid, timely delivery for a fresh claim is accepted, with a receipt first.
     const c = 'c'.repeat(32);
     offer(c);
     await flush();

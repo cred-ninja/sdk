@@ -49,9 +49,6 @@ afterAll(() => {
   }, null, 2)}\n`);
 });
 
-// The deployment's configuration for the vectors: the Issuer key is the trust
-// anchor for example.com. A JWK `use` is added because Cred loads only keys
-// whose use is configured (keyUse "wit-svid"); the key itself is unchanged.
 const issuer = { ...V.keys['issuer-key'] };
 delete issuer.d;
 const anchors = loadTrustBundle({ jwks: { keys: [{ ...issuer, use: 'wit-svid' }] } }, { keyUse: 'wit-svid' });
@@ -73,9 +70,7 @@ function privateKey(kid: string): crypto.KeyObject {
   return crypto.createPrivateKey({ key: V.keys[kid], format: 'jwk' });
 }
 
-// ── Independent signature base (RFC 9421 §2.5), string operations only ──────
 function member(si: string, label: string): string {
-  // Members are separated by ", " outside parentheses and quotes in these vectors.
   const parts: string[] = [];
   let depth = 0;
   let inStr = false;
@@ -143,7 +138,6 @@ function mutate(n: any): { msg: RawMsg; request?: RawMsg; base: any } {
     if (label === wimseLabel) params = next;
   };
   if (mu.connect) {
-    // N-21: the P-02 response moved to a CONNECT exchange (request P-04), covering @authority;req.
     request = clone(find('P-04').message);
     edit((p) => p.replace('"@path";req "@query";req', '"@authority";req'));
   }
@@ -159,7 +153,6 @@ function mutate(n: any): { msg: RawMsg; request?: RawMsg; base: any } {
   if (mu.body !== undefined) msg.body = mu.body;
   for (const h of [mu.removeHeader ?? []].flat()) delete msg.headers[h];
   if (mu.decoyTag) {
-    // N-08: the decoy sig1 also carries the WIMSE tag, with full coverage, signed by `other`.
     edit((p) => p.replace('("@method" "@path");created=1795000000;keyid="other-key";tag="example-other"',
       `("@method" "@path" "@query" "workload-identity-token");created=1795000000;expires=1795000300;nonce="0123456789abcdef0123456789abcdef";tag="${mu.decoyTag}";wimse-aud="https://svcb.example.com/gimme-ice-cream"`), 'sig1');
     const p1 = member(msg.headers['signature-input'], 'sig1');
@@ -261,14 +254,12 @@ describe('#419 negative vectors (behaviour cases)', () => {
 
   it('N-22 the WIMSE signature is chosen by tag, never by label or position', () => {
     const p6 = find('P-06').message as RawMsg;
-    // Swap the labels: the WIMSE signature is now first and named sig1.
     const swapped = clone(p6);
     swapped.headers['signature-input'] = p6.headers['signature-input'].replace('sig1=', 'tmp=').replace('sig2=', 'sig1=').replace('tmp=', 'sig2=');
     swapped.headers.signature = p6.headers.signature.replace('sig1=', 'tmp=').replace('sig2=', 'sig1=').replace('tmp=', 'sig2=');
     const a = verifyWimseRequestSignature(toMsg(p6), cfg());
     const b = verifyWimseRequestSignature(toMsg(swapped), cfg());
     const pass = a?.label === 'sig2' && b?.label === 'sig1';
-    // A verifier that chose by label would fail one of the two.
     record('N-22', 'conformant', { outcome: pass ? 'conformant' : 'not conformant', detail: 'label-based selection is not used' });
   });
 

@@ -18,7 +18,6 @@ export class AwsAdapter extends BaseServiceAdapter {
   readonly slug: string;
   readonly authorizationUrl: string;
   readonly tokenUrl: string;
-  // AWS IAM Identity Center doesn't expose a standard revocation endpoint
   readonly revocationUrl: string | null = null;
 
   readonly scopeSeparator = ' ';

@@ -78,7 +78,6 @@ describe('shared replay store', () => {
     const recording: SharedReplayStore = { checkAndRecord: async (_k, ttl) => { seen.push(ttl); return true; } };
     const { w, one } = await replicas(recording);
     await send(one.app, 'get', CONN, httpSigHeaders(w, 'GET', CONN));
-    // The fixture signs for 60 s; the source's skew is 60 s: 60 + 60 + 60.
     expect(seen[0]).toBeGreaterThanOrEqual(175);
     expect(seen[0]).toBeLessThanOrEqual(180);
   });

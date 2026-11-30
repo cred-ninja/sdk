@@ -22,8 +22,6 @@ import type { RequestAgentPrincipal, ServerConfig } from '../config.js';
 const AGENT_TOKEN = `cred_at_${crypto.randomBytes(32).toString('hex')}`;
 const ADMIN_TOKEN = `cred_admin_${crypto.randomBytes(32).toString('hex')}`;
 const BASE = 'http://localhost:3456';
-// /api/v1/delegate needs a real did:key and a DPoP proof by its key before
-// anything else, so the delegate call sites go through this identity.
 const AGENT = await newAgent();
 const delegate = (app: App, body: Record<string, unknown>) => delegateAs(app, AGENT, body, { bearer: AGENT_TOKEN });
 
@@ -125,7 +123,6 @@ describe('rule 1: SINGLE_USER_MODE', () => {
   it('single-user mode accepts every call site without a user id (acting on default)', async () => {
     const { app } = await server({ singleUserMode: true });
     for (const [name, call] of callSites(app)) {
-      // The stream stays open on success: checked separately below.
       if (name.includes('/stream')) continue;
       const res = await call();
       expect({ name, error: res.body?.error }).not.toEqual({ name, error: 'user_id_required' });
@@ -186,10 +183,8 @@ describe('rule 1: SINGLE_USER_MODE', () => {
     expect(providersHtml.status).toBe(400);
     expect(providersHtml.headers['content-type']).toMatch(/html/);
     expect(providersHtml.text).toContain('/providers?user_id=');
-    // API clients still get JSON.
     const providersJson = await admin(request(app).get('/providers'));
     expect(providersJson.body.error).toBe('user_id_required');
-    // With a user id the page renders.
     expect((await request(app).get('/connect?user_id=alice').set('Cookie', cookie)).status).toBe(200);
   });
 });

@@ -76,8 +76,6 @@ function decodeJson(segment: string): Record<string, unknown> | null {
 }
 
 function publicKeyFromJwk(jwk: Record<string, unknown>): KeyObject | null {
-  // A proof carries the public key only; a private member is a client bug
-  // that would leak the key, and is refused.
   if ('d' in jwk) return null;
   try {
     const key = createPublicKey({ key: jwk as never, format: 'jwk' });
@@ -161,7 +159,6 @@ export function verifyDpopProof(
   if (opts.req !== undefined && claims.cred_req !== opts.req) {
     return { ok: false, message: 'DPoP proof cred_req does not match this request (URL, method, body or headers)' };
   }
-  // Keyed by thumbprint so two agents cannot collide on a jti.
   if (opts.seenJti(`${expectedJkt}:${claims.jti}`, claims.iat + DPOP_MAX_AGE_SECONDS)) {
     return { ok: false, message: 'DPoP proof jti was already used' };
   }

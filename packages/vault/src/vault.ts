@@ -72,7 +72,6 @@ export function isGenuineCredVault(value: unknown): value is CredVault {
 
 export class CredVault {
   private readonly backend: StorageBackend;
-  // Passphrase held only in this field — never serialized or logged
   private readonly passphrase: string;
   private readonly saltPath: string;
   private readonly checkPath: string;
@@ -87,7 +86,6 @@ export class CredVault {
   constructor(options: VaultOptions) {
     genuineVaults.add(this);
     this.passphrase = options.passphrase;
-    // Salt stored adjacent to the vault data file
     this.saltPath = options.path + '.salt';
     this.checkPath = options.path + '.check';
 
@@ -114,8 +112,6 @@ export class CredVault {
     const derivedKey = deriveKey(this.passphrase, salt);
     this.checkPassphrase(derivedKey, created);
     this.derivedKey = derivedKey;
-    // The audit chain key is derived from the passphrase-derived key and is
-    // never stored, so a copy of the database alone cannot forge the chain.
     this.backend.setAuditChainKey?.(crypto.createHmac('sha256', this.derivedKey).update('cred:audit-chain:v1').digest());
   }
 
@@ -153,7 +149,6 @@ export class CredVault {
   private checkPassphrase(derivedKey: Buffer, saltCreated: boolean): void {
     const expected = crypto.createHmac('sha256', derivedKey).update('cred:passphrase-check:v1').digest();
     if (saltCreated) {
-      // A new salt is a new vault: any check value left beside it is stale.
       replaceFile(this.checkPath, expected.toString('hex'));
       return;
     }
@@ -248,8 +243,6 @@ export class CredVault {
     if (this.backend.replaceIfUnchanged) {
       return this.backend.replaceIfUnchanged(row, expected);
     }
-    // A custom backend without replaceIfUnchanged gets a re-check here. It is
-    // not atomic with the write, so such a backend keeps a narrower window.
     const current = this.backend.getForRefresh
       ? await this.backend.getForRefresh(input.provider, input.userId)
       : await this.backend.get(input.provider, input.userId);
@@ -296,7 +289,6 @@ export class CredVault {
       ? (JSON.parse(row.scopes) as string[])
       : undefined;
 
-    // Auto-refresh if expired and adapter + credentials provided
     const isExpired = expiresAt !== undefined && expiresAt <= new Date();
     if (isExpired && input.adapter && input.clientId && input.clientSecret && refreshToken) {
       try {
@@ -313,8 +305,6 @@ export class CredVault {
         const newRefreshToken = refreshed.refreshToken ?? refreshToken;
         const newScopes = refreshed.scopes ?? scopes;
 
-        // Persist refreshed tokens (encrypted), but only over the row they
-        // were refreshed from.
         const written = await this.writeRefreshedEntry({
           provider: input.provider,
           userId: input.userId,
@@ -322,14 +312,9 @@ export class CredVault {
           refreshToken: newRefreshToken,
           expiresAt: newExpiresAt,
           scopes: newScopes,
-          // A refresh never moves a connection to another instance.
           ...(row.instanceUrl ? { instanceUrl: row.instanceUrl } : {}),
         }, row);
-        // Deleted while the refresh was in flight: it stays deleted, and the
-        // caller gets nothing for it.
         if (written === 'missing') return null;
-        // Replaced meanwhile (a reconnect, or another refresh that finished
-        // first): hand out what is stored now, never the dropped tokens.
         if (written === 'changed') {
           const current = await this.getStored({ provider: input.provider, userId: input.userId }, access);
           if (!current || (current.expiresAt !== undefined && current.expiresAt <= new Date())) return null;
@@ -348,12 +333,10 @@ export class CredVault {
           updatedAt: new Date(),
         };
       } catch {
-        // Refresh failed — token is expired and unrecoverable
         return null;
       }
     }
 
-    // If token is expired and no refresh was attempted, return null
     if (isExpired) {
       return null;
     }
@@ -465,8 +448,6 @@ export class CredVault {
     });
   }
 
-  // ── Agent record methods ──────────────────────────────────────────────────
-
   async registerAgent(record: AgentRecord): Promise<void> {
     await this.ensureInit();
     if (!this.backend.storeAgent) {
@@ -544,8 +525,6 @@ export class CredVault {
     }
     return this.revokeDelegationsSince(started, { agentDid: agent.did }, options);
   }
-
-  // ── Delegation records ───────────────────────────────────────────────────
 
   /**
    * Backends with a delegation table persist records; the others (the file
@@ -646,7 +625,6 @@ export class CredVault {
   ): Promise<DelegationRevocationResult> {
     const revokedAt = new Date().toISOString();
     const { revoked, truncated } = await this.delegationStore().revokeDelegationTree(seed, revokedAt, options);
-    // A backend with a delegation table does this in its own transaction.
     if (options.hold && !this.backend.revokeDelegationTree) {
       const holds: AgentRevocation[] = [];
       for (const row of revoked) {
@@ -666,8 +644,6 @@ export class CredVault {
       truncated,
     };
   }
-
-  // ── Permission methods ───────────────────────────────────────────────────
 
   async createPermission(permission: CreatePermissionInput): Promise<Permission> {
     await this.ensureInit();
@@ -828,8 +804,6 @@ export class CredVault {
     };
   }
 
-  // ── Audit event methods ──────────────────────────────────────────────────
-
   /**
    * Write an audit event. Fail-closed: throws if backend does not support audit
    * or if the write fails. This ensures no delegation succeeds without an audit record.
@@ -875,8 +849,6 @@ export class CredVault {
   auditChainHead(): AuditChainHead | null {
     return this.backend.auditChainHead ? this.backend.auditChainHead() : null;
   }
-
-  // ── Rotation methods ────────────────────────────────────────────────────
 
   /**
    * Start a rotation schedule for a connection.
@@ -996,7 +968,6 @@ function writeFileIfAbsent(path: string, content: string): boolean {
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
-    // Filesystems without hard links: an exclusive create instead.
     try {
       fs.writeFileSync(path, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
       return true;

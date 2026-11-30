@@ -23,14 +23,13 @@ export class NotionAdapter extends BaseServiceAdapter {
   readonly slug = 'notion';
   readonly authorizationUrl = 'https://api.notion.com/v1/oauth/authorize';
   readonly tokenUrl = 'https://api.notion.com/v1/oauth/token';
-  readonly revocationUrl = null; // No revocation endpoint
+  readonly revocationUrl = null;
 
   readonly scopeSeparator = ' ';
   readonly supportsPkce = false;
-  readonly supportsRefresh = false; // Notion tokens don't expire
+  readonly supportsRefresh = false;
 
   async exchangeCodeForTokens(params: ExchangeCodeParams): Promise<TokenResponse> {
-    // Notion requires Basic auth — NOT client_secret in the request body
     const basicAuth = Buffer.from(`${params.clientId}:${params.clientSecret}`).toString('base64');
 
     const response = await fetch(this.tokenUrl, {
@@ -63,9 +62,9 @@ export class NotionAdapter extends BaseServiceAdapter {
   protected normalizeTokenResponse(data: Record<string, unknown>): TokenResponse {
     return {
       access_token: String(data.access_token ?? ''),
-      refresh_token: undefined, // Notion doesn't issue refresh tokens
-      expires_in: undefined, // Notion tokens don't expire
-      scope: undefined, // Notion doesn't return scope in token response
+      refresh_token: undefined,
+      expires_in: undefined,
+      scope: undefined,
       token_type: 'Bearer',
     };
   }
@@ -75,8 +74,6 @@ export class NotionAdapter extends BaseServiceAdapter {
   }
 
   async revokeToken(_params: RevokeTokenParams): Promise<void> {
-    // Notion has no revocation endpoint — no-op
-    // Users must disconnect via Notion's settings UI
     return;
   }
 }

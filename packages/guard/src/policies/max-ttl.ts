@@ -26,10 +26,8 @@ export class MaxTtlPolicy implements CredPolicy {
   evaluate(ctx: GuardContext): MaxTtlPolicyResult {
     const { provider, timestamp } = ctx;
 
-    // Get provider-specific or global TTL
     const maxTtlSeconds = this.config.perProvider?.[provider] ?? this.config.maxTtlSeconds;
 
-    // Calculate expiration time
     const now = new Date(timestamp);
     const expiresAt = new Date(now.getTime() + maxTtlSeconds * 1000);
 

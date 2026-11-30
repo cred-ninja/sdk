@@ -151,7 +151,6 @@ export function createLinkService(options: CreateLinkServiceOptions): LinkServic
   });
   const providers = new LinkProviderRuntime({ providers: options.providers, baseUrl });
   const clientAuth = new LinkClientAuthenticator({ store, audiences: [options.redirectBaseUri, baseUrl] });
-  // The loader reports to the audit log through the context built below.
   let ctx!: LinkContext;
   const locks = new ConnectionLocks();
   const quarantine = new ConnectionQuarantine();
@@ -161,8 +160,6 @@ export function createLinkService(options: CreateLinkServiceOptions): LinkServic
     providers,
     locks,
     quarantine,
-    // Spec 7 provider_scope_changed: a refresh that reports fewer scopes
-    // narrows the connection and intersects the grant (never widens).
     onProviderScopes: async (connection, scopes) => {
       const applied = await store.applyProviderScopes({ connection_id: connection.id, provider_scopes: scopes, now: new Date().toISOString() });
       if (!applied?.grant || !applied.previous_grant_scopes) return;
@@ -196,7 +193,6 @@ export function createLinkService(options: CreateLinkServiceOptions): LinkServic
   });
   ctx = { store, secrets, hooks, permissions, providers, tokens, locks, quarantine, clientAuth, vault: options.vault, baseUrl, selfOrigin, ...(options.classifyBrokerCalls === false ? { classifyBrokerCalls: false } : {}) };
 
-  // The heal starts now; requests that touch Link wait for it (gate below).
   const heal = healUnsettledActivations(ctx);
   const ready = heal.ready;
   const gate: RequestHandler = (_req, _res, next) => {
@@ -272,7 +268,6 @@ export function createLinkService(options: CreateLinkServiceOptions): LinkServic
     },
     delegatePrecheck: (() => {
       const precheck = linkDelegatePrecheck(enforcement);
-      // Only calls naming a Link connection wait for the heal.
       return (req: Request, res: Response, next: NextFunction) => {
         const body = req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : null;
         if (!body || body.connection_id === undefined) {

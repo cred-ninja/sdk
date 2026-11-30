@@ -1,5 +1,3 @@
-// Guard policies that judge identity must see what the server verified, never
-// what the request body claims.
 import { describe, it, expect, afterAll } from 'vitest';
 import request from 'supertest';
 import fs from 'fs';
@@ -143,7 +141,6 @@ describe('verified TOFU policy context', () => {
     const req = route.startsWith('/api/token/') ? request(app).get(`${route}?user_id=alice`) : request(app).post(route);
     const res = await req.set('Authorization', `Bearer ${BEARER}`).send({ service: 'github', agent_did: agent.did, tofu_fingerprint: 'forged' });
     expect(res.status).toBe(403);
-    // Sub-delegation names the receiving agent, and what it issues is bound to that key.
     expect(seen).toEqual([{ source, did: source === 'did' ? agent.did : undefined, tofu: undefined }]);
   });
 });

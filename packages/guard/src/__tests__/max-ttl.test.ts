@@ -27,7 +27,7 @@ describe('MaxTtlPolicy', () => {
 
     it('calculates expiresAt correctly', () => {
       const policy = new MaxTtlPolicy({
-        maxTtlSeconds: 3600, // 1 hour
+        maxTtlSeconds: 3600,
       });
 
       const result = policy.evaluate(makeContext({
@@ -64,7 +64,7 @@ describe('MaxTtlPolicy', () => {
       const policy = new MaxTtlPolicy({
         maxTtlSeconds: 3600,
         perProvider: {
-          github: 1800, // 30 minutes
+          github: 1800,
         },
       });
 
@@ -98,7 +98,7 @@ describe('MaxTtlPolicy', () => {
   describe('edge cases', () => {
     it('handles short TTL (seconds)', () => {
       const policy = new MaxTtlPolicy({
-        maxTtlSeconds: 60, // 1 minute
+        maxTtlSeconds: 60,
       });
 
       const result = policy.evaluate(makeContext({
@@ -110,7 +110,7 @@ describe('MaxTtlPolicy', () => {
 
     it('handles long TTL (days)', () => {
       const policy = new MaxTtlPolicy({
-        maxTtlSeconds: 86400 * 7, // 1 week
+        maxTtlSeconds: 86400 * 7,
       });
 
       const result = policy.evaluate(makeContext({

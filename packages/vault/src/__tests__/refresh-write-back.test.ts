@@ -1,5 +1,3 @@
-// A refresh writes its tokens back only over the row it refreshed. A delete
-// or a new store that lands while the provider call is in flight wins.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
@@ -59,7 +57,6 @@ for (const storage of ['sqlite', 'file'] as const) {
       await vault.delete({ provider: 'google', userId: 'user-1' });
       release.resolve();
 
-      // The caller is not handed tokens for a connection that no longer exists.
       expect(await pending).toBeNull();
       expect(await vault.getStored({ provider: 'google', userId: 'user-1' })).toBeNull();
       expect(await vault.list({ userId: 'user-1' })).toEqual([]);
@@ -114,7 +111,6 @@ for (const storage of ['sqlite', 'file'] as const) {
       first.release.resolve();
       expect((await a)?.accessToken).toBe('first-access');
       second.release.resolve();
-      // The second refresh lost the race: it is handed the row the first wrote.
       expect((await b)?.accessToken).toBe('first-access');
 
       const stored = await vault.getStored({ provider: 'google', userId: 'user-1' });

@@ -52,7 +52,6 @@ async function server(sources: ExternalIdentitySource[], mappings: (agent: Agent
   return { ...s, agent };
 }
 
-// ── WIMSE ───────────────────────────────────────────────────────────────────
 const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url');
 function es256(header: object, claims: object, key: crypto.KeyObject): string {
   const input = `${b64(header)}.${b64(claims)}`;
@@ -92,7 +91,6 @@ describe('WIMSE workload identity through the server', () => {
   });
 });
 
-// ── Tailscale ───────────────────────────────────────────────────────────────
 async function fakeLocalApi(peer: string, stableId: string) {
   const dir = tmp();
   const socketPath = path.join(dir, 'tailscaled.sock');
@@ -138,7 +136,6 @@ describe('Tailscale node identity through the server', () => {
     const t = await tailnet(0o700);
     expect(t.listener.enabled).toBe(true);
     expect(await viaSocket(t.listenerSocketPath, { 'X-Forwarded-For': '100.64.0.7', DPoP: t.dpop() })).toBe(200);
-    // The same peer without the agent's DPoP proof is the node, not the agent.
     expect(await viaSocket(t.listenerSocketPath, { 'X-Forwarded-For': '100.64.0.7' })).toBe(401);
   });
 

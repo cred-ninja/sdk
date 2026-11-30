@@ -18,7 +18,6 @@ export class TimeWindowPolicy implements CredPolicy {
     const { timestamp } = ctx;
     const { allowedHours, timezone = 'UTC', allowedDays } = this.config;
 
-    // Parse timestamp
     const date = new Date(timestamp);
     if (isNaN(date.getTime())) {
       return {
@@ -28,10 +27,8 @@ export class TimeWindowPolicy implements CredPolicy {
       };
     }
 
-    // Get hour and day in the configured timezone
     const { hour, dayOfWeek } = this.getTimeInTimezone(date, timezone);
 
-    // Check day of week (if configured)
     if (allowedDays && allowedDays.length > 0) {
       if (!allowedDays.includes(dayOfWeek)) {
         return {
@@ -42,7 +39,6 @@ export class TimeWindowPolicy implements CredPolicy {
       }
     }
 
-    // Check hour window
     const inWindow = this.isHourInWindow(hour, allowedHours.start, allowedHours.end);
     if (!inWindow) {
       return {
@@ -61,7 +57,6 @@ export class TimeWindowPolicy implements CredPolicy {
 
   private getTimeInTimezone(date: Date, timezone: string): { hour: number; dayOfWeek: number } {
     try {
-      // Use Intl.DateTimeFormat to get time parts in the target timezone
       const formatter = new Intl.DateTimeFormat('en-US', {
         timeZone: timezone,
         hour: 'numeric',
@@ -73,11 +68,9 @@ export class TimeWindowPolicy implements CredPolicy {
       const hourPart = parts.find((p) => p.type === 'hour');
       const weekdayPart = parts.find((p) => p.type === 'weekday');
 
-      // Some ICU/Node versions return "24" for midnight with hour12:false — normalize
       const rawHour = hourPart ? parseInt(hourPart.value, 10) : date.getUTCHours();
       const hour = rawHour % 24;
 
-      // Map weekday names to numbers (0=Sunday)
       const weekdayMap: Record<string, number> = {
         Sun: 0,
         Mon: 1,
@@ -91,7 +84,6 @@ export class TimeWindowPolicy implements CredPolicy {
 
       return { hour, dayOfWeek };
     } catch {
-      // Fallback to UTC if timezone is invalid
       return {
         hour: date.getUTCHours(),
         dayOfWeek: date.getUTCDay(),
@@ -100,14 +92,10 @@ export class TimeWindowPolicy implements CredPolicy {
   }
 
   private isHourInWindow(hour: number, start: number, end: number): boolean {
-    // Full day window (0-24) is always open
     if (start === 0 && end === 24) return true;
-    // Handle wrap-around (e.g., 22-6 for overnight window)
     if (start <= end) {
-      // Normal case: 9-17 means 9:00 to 16:59
       return hour >= start && hour < end;
     } else {
-      // Wrap-around case: 22-6 means 22:00 to 05:59
       return hour >= start || hour < end;
     }
   }

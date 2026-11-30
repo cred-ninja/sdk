@@ -28,13 +28,10 @@ if TYPE_CHECKING:
     from cred import Cred
 
 
-# Intentionally separate from every other integration, even in one process.
 _token_store = DelegationTokenStore(unknown_message="Unknown or expired delegation: call cred_delegate first")
 _remember_delegation_token = _token_store.remember
 _lookup_delegation_token = _token_store.lookup
 
-
-# ── Input schemas ─────────────────────────────────────────────────────────────
 
 class DelegateInput(BaseModel):
     service: str = Field(description="Service slug to get a token for (e.g. 'google', 'github')")
@@ -71,8 +68,6 @@ class RevokeInput(BaseModel):
     )
 
 
-# ── Tools ─────────────────────────────────────────────────────────────────────
-
 class CredDelegateTool(BaseTool):
     """Get an OAuth access token for a third-party service on behalf of the current user."""
 
@@ -84,12 +79,10 @@ class CredDelegateTool(BaseTool):
     )
     args_schema: Type[BaseModel] = DelegateInput
 
-    # Injected by CredToolkit
     _cred: Any = PrivateAttr(default=None)
     _user_id: str = PrivateAttr(default="")
     _token_format: str = PrivateAttr(default="raw")
     _base_url: str = PrivateAttr(default="")
-    # The agent's DPoP signing identity; never part of the tool's input or output.
     _agent_identity: Any = PrivateAttr(default=None)
     _cache: dict[tuple[str, str, str, str, tuple[str, ...]], tuple[Any, float]] = PrivateAttr(default_factory=dict)
 
@@ -100,7 +93,6 @@ class CredDelegateTool(BaseTool):
         scopes: Optional[list[str]],
     ) -> Any:
         resolved_scopes = scopes or []
-        # A handle is bound to the agent's key, so the key is part of the cache key.
         agent_did = getattr(self._agent_identity, "did", "")
         cache_key = (self._token_format, agent_did, service, app_client_id, tuple(resolved_scopes))
         cached = self._cache.get(cache_key)
@@ -176,7 +168,6 @@ class CredUseTool(BaseTool):
     _cred: Any = PrivateAttr(default=None)
     _base_url: str = PrivateAttr(default="")
     _user_id: str = PrivateAttr(default="")
-    # The agent's DPoP signing identity; never part of the tool's input or output.
     _agent_identity: Any = PrivateAttr(default=None)
 
     def _run(
@@ -223,7 +214,6 @@ class CredStatusTool(BaseTool):
         "Returns a list of connected services with their granted scopes."
     )
 
-    # Injected by CredToolkit
     _cred: Any = PrivateAttr(default=None)
     _user_id: str = PrivateAttr(default="")
 
@@ -250,7 +240,6 @@ class CredRevokeTool(BaseTool):
     )
     args_schema: Type[BaseModel] = RevokeInput
 
-    # Injected by CredToolkit
     _cred: Any = PrivateAttr(default=None)
     _user_id: str = PrivateAttr(default="")
 

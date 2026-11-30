@@ -118,7 +118,6 @@ describe('WIT + HTTP signature on agent routes', () => {
     const { app, w } = await domainB();
     const DELEGATE = '/api/v1/delegate';
     const ok = httpSigHeaders(w, 'POST', DELEGATE, { body: 'hello', headers: { 'content-type': 'text/plain' } });
-    // Authentication passes; the route then refuses the non-JSON body on its own terms.
     const passed = await send(app, 'post', DELEGATE, ok, 'hello');
     expect(passed.body.type).not.toBe(PROBLEM.type);
     const bad = httpSigHeaders(w, 'POST', DELEGATE, { body: 'hello', headers: { 'content-type': 'text/plain' } });

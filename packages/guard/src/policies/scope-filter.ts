@@ -18,7 +18,6 @@ export class ScopeFilterPolicy implements CredPolicy {
   evaluate(ctx: GuardContext): PolicyResult {
     const { provider, requestedScopes } = ctx;
 
-    // SKIP if provider not in config
     const allowedScopes = this.config.allowedScopes[provider];
     if (!allowedScopes) {
       return {
@@ -28,7 +27,6 @@ export class ScopeFilterPolicy implements CredPolicy {
       };
     }
 
-    // Find disallowed scopes
     const allowedSet = new Set(allowedScopes);
     const disallowed = requestedScopes.filter((scope) => !allowedSet.has(scope));
 
@@ -40,7 +38,6 @@ export class ScopeFilterPolicy implements CredPolicy {
       };
     }
 
-    // If narrowInsteadOfDeny is enabled, narrow scopes and allow
     if (this.config.narrowInsteadOfDeny) {
       const narrowedScopes = requestedScopes.filter((scope) => allowedSet.has(scope));
       return {
@@ -51,7 +48,6 @@ export class ScopeFilterPolicy implements CredPolicy {
       };
     }
 
-    // Default: DENY
     return {
       decision: 'DENY',
       policy: this.name,

@@ -31,11 +31,6 @@ jobs:
       - run: npm run test:ci
       - run: npm run release:hygiene
 
-  # Gate: blocks the PR only on high/critical advisories in production
-  # dependencies. Moderate/low and dev-only findings are surfaced by
-  # audit-full-report instead, non-blocking -- gating on every moderate
-  # finding trains people to ignore a red Audit check (docs/solutions
-  # has the writeup on why we split this).
   audit:
     name: Audit
     runs-on: ubuntu-latest
@@ -51,10 +46,6 @@ jobs:
       - run: npm ci
       - run: npm audit --omit=dev --audit-level=high
 
-  # Report: full audit including moderate/low and dev dependencies.
-  # Never blocks the PR -- it's here for visibility so findings don't
-  # go undetected between the high/critical gate above and the next
-  # time someone runs `npm audit` by hand.
   audit-full-report:
     name: Audit (full report, non-blocking)
     runs-on: ubuntu-latest
@@ -71,8 +62,6 @@ jobs:
       - run: npm ci
       - run: npm audit --audit-level=moderate
 
-  # 26 is the version we develop and deploy on (.nvmrc); 22 is the oldest
-  # release line still supported and the floor in every package's engines.
   test:
     name: Test (Node ${{ matrix.node }})
     runs-on: ubuntu-latest

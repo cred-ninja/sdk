@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// The Python SDK (packages/sdk-python) as a WIMSE workload against a real
-// Cred server: delegation and a brokered read with WIT + HTTP signature
-// (draft-ietf-wimse-http-signature-08) and a bound Txn-Token, plus two
-// refusals. Needs `npm run build` and a Python with packages/sdk-python
-// installed (set PYTHON; default python3).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -57,7 +52,6 @@ try {
     planner: [mint(), mint(), mint(), mint()], stranger: [mint(), mint()],
   }));
   const before = provider.received.length;
-  // Async: Cred runs in this process and must keep serving while Python runs.
   const py = await new Promise((resolve) => {
     const child = spawn(process.env.PYTHON ?? 'python3', ['-I', path.join(here, 'client.py'), cred.baseUrl, files], {
       stdio: ['ignore', 'inherit', 'inherit'],

@@ -154,8 +154,6 @@ async function sendLinkDenial(
     try {
       const connection = await deps.ctx.store.getConnection(connectionId);
       const client = connection ? await deps.ctx.store.getClient(connection.client_id) : null;
-      // Only for a needs_reauth connection of an active client, and only for
-      // an agent that holds a Permission on it.
       if (connection && client && client.status === 'active' && connection.status === 'needs_reauth'
         && await deps.ctx.permissions.get(agentId, connection.id)) {
         reauthUrl = await mintAgentReauthUrl(deps.ctx, connection);
@@ -237,14 +235,12 @@ export function linkDelegatePrecheck(deps: LinkEnforcementDeps) {
         await sendLinkDenial(deps, req, res, access, connectionId, identity.agentId);
         return;
       }
-      // A verifier that binds this caller to a user binds it here too.
       const principal = (req as unknown as { agentPrincipal?: { type?: string; userId?: unknown } }).agentPrincipal;
       if (principal && principal.type !== 'static-bearer' && typeof principal.userId === 'string' && principal.userId !== access.connection.subject) {
         res.status(403).json({ error: 'user_id_mismatch', message: 'This connection belongs to another user than the one the authenticated agent is bound to' });
         return;
       }
       (req as LinkRequest).credLinkDelegate = { access, agentId: identity.agentId as string };
-      // Name the provider for the Guard middleware when the call did not.
       if (body.service === undefined) body.service = access.connection.provider;
       next();
     } catch (error) {
@@ -320,8 +316,6 @@ export async function handleLinkDelegate(deps: LinkDelegateHandlerDeps, req: Req
     sendLinkError(req, res, LINK_MACHINE_ERROR_STATUS.insufficient_scope, 'insufficient_scope');
     return;
   }
-  // A revocation holds the Link agent, not just the key it was exercised under:
-  // a new did:key acting for the same agent gets nothing until it is granted again.
   if (!deps.allowRedelegationAfterRevocation
     && await ctx.vault.getAgentRevocation([state.agentId], connection.provider, linkVaultUserId(connection.id))) {
     sendLinkError(req, res, LINK_MACHINE_ERROR_STATUS.permission_required, 'permission_required', { message: 'This agent\'s access to this connection was revoked. Grant it again at POST /link/v1/connections/:id/permissions.' });
@@ -337,9 +331,6 @@ export async function handleLinkDelegate(deps: LinkDelegateHandlerDeps, req: Req
     sendLinkError(req, res, 400, 'invalid_request', { message: 'This server does not hand out provider tokens (CRED_ALLOW_RAW_TOKENS is off); request a handle' });
     return;
   }
-  // The token binds the agent's key, but which Link agent it acts for comes
-  // from the caller's identity: the shared static Bearer names no one, so
-  // anyone holding it could bind a token to a key of their own.
   const principal = (req as { agentPrincipal?: RequestAgentPrincipal }).agentPrincipal;
   if (format === 'handle' && state.agentId === STATIC_BEARER_AGENT_ID && principal?.type === 'static-bearer') {
     sendLinkError(req, res, 400, 'invalid_request', {
@@ -347,13 +338,8 @@ export async function handleLinkDelegate(deps: LinkDelegateHandlerDeps, req: Req
     });
     return;
   }
-  // The Delegation Token is bound to the agent's key (DPoP): the agent's
-  // Bearer alone cannot exercise it.
   let agentDid: string | null = null;
   if (format === 'handle') {
-    // A TOFU proof is a signed body field with no nonce: replayed beside
-    // another agent_did it would name this Link agent for a key it never
-    // held. On Link, the proof must name the key the token is bound to.
     if (body.tofu_payload !== undefined && tofuPayloadAgentDid(body.tofu_payload) !== body.agent_did) {
       sendLinkError(req, res, 400, 'invalid_request', { message: 'tofu_payload must name the agent_did the Delegation Token is bound to' });
       return;
@@ -378,10 +364,6 @@ export async function handleLinkDelegate(deps: LinkDelegateHandlerDeps, req: Req
       sendLinkError(req, res, 400, 'invalid_request', { message: 'raw tokens are not available for this connection' });
       return;
     }
-    // A raw provider token carries everything the provider granted. Issue
-    // one only when the delegated scopes cover every grantable scope the
-    // provider granted for this connection; anything narrower (a narrowed
-    // grant, a Permission or request for fewer scopes) gets a handle only.
     const uncovered = scopeDifference(providerGrantedGrantable(connection.provider, connection.provider_scopes), scopes);
     if (uncovered.length > 0) {
       sendLinkError(req, res, 400, 'invalid_request', {
@@ -390,7 +372,6 @@ export async function handleLinkDelegate(deps: LinkDelegateHandlerDeps, req: Req
       return;
     }
     const expiresIn = Math.max(1, Math.floor((Date.parse(loaded.tokens.expires_at as string) - Date.now()) / 1000));
-    // Its own audit event per raw issuance (spec 4); fail closed.
     ctx.vault.writeAuditEvent({
       id: newId(LINK_ID_PREFIXES.auditEvent),
       timestamp: new Date(),
@@ -426,9 +407,6 @@ export async function handleLinkDelegate(deps: LinkDelegateHandlerDeps, req: Req
   }
 
   await deps.issueToken(req, res, {
-    // Once the delegation is recorded and before the token is sent (fail
-    // closed): no token exists without its audit record, and a refused
-    // issue leaves no success event.
     audit: () => ctx.vault.writeAuditEvent({
       id: newId(LINK_ID_PREFIXES.auditEvent),
       timestamp: new Date(),
@@ -523,16 +501,6 @@ export async function authorizeLinkUse(
     now: nowIso(),
   });
   let access = await check(handle.scopes);
-  // After a narrow (or a permission change) the handle keeps working for
-  // the scopes that remain: re-check with them. The broker URL check then
-  // runs against the remaining effective scopes only. That check is per
-  // Google API family (google-scopes.ts), not per scope and not read versus
-  // write: a call is refused only when no remaining scope unlocks its
-  // family. gmail.readonly and gmail.send, calendar.readonly and
-  // calendar.events, drive.file and drive, spreadsheets.readonly and
-  // spreadsheets, documents.readonly and documents, contacts.readonly and
-  // contacts are not separated, and other providers have no URL-to-scope
-  // check at all (the narrow response says 'record' in those cases).
   if (!access.ok && (access.code === 'insufficient_scope' || access.code === 'permission_required')
     && access.missing_scopes && access.missing_scopes.length > 0) {
     const remaining = scopeDifference(handle.scopes, access.missing_scopes);

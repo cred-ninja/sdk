@@ -120,8 +120,6 @@ describe('validateSubDelegation', () => {
     }
   });
 
-  // A data classification is a rank ceiling: the child may hold the
-  // parent's level or a lower one, never a higher one.
   it('denies a child with a higher classification rank than its parent', () => {
     const order = ['public', 'internal', 'confidential', 'restricted'];
     const parent = { ...makeInput().parent, constraints: [{ key: 'classification', rank: 'internal', order }] };
@@ -172,9 +170,6 @@ describe('validateSubDelegation', () => {
   });
 });
 
-// Wildcard scope subsumption. Semantics follow the wire subsumption relation
-// in draft-asor-wimse-agent-delegation-chain section 4.2 rule 1. Malformed
-// scopes match only themselves and fail closed on any expansion.
 import { isValidScope, scopeCovers, scopeCoveredBy, classifyScope } from '../delegation-chain.js';
 
 describe('scopeCovers', () => {
@@ -204,7 +199,6 @@ describe('scopeCovers', () => {
     ['read:*', 'read:other', false],
     ['read:other', 'read:*', false],
     ['https://www.googleapis.com/auth/calendar.readonly', 'https://www.googleapis.com/auth/calendar.readonly', true],
-    // opaque class: wildcard never covers, opaque matches only itself
     ['drive.*', 'drive.Read', false],
     ['drive.*', 'drive.readonly', true],
     ['payment.*', 'payment.release', true],
@@ -268,8 +262,6 @@ describe('scopeCovers', () => {
 });
 
 describe('validateSubDelegation with wildcard scopes', () => {
-  // Mirrors attenu-guard tests/vectors/valid_chain.json hop 1:
-  // root {crm.*, mail.send} to child {crm.read}.
   it('accepts narrowing a wildcard grant to a concrete scope', () => {
     const result = validateSubDelegation(makeInput({
       parent: {
@@ -292,8 +284,6 @@ describe('validateSubDelegation with wildcard scopes', () => {
     expect(result.chainDepth).toBe(1);
   });
 
-  // Mirrors attenu-guard tests/vectors/reject_widened_scope.json: a child asks
-  // for a scope no ancestor wildcard covers.
   it('rejects a scope outside every parent wildcard', () => {
     expect(() => validateSubDelegation(makeInput({
       parent: {
@@ -334,9 +324,6 @@ describe('validateSubDelegation with wildcard scopes', () => {
     }
   });
 
-  // Regression: a parent chain holding a legacy literal scope that fails
-  // isValidScope must still be renewable. With no requestedScopes the request
-  // defaults to the parent's own grant, and a literal matches itself.
   it('carries a legacy literal starred scope through the default-request path', () => {
     const result = validateSubDelegation(makeInput({
       parent: {

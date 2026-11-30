@@ -47,7 +47,6 @@ const pythonPackagePaths = [
   'packages/integrations/semantic-kernel/pyproject.toml',
 ];
 
-// npm and PyPI releases can ship independently; keep each ecosystem coherent.
 const pythonVersion = readFileSync(join(repoRoot, pythonPackagePaths[0]), 'utf8')
   .match(/^version = "([^"]+)"/m)?.[1];
 if (!pythonVersion) failures.push('packages/sdk-python/pyproject.toml: missing version');

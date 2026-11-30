@@ -61,7 +61,6 @@ export async function handleStatus(
       };
     }
 
-    // Format connections as a readable list
     const formatted = connections
       .map((conn) => {
         const scopes = conn.scopesGranted.length > 0

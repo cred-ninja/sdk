@@ -34,12 +34,10 @@ if TYPE_CHECKING:
     from cred import DpopSigningIdentity
 
 
-# Intentionally separate from every other integration, even in one process.
 _token_store = DelegationTokenStore()
 _remember_delegation_token = _token_store.remember
 _lookup_delegation_token = _token_store.lookup
 
-# JSON schema for the tool's input parameters
 _PARAMS_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -127,7 +125,6 @@ def cred_delegate_tool(
         service: str = args["service"]
         scopes: Optional[list[str]] = args.get("scopes") or None
 
-        # Cred SDK is sync — run in thread pool to avoid blocking event loop
         if token_format == "handle":
             result = await asyncio.to_thread(
                 cred.delegate_handle,
@@ -184,7 +181,7 @@ def cred_delegate_tool(
         description=description,
         params_json_schema=_PARAMS_SCHEMA,
         on_invoke_tool=on_invoke_tool,
-        strict_json_schema=False,  # allow scopes to be omitted at agent discretion
+        strict_json_schema=False,
     )
 
 

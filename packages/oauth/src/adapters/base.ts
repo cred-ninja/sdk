@@ -123,7 +123,6 @@ export abstract class BaseServiceAdapter implements ServiceAdapter {
 
   async revokeToken(params: RevokeTokenParams): Promise<void> {
     if (!this.revocationUrl) {
-      // No-op for providers without a revocation endpoint
       return;
     }
 

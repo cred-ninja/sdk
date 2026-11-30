@@ -4,9 +4,6 @@ import { toolErrorResult } from '../tool-errors.js';
 import { handleDelegate } from '../tools/delegate.js';
 import { TokenCache } from '../token-cache.js';
 
-// U3 (docs/plans/2026-08-31-003-feat-guard-mcp-agent-surface-plan.md):
-// CredError.code/statusCode must survive the MCP tool boundary instead of
-// being flattened to prose.
 describe('toolErrorResult', () => {
   it('surfaces code and statusCode for a CredError, not just prose', () => {
     const result = toolErrorResult(new CredError('Too many requests', 'rate_limited', 429));

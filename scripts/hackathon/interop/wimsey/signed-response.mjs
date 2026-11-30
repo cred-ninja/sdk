@@ -1,7 +1,3 @@
-// Cred signs a response (http-signature-08 §3.5) with its own WIT; this
-// writes the exchange for wimsey's response-profile verifier.
-//   node signed-response.mjs <outdir>
-// Writes <outdir>/exchange.json, <outdir>/cred-issuer.pub.jwk and <outdir>/cred-wit.txt.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

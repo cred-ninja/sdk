@@ -34,7 +34,6 @@ export interface UseCredLinkResult {
   error: CredLinkError | null;
 }
 
-// useLayoutEffect on the client so callbacks are current before any event; useEffect on the server, where neither runs.
 const useIsomorphicLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
 function stableKey(value: unknown): string {
@@ -42,7 +41,6 @@ function stableKey(value: unknown): string {
 }
 
 function fromKey<T>(key: string): T | undefined {
-  // The key was produced by stableKey from a value of type T.
   return key === '' ? undefined : (JSON.parse(key) as T);
 }
 

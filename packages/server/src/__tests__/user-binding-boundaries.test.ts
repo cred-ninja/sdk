@@ -1,7 +1,3 @@
-// An agentRequestVerifier that returns a principal with userId binds the caller
-// to that user. This walks every route that takes a user, through the public HTTP
-// surface, with one agent key shared by two bound callers, so the only thing
-// keeping them apart is the binding.
 import { describe, it, expect, afterAll, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import fs from 'fs';
@@ -80,7 +76,6 @@ describe('a caller bound to one user', () => {
     const own = await delegate(app, agent, 'alice');
     expect(own.status).toBe(200);
     expect(own.body.user_id ?? 'alice').toBe('alice');
-    // user_id in the query string must not override the body or the binding.
     const viaQuery = await request(app).post('/api/v1/delegate?user_id=bob').set(as('alice'))
       .set('DPoP', createDpopProof(agent, 'POST', `${BASE}/api/v1/delegate?user_id=bob`))
       .send({ token_format: 'handle', agent_did: agent.did, service: 'google' });

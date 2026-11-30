@@ -73,11 +73,9 @@ function signatureAgentMatchesPrefix(signatureAgent: string, prefix: string): bo
     agent = new URL(signatureAgent);
     allowed = new URL(prefix);
   } catch {
-    // Unparseable Signature-Agent or prefix — fail closed.
     return false;
   }
 
-  // Reject embedded credentials (e.g. https://host@evil.com); a common bypass.
   if (agent.username || agent.password) {
     return false;
   }
@@ -86,7 +84,6 @@ function signatureAgentMatchesPrefix(signatureAgent: string, prefix: string): bo
     return false;
   }
 
-  // Within the same origin, keep prefix semantics on path + query.
   const agentPath = agent.pathname + agent.search;
   const allowedPath = allowed.pathname + allowed.search;
   return agentPath.startsWith(allowedPath);

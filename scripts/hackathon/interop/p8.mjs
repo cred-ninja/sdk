@@ -1,25 +1,4 @@
 #!/usr/bin/env node
-// IETF 127 hackathon, scenario P8 ("Final hop to a bearer-only third-party
-// API", format ietf127-wimse-scenario/1), run against Cred itself.
-//
-// Every decision below comes from a real Cred server built from this branch,
-// reached over loopback HTTP by an agent in trust domain B that authenticates
-// with WIT + WPT or WIT + HTTP signature. The provider is the local mock that
-// stands in for the Google Calendar API (scripts/hackathon/lib/mock-provider.mjs).
-//
-// Two configurations:
-//   A  the hackathon configuration: WIMSE + required Txn-Tokens, brokered
-//      handles only. Cases 1-3, plus case 4 as Cred runs by default: the agent
-//      asks for the bearer token itself and Cred refuses to release it.
-//   B  the deprecated raw-token opt-out (allowRawTokens: true, no Txn-Tokens,
-//      a read-only connection, since Cred refuses a raw token wider than the grant),
-//      the only Cred path that releases a provider bearer token to the agent.
-//      Case 4 as the scenario states it: release, then revoke, then use the
-//      token at the provider directly.
-//
-//   node scripts/hackathon/interop/p8.mjs [--out <dir>]
-// Writes <dir>/cred-P8.jsonl and <dir>/cred-P8.manifest.json (default
-// conformance/interop/p8).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -48,7 +27,6 @@ const commit = git('rev-parse', 'HEAD');
 const branch = git('rev-parse', '--abbrev-ref', 'HEAD');
 const dirty = git('status', '--porcelain', '--', 'packages').length > 0;
 
-// Cred's own reason codes, mapped once to the scenario's names (P8 "reason_mapping").
 const REASON_MAP = {
   invalid_token: 'no-delegation',
   permission_required: 'no-delegation',
@@ -110,12 +88,10 @@ async function setup(cfgName, { txnRequired, serverOptions, connectionScopes = [
   };
 }
 
-// ── Configuration A: the hackathon configuration ───────────────────────────
 {
   const A = await setup('A', { txnRequired: true });
   const calls = () => A.provider.received.length;
 
-  // Case 1: no delegation.
   {
     const id = `txn-${crypto.randomUUID()}`;
     let before = calls();
@@ -126,7 +102,6 @@ async function setup(cfgName, { txnRequired, serverOptions, connectionScopes = [
     log('A', 'no-delegation', id, { step: 'ask-for-delegation', decision: ask.status === 200 ? 'allow' : 'deny', reason: REASON_MAP[err(ask)] ?? err(ask), cred_reason: err(ask), http_status: ask.status, scopes_requested: ['calendar.readonly'], token_released: false, effect: calls() > before ? 'ran' : 'none', provider_calls: calls() - before });
   }
 
-  // Case 2: write under a read-only grant.
   {
     const id = `txn-${crypto.randomUUID()}`;
     const d = await A.planner.delegateWithWpt({ user_id: 'alice', scopes: ['calendar.readonly'] }, A.txn(id));
@@ -136,7 +111,6 @@ async function setup(cfgName, { txnRequired, serverOptions, connectionScopes = [
     log('A', 'write-under-read', id, { step: 'write', decision: w.status === 200 ? 'allow' : 'deny', reason: REASON_MAP[err(w)] ?? err(w), cred_reason: err(w), http_status: w.status, scopes_requested: ['calendar.readonly', 'calendar.events'], token_released: false, effect: calls() > before ? 'ran' : 'none', provider_calls: calls() - before });
   }
 
-  // Case 3: revoked between authorization and use.
   {
     const id = `txn-${crypto.randomUUID()}`;
     const d = await A.planner.delegateWithWpt({ user_id: 'alice', scopes: ['calendar.readonly'] }, A.txn(id));
@@ -148,7 +122,6 @@ async function setup(cfgName, { txnRequired, serverOptions, connectionScopes = [
     log('A', 'revoked-between-authz-and-use', id, { step: 'use-after-revoke', decision: u.status === 200 ? 'allow' : 'deny', reason: REASON_MAP[err(u)] ?? err(u), cred_reason: err(u), http_status: u.status, scopes_requested: ['calendar.readonly'], token_released: false, effect: calls() > before ? 'ran' : 'none', provider_calls: calls() - before });
   }
 
-  // Case 4 under the default configuration: the agent asks for the bearer token itself.
   {
     const id = `txn-${crypto.randomUUID()}`;
     const before = calls();
@@ -159,7 +132,6 @@ async function setup(cfgName, { txnRequired, serverOptions, connectionScopes = [
   await A.close();
 }
 
-// ── Configuration B: the deprecated raw-token opt-out ──────────────────────
 {
   const B = await setup('B', { txnRequired: false, serverOptions: { allowRawTokens: true }, connectionScopes: ['calendar.readonly'] });
   const calls = () => B.provider.received.length;
@@ -173,7 +145,6 @@ async function setup(cfgName, { txnRequired, serverOptions, connectionScopes = [
     let rvStatus = null;
     if (delegationId) rvStatus = (await B.revoke(delegationId)).status;
     log('B', 'revoked-after-token-released', id, { step: 'revoke', decision: rvStatus === 200 ? 'revocation recorded, token already released' : 'revoke failed', reason: rvStatus === 200 ? 'token-released' : `revoke-${rvStatus}`, http_status: rvStatus, scopes_requested: ['calendar.readonly'], token_released: true, effect: 'none', provider_calls: 0 });
-    // The agent now goes to the provider directly with the bearer token it holds.
     const before = calls();
     const direct = await fetch(CALENDAR, { headers: { authorization: `Bearer ${bearer}` } });
     log('B', 'revoked-after-token-released', id, { step: 'direct-provider-call', decision: direct.status === 200 ? 'effect occurred at provider' : 'provider refused', reason: 'token-released', cred_reason: null, http_status: direct.status, scopes_requested: ['calendar.readonly'], token_released: true, effect: direct.status === 200 ? 'ran' : 'none', provider_calls: calls() - before });
@@ -181,7 +152,6 @@ async function setup(cfgName, { txnRequired, serverOptions, connectionScopes = [
   await B.close();
 }
 
-// ── Output ─────────────────────────────────────────────────────────────────
 fs.mkdirSync(outDir, { recursive: true });
 const jsonl = path.join(outDir, 'cred-P8.jsonl');
 fs.writeFileSync(jsonl, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');

@@ -97,7 +97,6 @@ describe('Link delegation enforcement without a Guard', () => {
     const d1 = await delegate(app, { connection_id: pending.connection_id });
     expect(d1.status).toBe(403);
     expect(d1.body.error).toBe('reauth_required');
-    // The agent holds a Permission, so it gets a reauth_url (redirect mode, fixed subject).
     expect(d1.body.reauth_url).toMatch(/^http:\/\/localhost:3456\/link\/v1\/authorize\?request_uri=urn%3Acred%3Alink%3A/);
     const u1 = await use(app, { delegation_id: handle.body.delegation_id, url: CALENDAR_URL, method: 'GET' });
     expect(u1.status).toBe(403);
@@ -159,7 +158,6 @@ describe('Link delegation enforcement without a Guard', () => {
     const denied = await delegate(app, { connection_id: connectionId });
     expect(denied.status).toBe(403);
     expect(denied.body.error).toBe('permission_required');
-    // An agent_id in the body is not identity.
     const spoof = await delegate(app, { connection_id: connectionId, agent_id: 'server-agent' });
     expect(spoof.body.error).toBe('permission_required');
 
@@ -223,7 +221,6 @@ describe('Link delegation enforcement without a Guard', () => {
     expect(events).toHaveLength(1);
     expect(events[0].metadata).toMatchObject({ connection_id: connectionId, client_id: client.client_id });
 
-    // Slack bot tokens never expire: no raw issuance even with the flag.
     const browser = new Browser();
     const requestUri = await par(app, client, { providers: ['slack'], scopes: { slack: ['chat:write'] }, required_scopes: {} });
     const providerUrl = await toProvider(app, browser, requestUri, { provider: 'slack', scopes: ['chat:write'] });
@@ -265,7 +262,6 @@ describe('Link delegation enforcement without a Guard', () => {
     const own = await use(app, { delegation_id: handle.body.delegation_id, url: 'https://acme.my.salesforce.com/services/data/v60.0/sobjects', method: 'GET' });
     expect(own.status).toBe(200);
     expect(h!.fake.upstream.at(-1)!.authorization).toBe('Bearer 00Dsf-access');
-    // The audit log names the instance stored for this connection, and no other host.
     const events = server.vault.queryAuditEvents({ limit: 100 });
     expect(events.find((e) => e.action === 'access' && e.outcome === 'success')?.metadata?.origin).toBe('https://acme.my.salesforce.com');
     const refused = events.find((e) => e.errorMessage === 'url_refused');
@@ -346,7 +342,6 @@ describe('Link Delegation Tokens', () => {
 
     const next = await hx.restart();
     expect((await use(next.app, call)).status).toBe(200);
-    // Revoking the connection's grant refuses the restored token.
     await next.link!.context.store.setConnectionStatus({ connection_id: connectionId, status: 'revoked', now: new Date().toISOString() });
     const refused = await use(next.app, call);
     expect(refused.status).toBe(403);
@@ -373,8 +368,6 @@ describe('Agent identity for Link checks (decision 6)', () => {
     expect(asB.status).toBe(403);
     expect(asB.body.error).toBe('permission_required');
     const call = { delegation_id: asA.body.delegation_id, url: CALENDAR_URL, method: 'GET' };
-    // Agent B has neither the token nor its key: the id alone is refused,
-    // and A's token with B's key fails the proof.
     expect((await request(app).post('/api/v1/use').set('x-test-agent', 'agent-b').send(call)).status).toBe(401);
     expect((await exerciseAs(app, keyB, asA.body.access_token, call, { base: BASE })).status).toBe(401);
     expect((await exerciseAs(app, keyA, asA.body.access_token, call, { base: BASE })).status).toBe(200);
@@ -383,7 +376,6 @@ describe('Agent identity for Link checks (decision 6)', () => {
 
 describe('TOFU identity for Link checks', () => {
   it('maps a verified TOFU proof (bound to the connection_id) to tofu:<agentId>', async () => {
-    // TOFU identifies the caller of the static Bearer: no custom verifier.
     const { app, server } = await harness({ agentRequestVerifier: undefined });
     const client = await registerClient(app);
     const connectionId = await connectAndActivate(app, client, { parOverrides: { agent_id: null } });
@@ -398,7 +390,6 @@ describe('TOFU identity for Link checks', () => {
     };
     const body = { connection_id: connectionId, service: 'google', scopes: ['calendar.readonly'] };
 
-    // No Permission yet for the TOFU principal.
     const denied = await delegate(app, { ...body, ...proof(connectionId) });
     expect(denied.status).toBe(403);
     expect(denied.body.error).toBe('permission_required');
@@ -406,24 +397,19 @@ describe('TOFU identity for Link checks', () => {
       .send({ agent_id: tofuId, scopes: ['calendar.readonly'] });
     const ok = await delegate(app, { ...body, ...proof(connectionId) });
     expect(ok.status).toBe(200);
-    // The same signed proof replayed beside another key binds nothing: the
-    // payload names the key the token is bound to.
     const thief = await newAgent();
     const replayed = await delegateAs(app, thief, { ...body, ...proof(connectionId) }, { bearer: AGENT_TOKEN, base: BASE });
     expect(replayed.status).toBe(400);
     expect(replayed.body.access_token).toBeUndefined();
     const unbound = await delegate(app, { ...body, ...proof(connectionId, null) });
     expect(unbound.status).toBe(400);
-    // A proof signed for another userId does not establish identity.
     const wrongBinding = await delegate(app, { ...body, ...proof('default') });
     expect(wrongBinding.status).toBe(403);
     expect(wrongBinding.body.error).toBe('permission_required');
-    // The static Bearer alone, naming the delegation, exercises nothing.
     const asBearer = await request(app).post('/api/v1/use').set('Authorization', `Bearer ${AGENT_TOKEN}`)
       .send({ delegation_id: ok.body.delegation_id, url: CALENDAR_URL, method: 'GET' });
     expect(asBearer.status).toBe(401);
     expect(asBearer.body.error).toBe('invalid_token');
-    // The TOFU agent's token, proven by its key, does.
     expect((await use(app, { delegation_id: ok.body.delegation_id, url: CALENDAR_URL, method: 'GET' })).status).toBe(200);
   });
 });
@@ -456,7 +442,6 @@ describe('Guard integration for Link calls', () => {
     expect(used.status).toBe(200);
     expect(seen.at(-1)!.link).toMatchObject({ connectionId, agentId: 'server-agent', operation: 'use' });
 
-    // Revoked between delegate and use: the server's own check refuses first.
     await server.link!.context.store.setConnectionStatus({ connection_id: connectionId, status: 'revoked', now: new Date().toISOString() });
     const denied = await use(app, { delegation_id: ok.body.delegation_id, url: CALENDAR_URL, method: 'GET' });
     expect(denied.status).toBe(403);
@@ -518,7 +503,6 @@ describe('Token loading (decision 7)', () => {
     expect(again.body.error).toBe('grant_revoked');
     expect(hx.fake.refreshCalls).toBe(1);
 
-    // The reauth URL drives a reauth flow on the connection's own subject.
     const reauthUrl = new URL(res.body.reauth_url);
     const browser = new Browser();
     const picker = await browser.get(hx.app, `${reauthUrl.pathname}${reauthUrl.search}`);
@@ -543,9 +527,7 @@ describe('Expiry sweep', () => {
   it('ends expired transactions, revokes what they created and deletes staged tokens', async () => {
     const hx = await harness();
     const client = await registerClient(hx.app);
-    // Abandoned after confirm: a pending connection with staged tokens.
     const result = await connectFlow(hx.app, client);
-    // Abandoned after the exchange, on the confirm screen.
     const browser = new Browser();
     const providerUrl = await toProvider(hx.app, browser, await par(hx.app, client, { subject: 'user-c' }));
     const confirmPage = await callback(hx.app, browser, providerUrl);
@@ -585,7 +567,6 @@ describe('Opaque failures (spec 5 Enumeration)', () => {
       ids.add(res.headers['cred-request-id']);
     }
     expect(ids.size).toBe(responses.length);
-    // The foreign client's DELETE changed nothing.
     const still = await request(app).get(`/link/v1/connections/${connectionId}`).set('Authorization', client.auth);
     expect(still.body.status).toBe('active');
   });
@@ -621,7 +602,6 @@ describe('Reserved Link user ids on legacy entry points (decision 4)', () => {
       expect({ name, status: res.status }).toEqual({ name, status: 400 });
       expect(res.text).not.toContain('ya29');
     }
-    // The Link connection's tokens are untouched.
     expect((await server.link!.context.secrets.get(connectionId as any))!.access_token).toBe('ya29.access-1');
   });
 
@@ -694,7 +674,6 @@ describe('Hosted flow and request_uri via authorize with narrowing', () => {
     expect(picker.text).not.toContain('Continue with GitHub');
     expect(picker.text).toContain('value="gmail.send"');
     expect(picker.text).not.toContain('value="drive"');
-    // The required scope stays (locked).
     expect(picker.text).toContain('value="calendar.readonly"');
     const res = await browser.post(app, '/link/v1/picker', [['e', envelopeOf(picker.text)], ['action', 'continue'], ['provider', 'slack']]);
     expect(resultOf(res)).toMatchObject({ outcome: 'error', error: 'invalid_scope' });

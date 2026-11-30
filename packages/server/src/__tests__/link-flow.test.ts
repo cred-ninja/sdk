@@ -45,7 +45,6 @@ function cspOf(res: request.Response): string {
 
 describe('Cred Link end to end (redirect mode)', () => {
   it('registers a client, pushes, authorizes, picks, exchanges, confirms, activates, delegates and uses', async () => {
-    // Client registration: the secret is returned once and only its hash is stored.
     const reg = await request(h.app)
       .post('/admin/link/clients')
       .set('Authorization', `Bearer ${ADMIN_TOKEN}`)
@@ -63,14 +62,12 @@ describe('Cred Link end to end (redirect mode)', () => {
     );
     const client = { client_id: reg.body.client.client_id, client_secret: reg.body.client_secret, auth: `Basic ${Buffer.from(`${reg.body.client.client_id}:${reg.body.client_secret}`).toString('base64')}` };
 
-    // PAR.
     const parRes = await request(h.app).post('/link/v1/par').set('Authorization', client.auth).send(parBody());
     expect(parRes.status).toBe(201);
     expect(parRes.body.expires_in).toBe(600);
     expect(parRes.body.request_uri).toMatch(/^urn:cred:link:[A-Za-z0-9_-]{43}$/);
     expect(parRes.headers['cred-request-id']).toMatch(/^req_/);
 
-    // Authorize: the picker, the binding cookie.
     const browser = new Browser();
     const picker = await browser.get(h.app, authorizePath(parRes.body.request_uri, 'redirect'));
     expect(picker.status).toBe(200);
@@ -83,11 +80,9 @@ describe('Cred Link end to end (redirect mode)', () => {
     expect(setCookie).toContain('Path=/');
     expect(setCookie).not.toContain('Domain=');
     expect(picker.text).toContain('See all your calendars and events');
-    // Required scope is locked, preferred defaults only are pre-selected.
     expect(picker.text).toMatch(/type="checkbox" checked disabled><input type="hidden" name="scope" value="calendar.readonly"/);
     expect(picker.text).toMatch(/<input type="checkbox" name="scope" value="gmail.send">/);
 
-    // Picker: smallest provider scope set, state envelope, PKCE.
     const envelope = envelopeOf(picker.text);
     const pickerRes = await browser.post(h.app, '/link/v1/picker', [
       ['e', envelope], ['action', 'continue'], ['provider', 'google'], ['scope', 'gmail.send'],
@@ -112,11 +107,9 @@ describe('Cred Link end to end (redirect mode)', () => {
     const tx = await h.server.link!.context.store.getTransaction(state!.tid);
     expect(tx!.pkce_verifier).toBeTruthy();
     expect(providerUrl.searchParams.get('code_challenge')).toBe(computeChallenge(tx!.pkce_verifier!));
-    // Nothing about the transaction travels in the browser except the envelope.
     expect(pickerRes.headers.location).not.toContain('dev-state-1');
     expect(pickerRes.headers.location).not.toContain('user-a');
 
-    // Callback: exchange with the PKCE verifier, identity lookup, confirm page.
     const confirmPage = await callback(h.app, browser, providerUrl);
     expect(confirmPage.status).toBe(200);
     expect(h.fake.exchanges).toHaveLength(1);
@@ -126,7 +119,6 @@ describe('Cred Link end to end (redirect mode)', () => {
     expect(afterExchange!.pkce_verifier).toBeUndefined();
     expect(afterExchange!.provider_account_id).toBe('google-sub-alice');
 
-    // Confirm: redirect-mode result to the registered redirect_uri with state.
     const confirmed = await confirm(h.app, browser, confirmPage.text, ['calendar.readonly', 'gmail.send']);
     expect(confirmed.status).toBe(303);
     expect(confirmed.headers.location.startsWith(`${APP_REDIRECT}?cred_link=success`)).toBe(true);
@@ -137,19 +129,15 @@ describe('Cred Link end to end (redirect mode)', () => {
     expect(result.scopes).toEqual(['calendar.readonly', 'gmail.send']);
     expect(result.code).toMatch(/^cred_lac_/);
 
-    // Pending until activated: delegate is refused.
     const early = await delegate(h.app, { connection_id: result.connection_id });
     expect(early.status).toBe(403);
     expect(early.body.error).toBe('consent_required');
 
-    // Activate.
     const act = await activate(h.app, client, result.connection_id, result.code);
     expect(act.status).toBe(200);
     expect(act.body.status).toBe('active');
     expect(act.body.grant.scopes).toEqual(['calendar.readonly', 'gmail.send']);
 
-    // Delegate with connection_id: a Delegation Token by default, bound to
-    // the agent's key, for exactly the effective scopes.
     const del = await delegate(h.app, { connection_id: result.connection_id, scopes: ['calendar.readonly'] });
     expect(del.status).toBe(200);
     expect(del.body.token_type).toBe('DPoP');
@@ -159,7 +147,6 @@ describe('Cred Link end to end (redirect mode)', () => {
     expect(del.body.grant_id).toBe(result.grant_id);
     expect(JSON.stringify(del.body)).not.toContain('ya29');
 
-    // Use: the broker injects the current provider token.
     const used = await use(h.app, { delegation_id: del.body.delegation_id, url: CALENDAR_URL, method: 'GET' });
     expect(used.status).toBe(200);
     expect(h.fake.upstream).toHaveLength(1);
@@ -229,7 +216,6 @@ describe('Cred Link end to end (redirect mode)', () => {
       const res = await request(h.app).post('/link/v1/par').set('Authorization', `Bearer ${bad}`).send(parBody());
       expect(res.status).toBe(401);
     }
-    // A bodyless route takes the assertion as a Bearer token too.
     const listed = await request(h.app).get('/link/v1/connections?subject=user-a').set('Authorization', `Bearer ${assertion()}`);
     expect(listed.status).toBe(200);
     expect(listed.body.connections).toEqual([]);
@@ -321,8 +307,6 @@ describe('Hosted flow invariants', () => {
     const again = await browser.get(h.app, authorizePath(requestUri, 'popup'));
     expect(again.status).toBe(200);
     expect(envelopeOf(again.text)).not.toBe(envelopeOf(first.text));
-    // The outstanding handle moved: the first page's handle is now stale but
-    // the same browser re-enters instead of failing.
     const stale = await browser.post(h.app, '/link/v1/picker', [['e', envelopeOf(first.text)], ['action', 'continue'], ['provider', 'google']]);
     expect(stale.status).toBe(200);
     expect(stale.text).toContain('Connect an account');
@@ -338,7 +322,6 @@ describe('Hosted flow invariants', () => {
     const replay = await attacker.post(h.app, '/link/v1/picker', [['e', envelope], ['action', 'continue'], ['provider', 'google'], ['scope', 'calendar.readonly']]);
     expect(replay.status).toBe(400);
     expect(replay.text).toContain('Request ID:');
-    // The right browser continues with the very same envelope.
     const ok = await victim.post(h.app, '/link/v1/picker', [['e', envelope], ['action', 'continue'], ['provider', 'google'], ['scope', 'calendar.readonly']]);
     expect(ok.status).toBe(303);
     expect(new URL(ok.headers.location).origin).toBe('https://accounts.google.com');
@@ -353,8 +336,6 @@ describe('Hosted flow invariants', () => {
     const form: Array<[string, string]> = [['e', envelope], ['action', 'continue'], ['provider', 'google'], ['scope', 'calendar.readonly']];
     const first = await browser.post(h.app, '/link/v1/picker', form);
     expect(first.status).toBe(303);
-    // Double submit of the picker: the current step (provider) is re-rendered
-    // as a provider redirect with a new state, with the same PKCE challenge.
     const second = await browser.post(h.app, '/link/v1/picker', form);
     expect(second.status).toBe(303);
     const u1 = new URL(first.headers.location);
@@ -364,14 +345,10 @@ describe('Hosted flow invariants', () => {
     const tx = await h.server.link!.context.store.getTransaction(decodeLinkEnvelope(u2.searchParams.get('state'))!.tid);
     expect(tx!.provider_attempt).toBe(1);
 
-    // The callback with the stale state from the first redirect re-enters too:
-    // nothing is exchanged, the browser is sent to the provider again.
     const stale = await callback(h.app, browser, u1);
     expect(stale.status).toBe(303);
     expect(h.fake.exchanges).toHaveLength(0);
 
-    // Complete with the current state; then "back" from confirm restarts the
-    // provider hop with a new PKCE pair and drops the staged tokens.
     const current = new URL(stale.headers.location);
     const confirmPage = await callback(h.app, browser, current);
     expect(confirmPage.status).toBe(200);
@@ -393,10 +370,7 @@ describe('Hosted flow invariants', () => {
     const providerUrl = await toProvider(h.app, browser, requestUri);
     const [a, b] = await Promise.all([callback(h.app, browser, providerUrl), callback(h.app, browser, providerUrl)]);
     expect(h.fake.exchanges).toHaveLength(1);
-    // One request did the exchange; the other re-entered (no error for the same browser).
     for (const r of [a, b]) expect([200, 303]).toContain(r.status);
-    // The same browser coming back (refresh) re-enters at the confirm step
-    // with a fresh handle; still exactly one exchange.
     const confirmPage = await callback(h.app, browser, providerUrl);
     expect(confirmPage.status).toBe(200);
     expect(confirmPage.text).toContain('Confirm permissions');
@@ -409,8 +383,6 @@ describe('Hosted flow invariants', () => {
     expect(r1.outcome).toBe('success');
     expect(r2.outcome).toBe('success');
     if (r1.outcome !== 'success' || r2.outcome !== 'success') return;
-    // The repeat returns the first result (same connection, grant and scopes);
-    // only the code is replaced, since only its hash is stored.
     expect(r2.connection_id).toBe(r1.connection_id);
     expect(r2.grant_id).toBe(r1.grant_id);
     expect(r2.scopes).toEqual(['calendar.readonly']);
@@ -522,13 +494,11 @@ describe('Activation (spec 2)', () => {
     const conn = await h.server.link!.context.store.getConnection(result.connection_id);
     expect(conn!.status).toBe('revoked');
     expect(h.fake.revocations.map((r) => r.token)).toEqual(['rt-1']);
-    // The right subject cannot activate afterwards either.
     expect((await activate(h.app, client, result.connection_id, result.code, 'user-a')).status).toBe(401);
   });
 
   it('consent phishing: a flow started for subject A cannot be activated in a session of subject B', async () => {
     const client = await registerClient(h.app);
-    // Attacker pushes under their own subject and sends the hosted URL to a victim.
     const requestUri = await par(h.app, client, { subject: 'attacker', state: 'attacker-state' });
     const victimBrowser = new Browser();
     const providerUrl = await toProvider(h.app, victimBrowser, requestUri);
@@ -536,11 +506,9 @@ describe('Activation (spec 2)', () => {
     const result = resultOf(await confirm(h.app, victimBrowser, confirmPage.text, ['calendar.readonly']));
     expect(result.outcome).toBe('success');
     if (result.outcome !== 'success') return;
-    // The developer backend activates with the subject of its own current session: the victim.
     const res = await activate(h.app, client, result.connection_id, result.code, 'victim');
     expect(res.status).toBe(401);
     expect((await h.server.link!.context.store.getConnection(result.connection_id))!.status).toBe('revoked');
-    // Nothing usable landed under the attacker's subject.
     const del = await delegate(h.app, { connection_id: result.connection_id });
     expect(del.status).toBe(403);
     expect(del.body.error).toBe('grant_revoked');
@@ -595,7 +563,6 @@ describe('Update and reauth ownership (spec 6)', () => {
     const result = resultOf(await confirm(h.app, browser, confirmPage.text, ['calendar.readonly', 'gmail.send']));
     expect(result).toMatchObject({ outcome: 'success', connection_id: connectionId, grant_id: grantBefore!.id });
     if (result.outcome !== 'success') return;
-    // Staged until activation.
     expect((await h.server.link!.context.store.getGrantForConnection(connectionId))!.scopes).toEqual(['calendar.readonly']);
     expect((await activate(h.app, client, connectionId, result.code)).status).toBe(200);
     const grantAfter = await h.server.link!.context.store.getGrantForConnection(connectionId);
@@ -624,8 +591,6 @@ describe('Hosted page headers', () => {
     const nonce = /'nonce-([^']+)'/.exec(csp)![1];
     expect(picker.text).toContain(`<script nonce="${nonce}">`);
 
-    // A provider callback arriving in a different browser than the one bound
-    // to the transaction is refused with the local error page.
     const providerUrl = await toProvider(h.app, new Browser(), await par(h.app, client), { mode: 'popup' });
     const otherBrowser = await callback(h.app, new Browser(), providerUrl);
     expect(otherBrowser.status).toBe(400);
@@ -643,7 +608,6 @@ describe('Hosted page headers', () => {
     const iframe = new Browser();
     const picker = await iframe.get(h.app, authorizePath(requestUri, 'embedded'));
     expect(picker.status).toBe(200);
-    // No binding cookie from inside a third-party iframe.
     expect(iframe.cookie).toBeNull();
     expect(cspOf(picker)).toContain(`frame-ancestors ${APP_ORIGIN}`);
     expect(picker.headers['x-frame-options']).toBeUndefined();
@@ -651,14 +615,12 @@ describe('Hosted page headers', () => {
     const cfg = pageConfig(picker.text);
     expect(cfg).toMatchObject({ context: 'iframe', target: APP_ORIGIN, parent_origin: APP_ORIGIN, self_origin: BASE, step: 'picker' });
 
-    // The picker submits into a new top-level window, which gets the cookie.
     const top = new Browser();
     const res = await top.post(h.app, '/link/v1/picker', [['e', envelopeOf(picker.text)], ['action', 'continue'], ['provider', 'google'], ['scope', 'calendar.readonly']]);
     expect(res.status).toBe(303);
     expect(top.cookie).toMatch(/^[A-Za-z0-9_-]{43}$/);
     const confirmPage = await callback(h.app, top, new URL(res.headers.location));
     expect(cspOf(confirmPage)).toContain("frame-ancestors 'none'");
-    // Top-level pages of an embedded flow post to the iframe (their opener) on Link's own origin.
     expect(pageConfig(confirmPage.text)).toMatchObject({ context: 'top', target: BASE, step: 'confirm', provider: 'google' });
     const done = await confirm(h.app, top, confirmPage.text, ['calendar.readonly']);
     expect(pageConfig(done.text)).toMatchObject({ context: 'top', target: BASE });
@@ -710,7 +672,6 @@ describe('Hosted page headers', () => {
     expect(res.text).not.toContain('Token exchange failed');
     expect(pageConfig(res.text).result).toMatchObject({ outcome: 'error', error: 'provider_error' });
 
-    // A thrown store error on a hosted page shows the generic page only.
     const store = h.server.link!.context.store;
     const original = store.enterByRequestUri.bind(store);
     store.enterByRequestUri = async () => { throw new Error('SQLITE-EXCEPTION-DETAIL'); };

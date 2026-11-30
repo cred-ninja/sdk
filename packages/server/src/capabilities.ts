@@ -75,7 +75,6 @@ export function catalogueOperation(name: string): CatalogueOperation | undefined
 export function operationGranted(op: CatalogueOperation, granted: readonly string[]): boolean {
   return op.scopes.some((required) => granted.some((scope) => (op.provider === 'google'
     ? googleScopeMatches(scope, required)
-    // GitHub's `repo` includes `public_repo`.
     : scope === required || (required === 'public_repo' && scope === 'repo'))));
 }
 
@@ -119,9 +118,6 @@ export function validateCapabilities(
       if (entry) usesCatalogue = true;
       else usesScopes = true;
     }
-    // A scope operation allows what the broker lets that scope do, which for
-    // most providers is the whole API. Beside a catalogue operation it would
-    // silently widen a token that looks narrowed, so a token is one or the other.
     if (usesScopes && usesCatalogue) {
       return { ok: false, message: 'authorization_details must name scopes or catalogue operations, not both: a scope operation would widen the catalogue operations beside it' };
     }
@@ -141,8 +137,6 @@ export function validateCapabilities(
     out.push({
       type: CRED_DELEGATION_TYPE,
       provider,
-      // A Google scope op is stored in the granted spelling, which the
-      // broker's scope rules compare against.
       operations: ops.map((op) => (catalogueOperation(op) || provider !== 'google'
         ? op
         : grantedScopes.find((scope) => brokerScopeEquivalent(scope, op)) ?? op)),
@@ -163,7 +157,6 @@ function parseResource(resource: string, kind: string): Record<string, string> |
 
 /** Template parameters bound by matching `url` against `template`, or null. */
 function matchTemplate(template: string, url: URL): Record<string, string> | null {
-  // Split by hand: URL parsing would percent-encode the template's braces.
   const pathStart = template.indexOf('/', 'https://'.length);
   if (template.slice(0, pathStart) !== url.origin) return null;
   const tSegs = template.slice(pathStart).split('/').slice(1);
@@ -173,8 +166,6 @@ function matchTemplate(template: string, url: URL): Record<string, string> | nul
     const seg = tSegs[i]!;
     const rest = /^\{(\w+)\+\}$/.exec(seg);
     if (rest) {
-      // `{x+}` binds the rest of the path, possibly nothing (a repository's
-      // contents root), but never an empty segment.
       if (i !== tSegs.length - 1 || uSegs.slice(i).some((s) => s === '')) return null;
       bound[rest[1]!] = uSegs.slice(i).map(decodeURIComponent).join('/');
       return bound;
@@ -184,7 +175,6 @@ function matchTemplate(template: string, url: URL): Record<string, string> | nul
     const param = /^\{(\w+)\}$/.exec(seg);
     if (param) {
       const decoded = decodeURIComponent(value);
-      // Issue and pull request numbers are numbers, never another endpoint.
       if (param[1] === 'number' && !/^\d+$/.test(decoded)) return null;
       bound[param[1]!] = decoded;
     } else if (seg !== value) return null;
@@ -223,7 +213,6 @@ export function capabilitiesAllow(
       if (!detail.resources) return true;
       if (detail.resources.some((resource) => {
         const wanted = op.resource ? parseResource(resource, op.resource.kind) : null;
-        // GitHub owner and repository names are case-insensitive; Drive ids are not.
         const same = op.resource?.kind === 'repo'
           ? (a: string | undefined, b: string) => a?.toLowerCase() === b.toLowerCase()
           : (a: string | undefined, b: string) => a === b;
@@ -239,8 +228,6 @@ export function capabilitiesSubsumed(parent: readonly CredDelegationDetail[], ch
   const sameResource = (a: string, b: string) => (a.startsWith('repo:') ? a.toLowerCase() === b.toLowerCase() : a === b);
   return child.every((c) => parent.some((p) => p.provider === c.provider
     && c.operations.every((op) => p.operations.includes(op)
-      // A parent scope operation covers a narrower scope, and a catalogue
-      // operation it makes available.
       || (!p.resources && !catalogueOperation(op) && p.operations.some((po) => !catalogueOperation(po)) && scopeCoveredBy(withDerivedScopes(p.provider, p.operations), op))
       || (!p.resources && catalogueOperation(op) !== undefined && operationGranted(catalogueOperation(op)!, p.operations)))
     && (!p.resources || (c.resources !== undefined && c.resources.every((r) => p.resources!.some((pr) => sameResource(pr, r)))))));

@@ -28,7 +28,6 @@ function decodeBase58(text: string): Uint8Array | null {
 }
 
 const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
-// SubjectPublicKeyInfo for id-ecPublicKey / prime256v1 with a 33-byte compressed point.
 const P256_COMPRESSED_SPKI_PREFIX = Buffer.from('3039301306072a8648ce3d020106082a8648ce3d030107032200', 'hex');
 
 /** The public key a did:key names, or null when it is not an Ed25519 or P-256 did:key. */

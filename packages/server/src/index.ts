@@ -21,7 +21,6 @@ export type {
   ExternalIdentityConfig,
 } from './config.js';
 
-// External identity (opt-in): verified identities Cred does not issue.
 export { createWimseIdentitySource, verifyWit, verifyWpt, validateWorkloadIdentifier } from './identity/wimse.js';
 export type { WimseSourceConfig, WimseVerifyConfig, VerifiedWit, VerifiedWpt } from './identity/wimse.js';
 export { loadTrustBundle, TrustBundleError } from './identity/trust-bundle.js';
@@ -29,7 +28,6 @@ export type { TrustAnchorKeys, TrustAnchorKey } from './identity/trust-bundle.js
 export { startTailscaleListener, checkListenerSocket, checkLocalApiSocket, DEFAULT_LOCALAPI_SOCKET } from './identity/tailscale.js';
 export type { TailscaleSourceConfig, TailscaleListener, SocketCheck } from './identity/tailscale.js';
 export { IdentityRefusal, createReplayCache, createInMemorySharedReplayStore, mappedAgentDid } from './identity/types.js';
-// draft-ietf-wimse-http-signature-08 (RFC 9421 profile) and RFC 8941 parsing.
 export {
   verifyWimseRequestSignature,
   verifyWimseResponseSignature,
@@ -42,7 +40,6 @@ export {
 } from './identity/http-signature.js';
 export type { HttpSigMessage, HttpSigVerifyConfig, VerifiedHttpSignature, SignRequestInput, SignResponseInput } from './identity/http-signature.js';
 export { parseDictionary, parseItem, StructuredFieldError } from './identity/structured-fields.js';
-// draft-ietf-oauth-transaction-tokens-11 at the final hop.
 export { verifyTxnToken, checkTxnTokenTrust, mappedProviderScopes, TxnTokenRefusal } from './identity/txn-token.js';
 export type { TxnTokenTrust, TxnUserSubjectRule, VerifiedTxnToken } from './identity/txn-token.js';
 export type {
@@ -56,5 +53,4 @@ export type {
 } from './identity/types.js';
 export type { AgentPrincipal, TofuProofInput, TofuDelegationPayload, ResolvedTofuIdentity } from './tofu-bridge.js';
 
-// Re-export guard for convenience — users can configure guard inline
 export type { CredGuard, GuardConfig, CredPolicy } from '@credninja/guard';

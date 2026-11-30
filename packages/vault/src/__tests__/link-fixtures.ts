@@ -152,7 +152,6 @@ export async function confirm(
       audience: 'https://www.googleapis.com',
       provider_account_id: opts.accountId ?? 'google-sub-1',
       account_label: 'user@example.com',
-      // Defaults to the exchange result recorded on the transaction, as the server does.
       provider_scopes: opts.granted ?? tx?.provider_granted_scopes ?? [],
       custody: 'self',
     },

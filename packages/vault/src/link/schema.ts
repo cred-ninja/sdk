@@ -170,8 +170,6 @@ export const LINK_SCHEMA_SQL = `
     ON link_transactions(activated_at, tid) WHERE outcome = 'activated' AND tokens_settled_at IS NULL;
 `;
 
-// ── Row shapes (exactly the columns above) ──────────────────────────────────
-
 export interface ClientRow {
   client_id: string;
   org_id: string;
@@ -275,8 +273,6 @@ export interface TransactionRow {
   outcome: string | null;
   error: string | null;
 }
-
-// ── Row to record ───────────────────────────────────────────────────────────
 
 function json<T>(text: string): T {
   return JSON.parse(text) as T;

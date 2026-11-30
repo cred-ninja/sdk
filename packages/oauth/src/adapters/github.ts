@@ -34,7 +34,7 @@ export class GitHubAdapter extends BaseServiceAdapter {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
-        'Accept': 'application/json', // Required — GitHub returns plain text by default
+        'Accept': 'application/json',
       },
       body: new URLSearchParams({
         client_id: params.clientId,
@@ -98,7 +98,6 @@ export class GitHubAdapter extends BaseServiceAdapter {
       body: JSON.stringify({ access_token: params.token }),
     });
 
-    // GitHub returns 404 if token already revoked — treat as success
     if (response.status === 404 || response.status === 204) {
       return;
     }
