@@ -17,9 +17,9 @@
  * - 9afac5e the pinned hash could not tell two columns swapped.
  * - CHANGELOG 2.0.0 "Added: tamper-evident audit log; receipts name their
  *   issuer": the contract the points above are held to.
- * - Found by the first property here and fixed with it: a lone UTF-16
- *   surrogate in a text column was hashed as written but stored as U+FFFD,
- *   so an untouched log reported tampering at that entry.
+ * - aaf5ab7 (found by the first property here) a lone UTF-16 surrogate in a
+ *   text column was hashed as written but stored as U+FFFD, so an untouched
+ *   log reported tampering at that entry.
  */
 import { afterAll, describe, expect, it } from 'vitest';
 import fc from 'fast-check';
@@ -112,7 +112,7 @@ type EventBody = typeof eventBody extends fc.Arbitrary<infer T> ? T : never;
 
 /**
  * The event that broke an untouched log before the fix: a user id holding a
- * lone surrogate, as JSON.parse yields for the escape "\\ud800".
+ * lone surrogate, as JSON.parse yields for the six characters \ud800.
  */
 const PINNED_BODY: EventBody = {
   suffix: '',
