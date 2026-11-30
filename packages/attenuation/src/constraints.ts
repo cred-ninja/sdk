@@ -455,10 +455,20 @@ export function unresolvableRankLabels(
   return out;
 }
 
+/**
+ * The ordering registered for exactly this key. An own-property lookup: a
+ * key that names an Object.prototype member (`constructor`, `__proto__`)
+ * has no ordering unless one was registered for it.
+ */
+function registeredOrdering(key: string, orderings: RankOrderings): readonly string[] | undefined {
+  const ordering: unknown = Object.prototype.hasOwnProperty.call(orderings, key) ? orderings[key] : undefined;
+  return Array.isArray(ordering) ? (ordering as readonly string[]) : undefined;
+}
+
 function resolveRank(key: string, rank: number | string, orderings: RankOrderings): RankResolution {
   if (typeof rank === 'number') return { ok: true, value: rank };
-  const ordering = Object.prototype.hasOwnProperty.call(orderings, key) ? orderings[key] : undefined;
-  if (!Array.isArray(ordering)) {
+  const ordering = registeredOrdering(key, orderings);
+  if (!ordering) {
     return { ok: false, message: `No rank ordering is registered for '${key}'; label '${rank}' cannot be compared` };
   }
   const idx = ordering.indexOf(rank);
@@ -667,7 +677,7 @@ export function exerciseConstraintViolation(
     case 'rank': {
       const rank = (c as RankConstraint).rank;
       if (typeof rank === 'number') return typeof value === 'number' && value <= rank ? null : `${k} ${String(value)} is above rank ${rank}`;
-      const order = (c as RankConstraint).order ?? { ...DEFAULT_RANK_ORDERINGS, ...(options.rankOrderings ?? {}) }[k];
+      const order = (c as RankConstraint).order ?? registeredOrdering(k, mergeOrderings(options));
       const limit = order ? order.indexOf(rank) : -1;
       const at = order && typeof value === 'string' ? order.indexOf(value) : -1;
       return limit >= 0 && at >= 0 && at <= limit ? null : `${k} ${String(value)} is above rank ${rank}`;
