@@ -175,6 +175,13 @@ TOFU proof sent a second time (sign a new one for each request).
   the prototype chain; it is now an own-property lookup, as in `constraintsSubsume`,
   so such a constraint is a violation like any other label with no ordering registered
   for its key. A `rankOrderings` entry that is not an array counts as not registered.
+- `@credninja/vault`: the audit chain hashes each row as SQLite stores it. A text column
+  holding a lone UTF-16 surrogate (a `user_id` of `"\ud800"` on a refused
+  `POST /api/v1/delegate`, for example) was hashed as given but stored as U+FFFD, so the
+  row never matched its own hash and `GET /admin/audit/verify` answered
+  `409 audit_chain_broken` from that entry on, though nothing had been altered. Hashes of
+  well-formed rows are unchanged and existing chains keep verifying. A row written with a
+  lone surrogate before this change stays broken.
 - `@credninja/vault`: the `StorageBackend` comment no longer suggests that custom
   backends can be plugged into `CredVault`.
 
