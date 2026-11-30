@@ -35,6 +35,5 @@ export class CredLinkError extends Error {
 /** Type guard for CredLinkError, safe across bundle copies. */
 export function isCredLinkError(value: unknown): value is CredLinkError {
   if (value instanceof CredLinkError) return true;
-  // Widening to an optional unknown field only, so the property can be inspected.
   return value instanceof Error && value.name === 'CredLinkError' && typeof (value as { code?: unknown }).code === 'string';
 }

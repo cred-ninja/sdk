@@ -48,7 +48,6 @@ describe('Txn-Token verification (draft-ietf-oauth-transaction-tokens-11 §9, §
     const tts = txnIssuer(AUD);
     expect(code(() => verifyTxnToken(tts.mint({ iss: `https://tts.${AUD}` }, { kid: 'other' }), tts.trust()))).toBe('kid');
     const stranger = txnIssuer(AUD);
-    // Right kid name, wrong key: the signature does not verify.
     const forged = stranger.mint({}, { kid: `${AUD}-tts` });
     expect(code(() => verifyTxnToken(forged, tts.trust()))).toBe('signature');
   });
@@ -73,7 +72,6 @@ describe('Txn-Token verification (draft-ietf-oauth-transaction-tokens-11 §9, §
   it('reads the user only through a full-string match; a token with no match is autonomous', () => {
     const tts = txnIssuer(AUD);
     expect(verifyTxnToken(tts.mint({ sub: 'workload:batch' }), tts.trust()).userId).toBeUndefined();
-    // A prefix that would satisfy an unanchored pattern does not.
     expect(verifyTxnToken(tts.mint({ sub: 'xuser:default' }), tts.trust()).userId).toBeUndefined();
     expect(verifyTxnToken(tts.mint({ sub: 'user:default' }), tts.trust({ userSubject: undefined })).userId).toBeUndefined();
     expect(verifyTxnToken(tts.mint({ tctx: { user: 'alice' } }), tts.trust({ userSubject: { claim: 'tctx.user' } })).userId).toBe('alice');

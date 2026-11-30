@@ -113,7 +113,6 @@ describe('crypto module', () => {
     const p1 = encryptWithKey('token-a', key);
     const p2 = encryptWithKey('token-a', key);
 
-    // Same plaintext → different IV and different ciphertext
     expect(p1.iv).not.toBe(p2.iv);
     expect(p1.encrypted).not.toBe(p2.encrypted);
   });
@@ -135,6 +134,6 @@ describe('crypto module', () => {
 
     const payload = encryptWithKey('test-tag-length', key);
 
-    expect(payload.tag.length).toBe(32); // 16 bytes = 32 hex chars
+    expect(payload.tag.length).toBe(32);
   });
 });

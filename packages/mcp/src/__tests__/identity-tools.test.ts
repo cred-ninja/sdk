@@ -10,10 +10,6 @@ import { handleRevokeIdentity } from '../tools/revoke-identity.js';
 import { createCredMcpServer } from '../server.js';
 import type { CredMcpLocalConfig } from '../config.js';
 
-// U4 (docs/plans/2026-08-31-003-feat-guard-mcp-agent-surface-plan.md):
-// self-service identity lifecycle tools wrapping Cred.registerWebBotAuthKey,
-// Cred.rotateWebBotAuthKey, and Cred.revokeAgent.
-
 describe('cred_register_identity', () => {
   it('registers a new key and returns key metadata', async () => {
     const result = await handleRegisterIdentity(

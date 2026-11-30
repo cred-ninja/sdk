@@ -41,7 +41,6 @@ async function setup(agent: AgentIdentity) {
     externalIdentity: {
       sources: [createWimseIdentitySource({ trustDomains: { [b.name]: b.anchors }, replay: createReplayCache(), replayMode: 'single-process' })],
       mappings: [{ kind: 'wimse', subject: w.subject, agentDid: agent.did }],
-      // Required (the default): this agent obtains credentials only inside a verified transaction.
       txnTokens: { [b.name]: tts.trust() },
     },
   });

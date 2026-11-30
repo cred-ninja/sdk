@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-// Send one request to Cred with a WIT and private key issued by ANOTHER
-// implementation, using Cred's http-signature-08 signer or a WPT.
-//
-//   node send-with-wit.mjs <svid.json> <url> <httpsig|wpt>
-//
-// svid.json: { "wit": "<compact JWS>", "key": "<base64 PKCS#8 DER>" | <JWK> }
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';

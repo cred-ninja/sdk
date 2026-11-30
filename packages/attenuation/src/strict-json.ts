@@ -33,7 +33,7 @@ export class StrictJsonError extends Error {
   }
 }
 
-const MAX_SAFE = Number.MAX_SAFE_INTEGER; // 2^53 - 1
+const MAX_SAFE = Number.MAX_SAFE_INTEGER;
 const MAX_DEPTH = 256;
 
 class Parser {
@@ -64,9 +64,6 @@ class Parser {
   private value(depth: number): unknown {
     if (this.i >= this.text.length) this.fail('syntax', 'unexpected end of input');
     const c = this.text[this.i];
-    // A container opening at depth MAX_DEPTH would be the (MAX_DEPTH+1)th
-    // nested container; an empty one never recurses, so check here rather
-    // than on entry to the child.
     if (depth >= MAX_DEPTH && (c === '{' || c === '[')) this.fail('syntax', 'nesting too deep');
     switch (c) {
       case '{': return this.object(depth);
@@ -90,7 +87,7 @@ class Parser {
   }
 
   private object(depth: number): Record<string, unknown> {
-    this.i++; // {
+    this.i++;
     const out: Record<string, unknown> = Object.create(null);
     const seen = new Set<string>();
     this.skipWs();
@@ -118,7 +115,7 @@ class Parser {
   }
 
   private array(depth: number): unknown[] {
-    this.i++; // [
+    this.i++;
     const out: unknown[] = [];
     this.skipWs();
     if (this.text[this.i] === ']') {
@@ -137,7 +134,7 @@ class Parser {
   }
 
   private string(): string {
-    this.i++; // opening quote
+    this.i++;
     let out = '';
     for (;;) {
       if (this.i >= this.text.length) this.fail('syntax', 'unterminated string');
@@ -181,7 +178,6 @@ class Parser {
     this.i += lexeme.length;
     const isInteger = m[1] === undefined && m[2] === undefined;
     if (isInteger) {
-      // Compare as a decimal string so the check does not itself round.
       const digits = lexeme.startsWith('-') ? lexeme.slice(1) : lexeme;
       const limit = String(MAX_SAFE);
       const tooBig = digits.length > limit.length || (digits.length === limit.length && digits > limit);

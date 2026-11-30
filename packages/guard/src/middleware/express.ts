@@ -106,7 +106,6 @@ export function createExpressMiddleware(
 
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      // Extract provider from route params
       const providerParam = req.params.provider;
       const provider = Array.isArray(providerParam) ? providerParam[0] : providerParam;
       if (!provider) {
@@ -114,20 +113,17 @@ export function createExpressMiddleware(
         return;
       }
 
-      // Extract agent token and hash it
       const agentTokenHash = resolveAgentTokenHash(req, extractAgentToken);
       if (!agentTokenHash) {
         res.status(401).json({ error: 'Missing agent token' });
         return;
       }
 
-      // Build guard context
       const requestedScopes = extractScopes(req);
       const consentedScopes = extractConsentedScopes(req) || requestedScopes;
 
       const principal = (req as any).agentPrincipal;
       const link = resolveLinkContext ? await resolveLinkContext(req) : undefined;
-      // With a resolver, what a policy reads as proved comes from it alone.
       const identity = resolveVerifiedIdentity
         ? { ...(await resolveVerifiedIdentity(req)) }
         : {
@@ -163,17 +159,14 @@ export function createExpressMiddleware(
         ...(link ? { link } : {}),
       };
 
-      // Evaluate policies
       const decision = await guard.evaluate(ctx);
 
-      // Attach audit event to request for downstream use
       const auditEvent = buildAuditEvent(ctx, decision);
       (req as any).guardAuditEvent = auditEvent;
       (req as any).guardDecision = decision;
       (req as any).guardContext = ctx;
 
       if (decision.allowed) {
-        // Update scopes if narrowed
         if (req.body && decision.effectiveScopes) {
           req.body.scopes = decision.effectiveScopes;
         }
@@ -182,7 +175,6 @@ export function createExpressMiddleware(
         onDeny(req, res, decision);
       }
     } catch (error) {
-      // Fail-closed: deny on errors
       const message = error instanceof Error ? error.message : String(error);
       res.status(500).json({
         error: 'Guard evaluation failed',
@@ -201,7 +193,6 @@ function defaultExtractAgentToken(req: Request): string | undefined {
 }
 
 function defaultExtractScopes(req: Request): string[] {
-  // Check body first, then query
   const scopes = req.body?.scopes || req.query.scopes;
   if (Array.isArray(scopes)) {
     return scopes;
@@ -213,8 +204,6 @@ function defaultExtractScopes(req: Request): string[] {
 }
 
 function defaultExtractConsentedScopes(req: Request): string[] {
-  // In practice, consented scopes come from the stored delegation
-  // For middleware, we default to requested scopes
   return defaultExtractScopes(req);
 }
 
@@ -334,7 +323,6 @@ declare module '../guard.js' {
   }
 }
 
-// Add method to prototype
 CredGuard.prototype.expressMiddleware = function (
   this: CredGuard,
   options?: ExpressMiddlewareOptions

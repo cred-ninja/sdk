@@ -1,5 +1,3 @@
-// Migration messages, audit aggregator failure handling, classifier edge cases,
-// and default-mode coverage of a mapped call under metering.
 import { describe, it, expect, vi, afterAll, afterEach } from 'vitest';
 import fs from 'fs';
 import os from 'os';
@@ -109,7 +107,6 @@ describe('the refusal aggregator when a write fails', () => {
     } });
     expect(() => aggregator.record(refusal('/1'))).toThrow('disk full');
     fail = false;
-    // Neither held as a repeat of a row that does not exist, nor charged to the cap.
     aggregator.record(refusal('/1'));
     expect(written).toHaveLength(1);
     expect(written[0]!.metadata?.aggregated).toBeUndefined();

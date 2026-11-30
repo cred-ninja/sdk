@@ -37,8 +37,6 @@ export function prepareBudgetOperation(input: BudgetOperationInput): PreparedBud
   if (url.protocol !== 'https:' || url.username || url.password || url.hash
     || [...url.searchParams.keys()].some(key => /^(access_token|token|api_key|apikey|key|authorization|client_secret)$/i.test(key))) throw new TypeError('invalid_target');
   if (inputBody !== undefined && !(inputBody instanceof Uint8Array)) throw new TypeError('invalid_body');
-  // The intrinsic iterator reads typed-array slots, not caller-defined iteration,
-  // length, buffer or coercion hooks, and yields only primitive numeric bytes.
   const body = Object.freeze(inputBody === undefined ? [] : Array.from(Uint8Array.prototype.values.call(inputBody)));
   const method = inputMethod.toUpperCase();
   if (['GET', 'HEAD'].includes(method) && body.length) throw new TypeError('invalid_body');

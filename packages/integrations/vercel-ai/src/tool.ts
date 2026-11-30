@@ -287,7 +287,6 @@ export function credUseTool(options: CredUseToolOptions): Tool {
       if (!agentIdentity) {
         throw new Error('cred_use needs agentIdentity: the Delegation Token is bound to the agent\'s key');
       }
-      // Tool instances in one process may serve different servers or agents.
       if (entry.agentDid !== agentIdentity.did || entry.baseUrl !== baseUrl) {
         throw new Error('This delegation was issued for another agent or server');
       }

@@ -25,7 +25,6 @@ test('CodeRabbit stays opted out while Codex guidance is present', () => {
   assert.match(instructions, /^## Code Review Rules$/m);
 });
 
-// Exercise the published shell itself, not a second implementation of it.
 const mocks = `
 git() {
   case "$*" in

@@ -86,8 +86,6 @@ function makeLocalCred(overrides?: { receiptTtlSeconds?: number; receiptAudience
   });
 }
 
-// ── Local receipt forging helpers (mirror Cred's local receipt key derivation) ─
-
 function getTestLocalReceiptSigningKey(passphrase: string) {
   const seed = crypto.scryptSync(passphrase, 'cred:local-receipt:v1', 32);
   return createPrivateKey({
@@ -341,7 +339,7 @@ describe('Cred.subDelegate() local mode — receipt expiry enforcement', () => {
     const legacyReceipt = forgeReceipt(TEST_VAULT_PASSPHRASE, {
       iss: 'did:key:local-cred',
       sub: 'did:key:z6MkParent',
-      iat: nowSeconds - 60, // no exp field — well past the 5s TTL
+      iat: nowSeconds - 60,
       service: 'github',
       scopes: ['repo'],
       userId: 'user-1',
@@ -386,7 +384,7 @@ describe('Cred.subDelegate() local mode — receipt expiry enforcement', () => {
     const legacyReceipt = forgeReceipt(TEST_VAULT_PASSPHRASE, {
       iss: 'did:key:local-cred',
       sub: 'did:key:z6MkParent',
-      iat: nowSeconds - 5, // no exp field, well within the 3600s TTL
+      iat: nowSeconds - 5,
       service: 'github',
       scopes: ['repo'],
       userId: 'user-1',
@@ -444,7 +442,6 @@ describe('Cred local mode — receipt issuer', () => {
     const signingKey = createPublicKey(getTestLocalReceiptSigningKey(TEST_VAULT_PASSPHRASE));
     expect(issuerKey!.export({ format: 'jwk' })).toEqual(signingKey.export({ format: 'jwk' }));
 
-    // A receipt it issued is accepted as a parent.
     const grandchild = await cred.subDelegate({
       parentReceipt: child.receipt!, service: 'github', userId: 'user-1', appClientId: 'local', agentDid: 'did:key:z6MkGrandchild', scopes: ['repo'],
     });
@@ -474,10 +471,6 @@ describe('Cred.subDelegate() local mode — ancestor status check', () => {
     const cred = makeLocalCred();
     const parentDid = 'did:key:z6MkParent';
 
-    // Parent is active at root-delegation time (so the parent receipt can be
-    // minted), but has since been revoked by the time a sub-delegation is
-    // attempted against it — the ancestor check must catch that even though
-    // the requesting child agent itself is unaffected.
     let parentStatus: 'active' | 'revoked' = 'active';
     mockVault.getAgentByDid = vi.fn(async (did: string) => {
       if (did === parentDid) {
@@ -525,12 +518,6 @@ describe('Cred.subDelegate() local mode — ancestor status check', () => {
   });
 
   it('denies a two-hop-removed sub-delegation when a revoked grandparent is still in the chain', async () => {
-    // Regression test for the full-lineage ancestor check: a revoked
-    // grandparent must block new descendants even when the immediate
-    // parent presenting the receipt is still active. Exercises real
-    // cred.delegate()/cred.subDelegate() calls for both hops so the
-    // `lineage` claim is populated exactly as production would produce it
-    // (not hand-forged in the test).
     const cred = makeLocalCred();
     const grandparentDid = 'did:key:z6MkGrandparent';
     const parentDid = 'did:key:z6MkParent';
@@ -567,7 +554,6 @@ describe('Cred.subDelegate() local mode — ancestor status check', () => {
       expiresAt: new Date(Date.now() + 3600_000),
     });
 
-    // Root receipt, signed for the grandparent (chainDepth 0, no ancestors).
     const root = await cred.delegate({
       service: 'github',
       userId: 'user-1',
@@ -576,8 +562,6 @@ describe('Cred.subDelegate() local mode — ancestor status check', () => {
       scopes: ['repo'],
     });
 
-    // Hop 1: grandparent -> parent, minted for real so `lineage` is exactly
-    // what production would produce.
     const hop1 = await cred.subDelegate({
       parentReceipt: root.receipt!,
       service: 'github',
@@ -591,12 +575,8 @@ describe('Cred.subDelegate() local mode — ancestor status check', () => {
     const parentPayload = JSON.parse(Buffer.from(hop1.receipt!.split('.')[1], 'base64url').toString('utf8'));
     expect(parentPayload.lineage).toEqual([grandparentDid]);
 
-    // Grandparent is revoked *after* the parent receipt was minted — the
-    // parent agent itself remains active throughout.
     grandparentStatus = 'revoked';
 
-    // Hop 2: parent (still active) attempts to sub-delegate to a fresh
-    // child two hops down from the now-revoked grandparent.
     await expect(cred.subDelegate({
       parentReceipt: hop1.receipt!,
       service: 'github',

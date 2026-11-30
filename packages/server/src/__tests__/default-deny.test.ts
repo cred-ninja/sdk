@@ -1,6 +1,3 @@
-// Default deny and sticky revocation on the legacy (non-Link) delegation
-// paths: a did:key agent gets what it was granted, and a revocation holds
-// against a new key, a new delegation and a sub-delegation.
 import { describe, it, expect, vi, afterAll, afterEach } from 'vitest';
 import request from 'supertest';
 import fs from 'fs';

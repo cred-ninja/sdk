@@ -83,7 +83,7 @@ describe('CredGuard', () => {
       const result = await guard.evaluate(makeContext());
 
       expect(result.allowed).toBe(false);
-      expect(result.results).toHaveLength(2); // policy3 not evaluated
+      expect(result.results).toHaveLength(2);
       expect(result.deniedBy?.policy).toBe('policy2');
       expect(result.deniedBy?.reason).toBe('test deny');
       expect(policy3).not.toHaveBeenCalled();

@@ -40,12 +40,6 @@ def _identity_kwargs(agent_identity: Any) -> dict[str, Any]:
     return {"agent_identity": agent_identity} if agent_identity is not None else {}
 
 
-# ── Delegation token store ────────────────────────────────────────────────────
-#
-# The model only ever sees ``delegation_id``. The Delegation Token that
-# ``cred_use`` needs stays in this in-process mapping (delegation_id ->
-# (token, expiry)), populated by the delegate tool and read by the use tool.
-
 _DELEGATION_TOKENS: dict[str, tuple[str, float, str, str, Optional[str]]] = {}
 
 
@@ -152,8 +146,6 @@ class CredPlugin:
         self._user_id = user_id
         self._app_client_id = app_client_id
         self._token_format = token_format
-        # The agent's DPoP signing identity; never part of a kernel function's
-        # parameters or result.
         self._agent_identity = agent_identity
 
     @kernel_function(

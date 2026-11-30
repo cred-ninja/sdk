@@ -96,8 +96,6 @@ interface HopState {
   context: LinkPageContext;
 }
 
-// ── Cookie binding ───────────────────────────────────────────────────────────
-
 function presentedCookie(req: Request): string | null {
   const value = parseCookieHeader(req.headers.cookie).get(LINK_TX_COOKIE_NAME);
   return value !== undefined && isLinkBindingCookieValue(value) ? value : null;
@@ -149,8 +147,6 @@ function startedWithOpener(req: Request, tx: LinkTransaction): boolean {
   return parseCookieHeader(req.headers.cookie).get(LINK_OPENER_COOKIE_NAME) === openerMark(tx);
 }
 
-
-// ── Helpers ──────────────────────────────────────────────────────────────────
 
 function envelopeFor(tx: LinkTransaction, handle: string): string {
   return encodeLinkEnvelope({ h: handle, tid: tx.tid, cid: tx.client_id });
@@ -225,8 +221,6 @@ async function loadClient(ctx: LinkContext, tx: LinkTransaction): Promise<LinkCl
   return client && client.status === 'active' ? client : null;
 }
 
-// ── Results ──────────────────────────────────────────────────────────────────
-
 function deliverResult(ctx: LinkContext, req: Request, res: Response, hop: Pick<HopState, 'tx' | 'client' | 'context'>, result: LinkResult): void {
   const { tx, client, context } = hop;
   if (modeOf(tx) === 'redirect') {
@@ -237,15 +231,10 @@ function deliverResult(ctx: LinkContext, req: Request, res: Response, hop: Pick<
   }
   const script: Omit<LinkPageScriptConfig, 'result'> = scriptConfig(ctx, tx, context);
   if (context === 'top') {
-    // Popup fallback: the result page (a popup, or the top-level window the
-    // embedded picker opened) falls back to redirect delivery to the
-    // registered redirect_uri, marked cred_link_via=popup and bound to this
-    // flow (cred_link_flow = request_uri_hash) for the widget's relay.
     script.fallback_url = appendLinkRedirectResult(tx.redirect_uri, result, {
       via: LINK_REDIRECT_VIA_POPUP,
       flow_id: tx.request_uri_hash,
     });
-    // Redirect-only memory only for a window that started with an opener.
     const provider = result.outcome === 'error' ? tx.provider : result.provider ?? tx.provider;
     if (provider && startedWithOpener(req, tx)) script.memory_provider = provider;
   }
@@ -303,8 +292,6 @@ function newActivationCode(): string {
   return `${LINK_ACTIVATION_CODE_PREFIX}${newSecret()}`;
 }
 
-// ── Rendering the current step (no effects) ──────────────────────────────────
-
 function pickerView(tx: LinkTransaction): PickerProviderView[] {
   const prefill = tx.intent !== 'connect';
   return tx.providers.map((provider) => {
@@ -332,8 +319,6 @@ function sendPicker(ctx: LinkContext, req: Request, res: Response, hop: HopState
     context,
     theme: themeFor(client, tx),
     providers: pickerView(tx),
-    // The popup picker may record a redirect-only handoff with fetch: only
-    // this page gets connect-src 'self'.
     security: { frameAncestor: embeddedIframe ? tx.origin : null, formActions, ...(handoff ? { connectSelf: true } : {}) },
     script: { ...scriptConfig(ctx, tx, context, 'picker'), ...(handoff ? { handoff: true } : {}) },
     ...(tx.intent !== 'connect' ? { intentNote: 'Reconnect the same account you connected before.' } : {}),
@@ -414,12 +399,8 @@ async function sendConfirm(ctx: LinkContext, req: Request, res: Response, hop: H
   const script = scriptConfig(ctx, tx, 'top', 'confirm', provider);
   let reconnect: ReconnectView | undefined;
   const basis = await shownGrant(ctx, tx, provider);
-  // The diff is shown only for a connect that lands on a live connection.
   const today = tx.intent === 'connect' && basis ? basis.scopes : null;
   if (today) {
-    // Replace semantics: after confirming, the grant is exactly the checked
-    // toggles. Held today but not offered here (not requested, or not
-    // granted this time) is removed unconditionally.
     const checked = new Set(entries.filter((e) => e.checked).map((e) => e.entry.scope));
     reconnect = {
       today: today.map((s) => labeled(provider, s)),
@@ -475,8 +456,6 @@ async function renderCurrentStep(ctx: LinkContext, req: Request, res: Response, 
       await sendConfirm(ctx, req, res, hop);
       return;
     case 'done': {
-      // A repeated confirm returns the first result. Only the code hash is
-      // stored, so the code is replaced and handed out again.
       if (tx.activation_claimed_at) {
         sendLocalErrorPage(req, res);
         return;
@@ -493,8 +472,6 @@ async function renderCurrentStep(ctx: LinkContext, req: Request, res: Response, 
     }
   }
 }
-
-// ── Entering by envelope ─────────────────────────────────────────────────────
 
 async function enterByEnvelope(
   ctx: LinkContext,
@@ -525,8 +502,6 @@ async function enterByEnvelope(
   if (!client) return null;
   return { entry, client, handle };
 }
-
-// ── Route handlers ───────────────────────────────────────────────────────────
 
 /** GET /link/v1/authorize */
 export async function handleAuthorize(ctx: LinkContext, req: Request, res: Response): Promise<void> {
@@ -577,9 +552,6 @@ export async function handleAuthorize(ctx: LinkContext, req: Request, res: Respo
 export async function handlePicker(ctx: LinkContext, req: Request, res: Response): Promise<void> {
   const body = (req.body ?? {}) as Record<string, unknown>;
   const inIframe = req.query.frame === 'iframe';
-  // The embedded iframe may only render and cancel. Advancing to the
-  // provider happens only from the top-level window (target=_blank), which
-  // sets and from then on requires the binding cookie.
   if (inIframe && singleField(body[LINK_FORM_FIELDS.action]) !== 'cancel') {
     sendLocalErrorPage(req, res);
     return;
@@ -619,7 +591,6 @@ export async function handlePicker(ctx: LinkContext, req: Request, res: Response
     await failToClient(ctx, req, res, { ...hop, context: 'top' }, 'invalid_scope');
     return;
   }
-  // Required scopes are locked on the page; the server adds them regardless.
   const selected = unionScopes(submitted, tx.required_scopes[provider] ?? []);
   const providerScopes = providerRequestScopes(provider, selected);
   const verifier = ctx.providers.newPkceVerifier(provider);
@@ -640,8 +611,6 @@ export async function handlePicker(ctx: LinkContext, req: Request, res: Response
     sendLocalErrorPage(req, res);
     return;
   }
-  // Record whether this window started the flow with an opener (see
-  // LINK_OPENER_COOKIE_NAME). A handoff fetch never records it.
   const opener = singleField(body[LINK_PICKER_OPENER_FIELD]);
   const hadOpener = modeOf(advanced) === 'embedded' ? !inIframe : modeOf(advanced) === 'popup' && opener === '1';
   if (hadOpener) setOpenerCookie(res, advanced);
@@ -680,7 +649,6 @@ export async function handleCallback(ctx: LinkContext, req: Request, res: Respon
   }
   const provider = tx.provider;
 
-  // Provider-reported errors are mapped to a code; their text is never shown.
   const providerError = singleField(query.error);
   if (providerError !== undefined) {
     await failToClient(ctx, req, res, hop, providerError === 'access_denied' ? 'access_denied' : 'provider_error');
@@ -692,8 +660,6 @@ export async function handleCallback(ctx: LinkContext, req: Request, res: Respon
     return;
   }
 
-  // Without an identity the account is unknown, so the revocation rule
-  // cannot be checked: fresh tokens are then only discarded, never revoked.
   let exchanged;
   try {
     exchanged = await ctx.providers.exchange(provider, code, tx.pkce_verifier ?? null, { revokeOnIdentityFailure: false });
@@ -703,7 +669,6 @@ export async function handleCallback(ctx: LinkContext, req: Request, res: Respon
   }
   const { tokens, identity } = exchanged;
 
-  // update and reauth must finish on the same provider account (spec 6).
   if (tx.intent !== 'connect') {
     const target = tx.connection_id ? await ctx.store.getConnection(tx.connection_id) : null;
     if (!target || target.provider !== provider || target.provider_account_id !== identity.provider_account_id) {
@@ -743,7 +708,6 @@ export async function handleCallback(ctx: LinkContext, req: Request, res: Respon
       provider_account_id: identity.provider_account_id,
       account_label: identity.account_label ?? null,
       instance_url: identity.instance_url ?? null,
-      // The verifier has done its job; never keep it past the exchange.
       pkce_verifier: null,
     },
     now: nowIso(),
@@ -781,8 +745,6 @@ export async function handleConfirm(ctx: LinkContext, req: Request, res: Respons
   }
 
   if (action === 'back') {
-    // Restart the provider hop with a new PKCE pair; the earlier pending
-    // tokens are revoked (when that cannot hit a live connection) and deleted.
     const staged = await ctx.secrets.getStaged(tx.tid).catch(() => null);
     if (staged) {
       await revokeAtProviderIfSafe(ctx, staged, { provider, provider_account_id: tx.provider_account_id, exclude_tid: tx.tid });
@@ -821,7 +783,6 @@ export async function handleConfirm(ctx: LinkContext, req: Request, res: Respons
     await failToClient(ctx, req, res, hop, 'invalid_scope');
     return;
   }
-  // The locked toggle is only a hint: dropping a required scope ends the flow.
   if (!isScopeSubset(tx.required_scopes[provider] ?? [], confirmed)) {
     await failToClient(ctx, req, res, hop, 'required_scope_declined');
     return;
@@ -831,12 +792,6 @@ export async function handleConfirm(ctx: LinkContext, req: Request, res: Respons
     await failToClient(ctx, req, res, hop, 'server_error');
     return;
   }
-  // The page was rendered against one grant and its scopes (or none). If
-  // the grant is different now (another flow was activated, or its scopes
-  // changed), show the current picture instead of committing what the user
-  // did not see. What passed this check is handed to commitConfirm as
-  // shown_grant_scopes, so a change between here and the commit is
-  // refused at activation.
   const shown = singleField(body[LINK_RECONNECT_BASIS_FIELD]);
   const basis = await shownGrant(ctx, tx, provider);
   if (shown !== basisToken(basis)) {
@@ -856,7 +811,6 @@ export async function handleConfirm(ctx: LinkContext, req: Request, res: Respons
         audience,
         provider_account_id: tx.provider_account_id,
         ...(tx.account_label ? { account_label: tx.account_label } : {}),
-        // The store takes provider_scopes from the transaction; pass the same value.
         provider_scopes: tx.provider_granted_scopes ?? [],
         ...(provider === 'salesforce' && tx.instance_url ? { instance_url: audience } : {}),
         custody: 'self',
@@ -866,11 +820,6 @@ export async function handleConfirm(ctx: LinkContext, req: Request, res: Respons
         org_policy: { ...LINK_DEFAULT_ORG_POLICY },
         authorization_details_types: [],
       },
-      // connect: the live grant shown in the diff, or null for "a new
-      // connection" (activation then refuses if the flow lands on a live
-      // one after all). update and reauth: the target grant rendered
-      // against; omitted when there was none (the store then records the
-      // grant as of the commit).
       ...(tx.intent === 'connect'
         ? { shown_grant_scopes: basis ? basis.scopes : null }
         : basis ? { shown_grant_scopes: basis.scopes } : {}),

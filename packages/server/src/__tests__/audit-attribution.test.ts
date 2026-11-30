@@ -1,5 +1,3 @@
-// The audit log answers which agent did what: brokered calls name the agent,
-// the delegation and a redacted route, and refusals are events too.
 import { describe, it, expect, vi, afterAll, afterEach } from 'vitest';
 import fs from 'fs';
 import os from 'os';
@@ -207,9 +205,7 @@ describe('refusals are events', () => {
     expect(res.status).toBe(403);
     const event = (await eventsOf(vault)).find((e) => e.action === 'deny' && e.errorMessage === 'guard_denied');
     expect(event?.metadata).toMatchObject({ policy: 'deny-all', route: '/api/v1/delegate', claimedUserId: 'alice' });
-    // user_id is not authorized here either: a claim, under a resource in no user's feed.
     expect(event?.resource.id).toBe('guard-denial:google');
-    // The agent_did in the body is not yet proven here: it is recorded as a claim, never as the actor.
     expect(event?.actor.id).not.toBe(agent.did);
     expect(event?.metadata?.claimedAgentDid).toBe(agent.did);
   });
@@ -419,7 +415,6 @@ describe('refusals are events', () => {
     expect(written).toHaveLength(3);
     aggregator.record(refusal({ route: '/other-actor' }, 'did:key:zB'));
     expect(written).toHaveLength(4);
-    // A refusal already written still counts against itself, not the cap.
     aggregator.record(refusal({ route: '/varied/0' }));
     clock += 61_000;
     aggregator.flushExpired();
@@ -427,7 +422,6 @@ describe('refusals are events', () => {
     expect(summaries.find((e) => e.metadata?.overflow === true)?.metadata).toMatchObject({ repeats: 7, route: '/varied/3' });
     expect(summaries.find((e) => e.metadata?.overflow !== true)?.metadata).toMatchObject({ repeats: 1, route: '/varied/0' });
     expect(written).toHaveLength(6);
-    // A new window starts over.
     aggregator.record(refusal({ route: '/varied/9' }));
     expect(written).toHaveLength(7);
   });
@@ -437,7 +431,6 @@ describe('refusals are events', () => {
     stubUpstream();
     const { agent, token } = await issued(app, vault);
     for (let i = 0; i < 40; i += 1) {
-      // Each depth is a different route template.
       await use(app, agent, token, `https://evil.example.com${'/x'.repeat(i + 1)}`);
     }
     expect((await eventsOf(vault)).filter((e) => e.errorMessage === 'url_refused')).toHaveLength(20);
@@ -534,7 +527,6 @@ describe('the hash chain', () => {
 
     const check = first.vault.verifyAuditChain();
     expect(check.ok).toBe(true);
-    // The old row is still exactly as written.
     const old = (await eventsOf(first.vault)).find((e) => e.id === 'evt_old_shape');
     expect(old?.actor.id).toBe('server-agent');
     expect(old?.metadata).toEqual({ brokered: true, method: 'GET', status: 200 });

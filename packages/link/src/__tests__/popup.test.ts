@@ -34,7 +34,6 @@ function totalCalls(cbs: ReturnType<typeof callbacks>): number {
 beforeEach(() => {
   vi.useFakeTimers();
   popup = fakePopup();
-  // The fake popup stands in for a WindowProxy; only closed/close/focus are used.
   openSpy = vi.spyOn(window, 'open').mockImplementation(() => popup as unknown as Window);
 });
 
@@ -152,7 +151,6 @@ describe('popup mode', () => {
     cbs.handle.open();
     post(popup, { type: 'cred.link.step', v: 1, step: 'picker' });
     post(popup, { type: 'cred.link.step', v: 1, step: 'provider', provider: 'google' });
-    // Close outside the opener-loss window: a real close, reported after the usual grace.
     vi.advanceTimersByTime(3500);
     popup.closed = true;
     vi.advanceTimersByTime(500);
@@ -236,7 +234,6 @@ describe('popup mode', () => {
       expect(vi.getTimerCount()).toBe(0);
       expect(totalCalls(cbs)).toBe(0);
 
-      // The handle is still usable: a later click can try again.
       openSpy.mockImplementation(() => popup as unknown as Window);
       cbs.handle.open();
       post(popup, successMessage);
@@ -287,7 +284,6 @@ describe('popup mode', () => {
         throw new Error('developer bug');
       },
     });
-    // The browser reports a listener exception as an error event; swallow it for this test.
     const reported: unknown[] = [];
     const onError = (event: ErrorEvent) => {
       reported.push(event.error);

@@ -23,7 +23,6 @@ describe('cloud mode authenticated by an external identity', () => {
   it('refuses a config with both an agent token and authenticateRequest, or with neither', () => {
     expect(() => new Cred({ baseUrl: 'https://cred.example.com', agentToken: 'cred_at_x', authenticateRequest: () => ({}) } as any)).toThrow(/not both/);
     expect(() => new Cred({ baseUrl: 'https://cred.example.com' } as any)).toThrow(/agentToken is required/);
-    // Control: the agent token alone still works as before.
     expect(() => new Cred({ baseUrl: 'https://cred.example.com', agentToken: 'cred_at_x' })).not.toThrow();
   });
 });

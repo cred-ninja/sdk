@@ -143,7 +143,6 @@ export function resolveBaseUrl(baseUrl: string | undefined): { origin: string; p
 function normalizeProviders(providers: unknown): LinkProviderSlug[] | undefined {
   if (providers === undefined || providers === null) return undefined;
   if (!Array.isArray(providers)) throw invalid('providers must be an array of provider slugs');
-  // An empty narrowing list would be dropped from the query and read as "no narrowing", which widens.
   if (providers.length === 0) throw invalid('providers must not be empty; omit it to offer every pushed provider');
   const out: LinkProviderSlug[] = [];
   for (const p of providers) {
@@ -189,7 +188,7 @@ function assertToken(token: unknown): asserts token is string {
 
 function isElement(value: unknown): value is HTMLElement {
   return typeof value === 'object' && value !== null
-    && (value as { nodeType?: unknown }).nodeType === 1 // Narrowing an unknown to read one DOM field.
+    && (value as { nodeType?: unknown }).nodeType === 1
     && typeof (value as { appendChild?: unknown }).appendChild === 'function';
 }
 
@@ -205,7 +204,6 @@ export function buildAuthorizeUrl(options: CredLinkUrlOptions): string {
   const { origin, prefix } = resolveBaseUrl(options.baseUrl);
   const providers = normalizeProviders(options.providers);
   const scopes = normalizeScopes(options.scopes);
-  // Cosmetic fields only: appName and logoUrl are dropped here and again by the contracts helper.
   const theme = options.theme === undefined ? undefined : sanitizeLinkCosmeticTheme(options.theme);
   const query = buildLinkAuthorizeQuery({
     request_uri: options.token,

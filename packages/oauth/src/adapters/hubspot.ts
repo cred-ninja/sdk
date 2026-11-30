@@ -36,7 +36,6 @@ export class HubSpotAdapter extends BaseServiceAdapter {
   }
 
   buildAuthorizationUrl(params: BuildAuthUrlParams & { optionalScope?: string[] }): string {
-    // Use account-specific URL if accountId is set
     const baseUrl = this.accountId
       ? `https://app.hubspot.com/oauth/${this.accountId}/authorize`
       : this.authorizationUrl;
@@ -51,19 +50,14 @@ export class HubSpotAdapter extends BaseServiceAdapter {
       url.searchParams.set('scope', params.scopes.join(this.scopeSeparator));
     }
 
-    // HubSpot supports optional_scope for nice-to-have permissions
     if (params.optionalScope && params.optionalScope.length > 0) {
       url.searchParams.set('optional_scope', params.optionalScope.join(this.scopeSeparator));
     }
-
-    // PKCE not supported by HubSpot; ignore codeChallenge even if provided
 
     return url.toString();
   }
 
   async revokeToken(params: RevokeTokenParams): Promise<void> {
-    // HubSpot revocation: DELETE /oauth/v1/refresh-tokens/:token
-    // Revokes the refresh token (which also invalidates associated access tokens)
     const url = `${this.revocationUrl}/${encodeURIComponent(params.token)}`;
 
     const response = await fetch(url, {

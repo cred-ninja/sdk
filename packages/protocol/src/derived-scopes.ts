@@ -59,7 +59,6 @@ export function withDerivedScopes(service: string, scopes: readonly string[]): s
 export function withDerivedScopesUnder(service: string, scopes: readonly string[], held: readonly string[]): string[] {
   const derived = derivedFor(service);
   if (!derived) return [...scopes];
-  // Naming the read itself is an explicit grant: it needs no source scope.
   if (scopes.includes(derived.scope)) return [...scopes];
   const [narrower, wider] = derived.outgrown;
   if (scopes.includes(narrower) && !scopes.includes(wider) && held.includes(wider)) return [...scopes];

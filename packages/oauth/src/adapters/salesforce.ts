@@ -13,7 +13,7 @@ import type { TokenResponse } from '../types.js';
 
 export interface SalesforceTokenResponse extends TokenResponse {
   instance_url?: string;
-  id?: string; // User ID URL from Salesforce
+  id?: string;
 }
 
 interface SalesforceConfig {
@@ -62,7 +62,6 @@ export class SalesforceAdapter extends BaseServiceAdapter {
       expires_in: typeof data.expires_in === 'number' ? data.expires_in : undefined,
       scope: data.scope ? String(data.scope) : undefined,
       token_type: String(data.token_type ?? 'Bearer'),
-      // Salesforce-specific: required for making API calls
       instance_url: data.instance_url ? String(data.instance_url) : undefined,
       id: data.id ? String(data.id) : undefined,
     };

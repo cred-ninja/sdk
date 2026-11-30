@@ -170,10 +170,6 @@ export interface GuardAuditEvent {
   signatureAgent?: string;
 }
 
-// ============================================================================
-// Policy Configuration Types
-// ============================================================================
-
 /** Sliding-window rate limit per agent per provider */
 export interface RateLimitPolicyConfig {
   /** Max requests per window */

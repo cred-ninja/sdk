@@ -24,8 +24,6 @@ type TransactionalRotationStorage = StorageBackend & {
   startRotationTransaction?: (row: RotationRow) => Rotation | Promise<Rotation>;
 };
 
-// ── Public types ──────────────────────────────────────────────────────────────
-
 export interface RotationResult {
   rotation: Rotation;
   success: boolean;
@@ -45,12 +43,8 @@ export interface RefreshAdapter {
   }>;
 }
 
-// ── Stuck rotation timeout ────────────────────────────────────────────────────
-
 /** Rotations stuck in testing/promoting for longer than this are failed */
-const STUCK_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
-
-// ── RotationEngine ────────────────────────────────────────────────────────────
+const STUCK_TIMEOUT_MS = 5 * 60 * 1000;
 
 export class RotationEngine {
   constructor(
@@ -278,7 +272,6 @@ export class RotationEngine {
       }
     }
 
-    // Auto-fail stuck rotations
     await this.failStuckRotations();
 
     return results;

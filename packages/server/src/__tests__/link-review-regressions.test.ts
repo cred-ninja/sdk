@@ -78,7 +78,6 @@ describe('parallel connects for one account (review item 1)', () => {
     expect((await store.getConnection(b.connection_id))!.status).toBe('active');
     expect((await store.getConnection(a.connection_id))!.status).toBe('revoked');
     expect(await hx.server.link!.context.secrets.get(b.connection_id as never)).toEqual(tokensB);
-    // A's staged token belongs to the account that backs B: never revoked at the provider.
     expect(hx.fake.revocations.slice(revocationsBefore)).toEqual([]);
     expect((await delegate(hx.app, { connection_id: b.connection_id, scopes: ['calendar.readonly'] })).status).toBe(200);
   });
@@ -157,7 +156,6 @@ describe('parallel connects for one account (review item 1)', () => {
     await inFlight;
     expect(del.status).toBe(200);
     expect(await hx.server.link!.context.secrets.get(connectionId as never)).toBeNull();
-    // A refresh that started before the delete and one that starts after both leave nothing behind.
     const after = await use(hx.app, { delegation_id: handle.body.delegation_id, url: CALENDAR_URL, method: 'GET' });
     expect(after.status).toBe(403);
     expect(await hx.server.link!.context.secrets.get(connectionId as never)).toBeNull();
@@ -209,7 +207,6 @@ describe('provider revocation never breaks another connection (review item 2)', 
     expect(await hx.server.link!.context.secrets.get(connA as never)).toBeNull();
     expect((await delegate(hx.app, { connection_id: connB, scopes: ['calendar.readonly'] })).status).toBe(200);
 
-    // An open transaction with staged tokens for the account also blocks it.
     const browser = new Browser();
     const providerUrl = await toProvider(hx.app, browser, await par(hx.app, clientA, { subject: 'third' }));
     expect((await callback(hx.app, browser, providerUrl)).status).toBe(200);
@@ -217,7 +214,6 @@ describe('provider revocation never breaks another connection (review item 2)', 
     expect(second.body.provider_revoked).toBe(false);
     expect(hx.fake.revocations).toEqual([]);
 
-    // Once that flow is cancelled, its own staged token is the last user: revoked.
     const confirmPage = await callback(hx.app, browser, providerUrl);
     await confirm(hx.app, browser, confirmPage.text, [], 'cancel');
     expect(hx.fake.revocations).toHaveLength(1);
@@ -240,7 +236,6 @@ describe('confirmation cannot widen the pushed request (review item 3)', () => {
     const requestUri = await par(hx.app, client, { scopes: { google: ['calendar.readonly'] }, required_scopes: { google: ['calendar.readonly'] } });
     const browser = new Browser();
     const providerUrl = await toProvider(hx.app, browser, requestUri, { scopes: ['calendar.readonly'] });
-    // The provider reports gmail.send too (for example previously granted scopes).
     const confirmPage = await callback(hx.app, browser, providerUrl);
     expect(confirmPage.status).toBe(200);
     expect(confirmPage.text).not.toContain('gmail.send');
@@ -332,7 +327,6 @@ describe('embedded mode binding (review item 6)', () => {
     ]);
     expect(viaIframe.status).toBe(400);
     expect(iframe.cookie).toBeNull();
-    // The transaction was not touched: the same envelope still works top-level.
     const top = new Browser();
     const ok = await top.post(hx.app, '/link/v1/picker', [['e', envelope], ['action', 'continue'], ['provider', 'google'], ['scope', 'calendar.readonly']]);
     expect(ok.status).toBe(303);
@@ -409,7 +403,6 @@ describe('grant version is informational (review misc, intended behavior)', () =
     expect(grant!.version).not.toBe(handle.body.grant_version);
     expect((await callUse()).status).toBe(200);
 
-    // Still subject to the current grant and permission on every call.
     const perms = hx.server.link!.context.permissions;
     const p = await perms.get('server-agent', connectionId);
     await perms.update(p!.id, { allowedScopes: ['gmail.send'] });
@@ -506,7 +499,6 @@ describe('small hardening items (review item 8)', () => {
   });
 
   it('a ReservedVaultUserIdError that reaches the vault is a 400, never a 500', async () => {
-    // The raw route reaches the vault only with this opt-out.
     const hx = await harness({ linkEnabled: false, allowAgentsWithoutPermission: true });
     vi.spyOn(hx.server.vault, 'get').mockRejectedValue(new ReservedVaultUserIdError('get'));
     vi.spyOn(hx.server.vault, 'delete').mockRejectedValue(new ReservedVaultUserIdError('delete'));
@@ -555,7 +547,6 @@ describe('small hardening items (review item 8)', () => {
 
 describe('broker allowlist (review item 9)', () => {
   it('Link off: Linear only at GraphQL, HubSpot only at data APIs, Slack never at auth.revoke', async () => {
-    // The URL allowlist itself: it holds with classification off too.
     const hx = await harness({ linkEnabled: false, allowAgentsWithoutPermission: true, allowUnclassifiedBrokerCalls: true });
     await hx.server.vault.store({ provider: 'linear', userId: 'default', accessToken: 'lin_tok', scopes: ['read'] });
     await hx.server.vault.store({ provider: 'hubspot', userId: 'default', accessToken: 'hub_tok', scopes: ['crm.objects.contacts.read'] });
@@ -623,7 +614,6 @@ describe('admin Permission writes on Link connections (review item 10)', () => {
     expect(patch.status).toBe(400);
     const stored = await hx.server.link!.context.permissions.get('agent-x', conn);
     expect(stored!.allowedScopes).toEqual(['calendar.readonly']);
-    // Legacy provider-slug permissions are unaffected.
     const legacy = await admin(request(hx.app).post('/admin/permissions')).send({ agentId: 'agent-x', connectionId: 'google', allowedScopes: ['anything'] });
     expect(legacy.status).toBe(201);
   });
@@ -701,7 +691,6 @@ describe('opaque failures are byte-identical (strengthened)', () => {
       ids.add(res.headers['cred-request-id']);
     }
     expect(ids.size).toBe(responses.length);
-    // None of the failed attempts changed anything: the pending connection can still be activated.
     expect((await activate(app, secretClient, pending.connection_id, pending.code, 'user-p')).status).toBe(200);
   });
 });
@@ -721,7 +710,6 @@ describe('no secrets in logs', () => {
     const handle = await delegate(hx.app, { connection_id: result.connection_id, scopes: ['calendar.readonly'] });
     expect((await use(hx.app, { delegation_id: handle.body.delegation_id, url: CALENDAR_URL, method: 'GET' })).status).toBe(200);
     expect((await delegate(hx.app, { connection_id: result.connection_id, token_format: 'raw' })).status).toBe(200);
-    // Failure paths that log.
     hx.fake.refreshMode = 'error';
     await expireTokens(hx, result.connection_id);
     await use(hx.app, { delegation_id: handle.body.delegation_id, url: CALENDAR_URL, method: 'GET' });
@@ -736,8 +724,6 @@ describe('no secrets in logs', () => {
     }
   });
 });
-
-// ── Verification round (formerly zz-review-v2-*) ────────────────────────────
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -778,7 +764,6 @@ describe('broker URLs cannot hide segments with percent-encoding (v2 item 1)', (
     expect(hx.fake.upstream).toEqual([]);
     expect(hx.fake.revocations).toEqual([]);
 
-    // Ordinary encoding of other characters still works.
     const ok = await call('google', 'https://www.googleapis.com/calendar/v3/calendars/alice%40example.com/events');
     expect(ok.status).toBe(200);
     expect(hx.fake.upstream.at(-1)!.url).toBe('https://www.googleapis.com/calendar/v3/calendars/alice%40example.com/events');
@@ -806,7 +791,6 @@ describe('refresh racing activation (v2 items 2, 3)', () => {
     expect(act.status).toBe(200);
     expect((await ctx.store.getGrantForConnection(conn))!.scopes).toEqual(['calendar.readonly', 'gmail.send']);
     expect((await ctx.permissions.get('server-agent', conn))!.allowedScopes).toEqual(['calendar.readonly', 'gmail.send']);
-    // The update's tokens are the ones stored (the refresh finished first, under the lock).
     expect((await ctx.secrets.get(conn as never))!.refresh_token).toBe('rt-2');
   });
 
@@ -842,9 +826,6 @@ describe('refresh racing activation (v2 items 2, 3)', () => {
     hx.fake.refreshDelayMs = 100;
     const pending = ctx.tokens.load((await ctx.store.getConnection(conn))!);
     await sleep(30);
-    // A reauth's token commit that lands while the refresh holds the old
-    // refresh token (written directly, not through the lock, to make the
-    // guard itself observable).
     await ctx.secrets.put(conn as never, { access_token: 'ya29.reauth-new', refresh_token: 'rt-reauth-new', expires_at: new Date(Date.now() + 3600_000).toISOString() });
     const result = await pending;
     expect(result.ok).toBe(false);
@@ -903,9 +884,6 @@ describe('refresh racing activation (v2 items 2, 3)', () => {
 describe('a failed token commit on update and reauth (v2 item 7)', () => {
   for (const intent of ['update', 'reauth'] as const) {
     it(`${intent}: the live connection keeps its old tokens and moves to needs_reauth; the new token is not revoked`, async () => {
-      // Why needs_reauth: the database commit already applied the new grant
-      // and provider scopes, which the old tokens may not cover, so the
-      // connection is not left claiming what its tokens cannot do.
       const hx = await harness();
       const ctx = hx.server.link!.context;
       const client = await registerClient(hx.app);
@@ -967,7 +945,6 @@ describe('provider call timeouts (v2 item 4)', () => {
     expect(res.status).toBe(503);
     expect(res.body.error).toBe('temporarily_unavailable');
     expect(Date.now() - started).toBeLessThan(250);
-    // The late provider answer arrives after the timeout and is not written.
     await sleep(350);
     expect(await ctx.secrets.get(conn as never)).toEqual(before);
     expect((await ctx.store.getConnection(conn))!.status).toBe('active');
@@ -1013,8 +990,6 @@ describe('the success audit record does not abort activation (v2 item 5)', () =>
   });
 });
 
-// ── Polish-round review (formerly zz-review-polish) ──────────────────────────
-
 describe('polish review: narrowing', () => {
   function narrow(hx: Harness, client: { auth: string }, id: string, body: Record<string, unknown>) {
     return request(hx.app).post(`/link/v1/connections/${id}/narrow`).set('Authorization', client.auth).send(body);
@@ -1032,8 +1007,6 @@ describe('polish review: narrowing', () => {
   });
 
   it('Slack (enforcement broker): a call only the removed scope covered is refused before upstream', async () => {
-    // Narrowing never changes the provider token, but every brokered call is
-    // classified against the grant as it now stands.
     const hx = await harness();
     const { app } = hx;
     const client = await registerClient(app);
@@ -1049,14 +1022,12 @@ describe('polish review: narrowing', () => {
     expect(n.body.removed_scopes).toEqual(['chat:write']);
     expect(n.body.enforcement).toBe('broker');
 
-    // The records: an agent can no longer request or be issued the scope.
     const named = await delegate(app, { connection_id: r.connection_id, scopes: ['chat:write'] });
     expect(named.status).toBe(403);
     const fresh = await delegate(app, { connection_id: r.connection_id });
     expect(fresh.status).toBe(200);
     expect(fresh.body.scopes).toEqual(['channels:read']);
 
-    // Refused through the handle issued before the narrow, and a fresh one.
     const post = (id: string) => use(app, { delegation_id: id, url: 'https://slack.com/api/chat.postMessage', method: 'POST', body: { channel: 'C1', text: 'hi' } });
     for (const id of [oldHandle, fresh.body.delegation_id]) {
       const refused = await post(id);
@@ -1064,7 +1035,6 @@ describe('polish review: narrowing', () => {
       expect(refused.body.error).toBe('scope_insufficient');
     }
     expect(hx.fake.upstream.filter((u) => u.url === 'https://slack.com/api/chat.postMessage')).toHaveLength(0);
-    // What stayed still works, through both.
     for (const id of [oldHandle, fresh.body.delegation_id]) {
       expect((await use(app, { delegation_id: id, url: 'https://slack.com/api/conversations.list', method: 'POST', body: {} })).status).toBe(200);
     }
@@ -1139,12 +1109,10 @@ describe('polish review: narrowing', () => {
     const client = await registerClient(hx.app, { allow_raw_tokens: true });
     const conn = await connectAndActivate(hx.app, client);
     expect((await delegate(hx.app, { connection_id: conn, token_format: 'raw' })).status).toBe(200);
-    // A request for fewer scopes than the token carries: handle only.
     const partial = await delegate(hx.app, { connection_id: conn, token_format: 'raw', scopes: ['calendar.readonly'] });
     expect(partial.status).toBe(400);
     expect(partial.body.access_token).toBeUndefined();
     expect((await delegate(hx.app, { connection_id: conn, scopes: ['calendar.readonly'] })).status).toBe(200);
-    // A narrowed grant: never raw again.
     expect((await narrow(hx, client, conn, { subject: 'user-a', scopes: ['calendar.readonly'] })).status).toBe(200);
     const narrowed = await delegate(hx.app, { connection_id: conn, token_format: 'raw' });
     expect(narrowed.status).toBe(400);
@@ -1178,7 +1146,6 @@ describe('polish review: narrowing', () => {
     expect((await ctx.store.getGrantForConnection(conn))!.scopes).toEqual(['calendar.readonly']);
     expect(await ctx.store.getConnection(conn)).toMatchObject({ status: 'active' });
     expect(await ctx.secrets.get(conn as never)).toEqual(oldTokens);
-    // The staged tokens are cleaned up; the live connection blocks revocation.
     expect(await ctx.secrets.getStaged(open.tid as never)).toBeNull();
     expect(hx.fake.revocations.length).toBe(revocationsBefore);
     expect((await ctx.store.getTransaction(open.tid))!.outcome).toBe('failed');
@@ -1194,7 +1161,6 @@ describe('polish review: startup heal and stale transactions', () => {
     const secrets = ctx.secrets;
     const origCommit = secrets.commitStaged.bind(secrets);
     const origDelete = secrets.deleteStaged.bind(secrets);
-    // The token move fails and the staged copy cannot be deleted (a disk error).
     secrets.commitStaged = async () => { throw new Error('disk'); };
     secrets.deleteStaged = async () => { throw new Error('disk'); };
     try {
@@ -1207,7 +1173,6 @@ describe('polish review: startup heal and stale transactions', () => {
     const [stale] = await ctx.store.listUnsettledActivations();
     expect(stale).toBeDefined();
 
-    // The app reconnects the account; it works.
     const re = await request(hx.app).post(`/link/v1/connections/${first.connection_id}/reauth`).set('Authorization', client.auth).send({ subject: 'user-a', agent_id: 'server-agent' });
     const b = new Browser();
     const pu = await toProvider(hx.app, b, re.body.request_uri);
@@ -1217,7 +1182,6 @@ describe('polish review: startup heal and stale transactions', () => {
     const liveTokens = await ctx.secrets.get(first.connection_id as never);
     const revocationsBefore = hx.fake.revocations.length;
 
-    // Restart: the stale transaction is cleaned up locally and settled only.
     const next = await hx.restart();
     expect((await next.link!.ready).outcomes).toEqual([{ tid: stale.tid, outcome: 'stale' }]);
     expect((await next.link!.healed).follow_ups).toEqual([{ tid: stale.tid, outcome: 'skipped_stale' }]);
@@ -1230,8 +1194,6 @@ describe('polish review: startup heal and stale transactions', () => {
     expect((await delegate(hx.app, { connection_id: first.connection_id })).status).toBe(200);
   });
 });
-
-// ── Second review pass (formerly zz-review-polish2) ─────────────────────────
 
 describe('second review: Google narrowing is enforced per API family only', () => {
   const GMAIL_SEND_WWW = 'https://www.googleapis.com/gmail/v1/users/me/messages/send';
@@ -1297,7 +1259,6 @@ describe('second review: Google narrowing is enforced per API family only', () =
   });
 
   it('with classification off (deprecated), a same-family narrow answers record, and the call still reaches Google', async () => {
-    // The broker then tells Google API families apart, not scopes inside one.
     const hx = await harness({ allowUnclassifiedBrokerCalls: true });
     const { client, conn } = await googleConnection(hx, ['gmail.readonly', 'gmail.send']);
     const old = (await delegate(hx.app, { connection_id: conn })).body.delegation_id;
@@ -1312,7 +1273,6 @@ describe('second review: Google narrowing is enforced per API family only', () =
       expect((await use(hx.app, { delegation_id: id, url: GMAIL_SEND_WWW, method: 'POST', body: { raw: 'x' } })).status).toBe(200);
     }
     expect(hx.fake.upstream.filter((u) => u.url === GMAIL_SEND_WWW)).toHaveLength(2);
-    // Repeating the narrow (idempotent) gives the same honest answer.
     const again = await narrow(hx, client, conn, ['gmail.readonly']);
     expect(again.body).toMatchObject({ changed: false, enforcement: 'record' });
   });
@@ -1348,7 +1308,6 @@ describe('second review: Google narrowing is enforced per API family only', () =
     expect(n.status).toBe(200);
     expect(n.body.removed_scopes).toEqual(['calendar.readonly', 'gmail.send']);
     expect(n.body.enforcement).toBe('record');
-    // The calendar family is closed; gmail send is not.
     expect((await use(hx.app, { delegation_id: old, url: CALENDAR_URL, method: 'GET' })).status).not.toBe(200);
     expect((await use(hx.app, { delegation_id: old, url: GMAIL_SEND_WWW, method: 'POST', body: { raw: 'x' } })).status).toBe(200);
   });
@@ -1381,8 +1340,6 @@ describe('second review: activation compares grant scopes, not versions', () => 
     const staged = await ctx.secrets.getStaged(open.tid as never);
     expect(staged).not.toBeNull();
 
-    // Meanwhile an agent call refreshes the old token and the provider says
-    // invalid_grant (the usual reason a user reconnects).
     const tokens = await ctx.secrets.get(conn as never);
     await ctx.secrets.put(conn as never, { ...tokens!, expires_at: new Date(Date.now() - 1000).toISOString() });
     hx.fake.refreshMode = 'invalid_grant';
@@ -1390,7 +1347,6 @@ describe('second review: activation compares grant scopes, not versions', () => 
     expect(d.body.error).toBe('grant_revoked');
     expect((await ctx.store.getConnection(conn))!.status).toBe('needs_reauth');
 
-    // This reauth is exactly what repairs the dead token.
     const act = await activate(app, client, conn, r.code);
     expect(act.status).toBe(200);
     expect(act.body.status).toBe('active');
@@ -1410,8 +1366,6 @@ describe('second review: activation compares grant scopes, not versions', () => 
     const page = await callback(hx.app, b, await toProvider(hx.app, b, uri));
     expect(page.text).toContain('id="cred-link-reconnect"');
 
-    // The narrow commits after handleConfirm compared the basis, just before
-    // commitConfirm records what the screen showed.
     const original = store.commitConfirm.bind(store);
     let shown: unknown;
     store.commitConfirm = async (input) => {
@@ -1492,7 +1446,6 @@ describe('final review: a failed token move still intersects the Permissions', (
       .send({ agent_id: 'agent-2', scopes: ['calendar.readonly', 'gmail.send'] });
     expect(perm.status).toBe(200);
 
-    // A narrowing update whose token move fails after the database commit.
     const updateTo = async (scopes: string[], code: string) => {
       const b = new Browser();
       const uri = await par(app, client, { intent: 'update', connection_id: conn, scopes: { google: ['calendar.readonly', 'gmail.send'] }, required_scopes: {} });
@@ -1514,8 +1467,6 @@ describe('final review: a failed token move still intersects the Permissions', (
     expect((await ctx.store.getGrantForConnection(conn))!.scopes).toEqual(['calendar.readonly']);
     expect((await ctx.permissions.get('agent-2', conn))!.allowedScopes).toEqual(['calendar.readonly']);
 
-    // A later update re-adds gmail.send to the grant; agent-2 was never
-    // granted it again by the backend.
     const widening = await updateTo(['calendar.readonly', 'gmail.send'], 'auth-code-3');
     expect((await activate(app, client, conn, widening.code)).status).toBe(200);
     expect((await ctx.store.getGrantForConnection(conn))!.scopes).toEqual(['calendar.readonly', 'gmail.send']);
@@ -1523,8 +1474,6 @@ describe('final review: a failed token move still intersects the Permissions', (
   });
 });
 
-
-// ── Review of main: activation ordering (formerly zz-review-main) ───────────
 
 describe('review of main: activation settles only after the intersect, and never on a failed needs_reauth write', () => {
   const BOTH = ['calendar.readonly', 'gmail.send'];
@@ -1557,7 +1506,6 @@ describe('review of main: activation settles only after the intersect, and never
     expect(res.status).toBe(401);
     expect(res.text).toBe(JSON.stringify(LINK_OPAQUE_FAILURE_BODY));
     expect((await ctx.store.getGrantForConnection(conn))!.scopes).toEqual(BOTH);
-    // Nothing was revoked or deleted: the heal needs the staged copy.
     const [left] = await ctx.store.listUnsettledActivations();
     expect(left).toBeDefined();
     expect(await ctx.secrets.getStaged(left.tid as never)).not.toBeNull();
@@ -1619,8 +1567,6 @@ describe('review of main: activation settles only after the intersect, and never
   });
 });
 
-// ── Verification of the activation fix (formerly zz-review-fix) ─────────────
-
 describe('verification: quarantine after a failed token move whose needs_reauth write failed', () => {
   const BOTH = ['calendar.readonly', 'gmail.send'];
   const CAL = ['calendar.readonly'];
@@ -1655,7 +1601,6 @@ describe('verification: quarantine after a failed token move whose needs_reauth 
     const status = vi.spyOn(SqliteLinkStore.prototype, 'setConnectionStatus')
       .mockRejectedValueOnce(new Error('SQLITE_BUSY'));
     expect((await activate(hx.app, client, pending.connection_id, pending.code)).status).toBe(401);
-    // One attempt only: the quarantine, not a retry, covers a failed write.
     expect(status).toHaveBeenCalledTimes(1);
     commit.mockRestore();
     status.mockRestore();
@@ -1667,7 +1612,6 @@ describe('verification: quarantine after a failed token move whose needs_reauth 
   it('denies delegate, use and the refresh endpoint in process without a provider call; the next start reverts', async () => {
     const { hx, client, conn, ctx, oldTokens, handle, left } = await quarantined();
     expect(ctx.quarantine.has(conn)).toBe(true);
-    // The old tokens are expired, so any use would refresh them.
     await ctx.secrets.put(conn as never, { ...oldTokens, expires_at: new Date(Date.now() - 1000).toISOString() });
     const fetches = hx.fake.spy!.mock.calls.length;
 
@@ -1683,7 +1627,6 @@ describe('verification: quarantine after a failed token move whose needs_reauth 
     expect(hx.fake.spy!.mock.calls.length).toBe(fetches);
     expect(hx.fake.refreshCalls).toBe(0);
     expect(hx.fake.upstream).toEqual([]);
-    // Nothing touched the connection row.
     expect(await ctx.store.getConnection(conn)).toMatchObject({ status: 'active' });
 
     const next = await hx.restart();

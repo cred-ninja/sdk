@@ -79,7 +79,6 @@ describe('mintAgentDelegationToken / verifyAgentDelegationChain', () => {
     expect(p1.client_id).toBe('did:key:z6MkSummarizer');
     expect(p1.del_depth).toBe(1);
     expect(p1.par_hash).toBe(agentDelegationCommitment(t0));
-    // Constraints omitted on the child are inherited unchanged.
     expect(p1.authorization_details[0].constraints).toEqual(ROOT_CONSTRAINTS);
 
     const result = verifyAgentDelegationChain([t0, t1], {
@@ -115,8 +114,6 @@ describe('mintAgentDelegationToken / verifyAgentDelegationChain', () => {
   });
 
   it('never lets the header alg choose the key algorithm', () => {
-    // An ES256 key registered under the Ed25519 key's kid: the header says
-    // EdDSA, both are accepted, but the resolved key is ES256.
     const kid = jwkThumbprint(ed.publicKey);
     const t0 = root(createKeySigner(ed.privateKey));
     const result = verifyAgentDelegationChain([t0], {
@@ -150,7 +147,6 @@ describe('mintAgentDelegationToken / verifyAgentDelegationChain', () => {
     const resolveKey = staticKeyResolver([createVerificationKey(ed.publicKey)]);
     expect(verifyAgentDelegationChain([t0, same], { acceptedAlgs: ['EdDSA'], resolveKey, now: 1500 }).ok).toBe(true);
     expect(() => child(t0, signer, { constraints: [{ key: 'units', units: ['imperial'] }] })).toThrow(AgentDelegationMintError);
-    // Hand-signed to get past the producer check: the verifier rejects it too.
     const p = payload(same);
     p.authorization_details[0].constraints = [{ key: 'units', units: ['imperial'] }];
     const forged = signCompactJws(p, signer, { typ: 'at+jwt', c14n: 'JCS' });
@@ -188,7 +184,6 @@ describe('mintAgentDelegationToken / verifyAgentDelegationChain', () => {
     const resolveKey = staticKeyResolver([createVerificationKey(ed.publicKey)]);
     const t0 = root(signer, { delMaxDepth: 6 });
     const t1 = child(t0, signer, { delMaxDepth: 2 });
-    // The producer refuses this hop, so sign it by hand to reach the verifier.
     const { del_max_depth: _dropped, ...p1 } = payload(t1);
     const t2 = signCompactJws(
       { ...p1, client_id: 'did:key:z6MkFormatter', jti: 'dt-2', del_depth: 2, par_hash: agentDelegationCommitment(t1) },
@@ -207,7 +202,6 @@ describe('mintAgentDelegationToken / verifyAgentDelegationChain', () => {
     const deep = root(signer, { delMaxDepth: 6 });
     const t1 = child(deep, signer, { delMaxDepth: 3 });
     const t2 = child(t1, signer, { jti: 'dt-2', clientId: 'did:key:z6MkFormatter' });
-    // t2 omits del_max_depth; only the chain's bound (3) stops a raise and a too-deep child.
     expect(() => child(t2, signer, { jti: 'dt-3', clientId: 'did:key:z6MkX', delMaxDepth: 5, chainDepthBound: 3 })).toThrow(/raise/);
     expect(() => child(t2, signer, { jti: 'dt-3', clientId: 'did:key:z6MkX', chainDepthBound: 3 })).toThrow(/not below/);
   });
@@ -232,11 +226,9 @@ describe('mintAgentDelegationToken / verifyAgentDelegationChain', () => {
     const t0 = root();
     const t1 = child(t0);
     const opts = { acceptedAlgs: ['EdDSA' as const], resolveKey: staticKeyResolver([createVerificationKey(ed.publicKey)]) };
-    // The child expires at 1900. One second before is accepted; at and after are not.
     expect(verifyAgentDelegationChain([t0, t1], { ...opts, now: 1899 }).ok).toBe(true);
     expect(verifyAgentDelegationChain([t0, t1], { ...opts, now: 1900 })).toMatchObject({ ok: false, reason: 'expired', hop: 1 });
     expect(verifyAgentDelegationChain([t0, t1], { ...opts, now: 1901 })).toMatchObject({ ok: false, reason: 'expired', hop: 1 });
-    // Configured skew moves the boundary; it stays exclusive.
     expect(verifyAgentDelegationChain([t0, t1], { ...opts, now: 1909, clockSkewSeconds: 10 }).ok).toBe(true);
     expect(verifyAgentDelegationChain([t0, t1], { ...opts, now: 1910, clockSkewSeconds: 10 }).ok).toBe(false);
   });

@@ -16,7 +16,6 @@ export class AsanaAdapter extends BaseServiceAdapter {
   readonly slug = 'asana';
   readonly authorizationUrl = 'https://app.asana.com/-/oauth_authorize';
   readonly tokenUrl = 'https://app.asana.com/-/oauth_token';
-  // Asana does not provide a token revocation endpoint
   readonly revocationUrl: string | null = null;
 
   readonly scopeSeparator = ' ';

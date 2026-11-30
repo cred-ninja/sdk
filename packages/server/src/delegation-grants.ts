@@ -153,8 +153,6 @@ export function createJtiReplayCache(nowSeconds: () => number = () => Math.floor
   let lastSweep = -1;
   return (jti, exp) => {
     const t = nowSeconds();
-    // Prune expired entries at most once per second, so the per-request
-    // cost does not grow with the number of retained entries.
     if (t !== lastSweep) {
       lastSweep = t;
       for (const [k, e] of seen) if (e + CLOCK_SKEW_SECONDS < t) seen.delete(k);

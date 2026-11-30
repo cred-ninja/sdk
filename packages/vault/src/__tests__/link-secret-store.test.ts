@@ -133,7 +133,6 @@ for (const storage of ['sqlite', 'file'] as const) {
       expect(await secrets.getStaged(input.tid)).toEqual({ access_token: 'ya29.first', refresh_token: '1//r1', expires_at: FUTURE });
       await secrets.putStaged(input.tid, { access_token: 'ya29.second' });
       expect(await secrets.getStaged(input.tid)).toEqual({ access_token: 'ya29.second' });
-      // Staged tokens sit under the reserved staged id with the provider-granted scopes.
       const raw = await vault.getStored({ provider: 'google', userId: linkStagedVaultUserId(input.tid) }, LINK_VAULT_ACCESS);
       expect(raw?.scopes).toEqual(['calendar.readonly', 'gmail.send']);
       await secrets.deleteStaged(input.tid);
@@ -158,7 +157,6 @@ for (const storage of ['sqlite', 'file'] as const) {
 
       const entry = await vault.getStored({ provider: 'google', userId: linkVaultUserId(connection_id) }, LINK_VAULT_ACCESS);
       expect(entry).toMatchObject({ accessToken: 'ya29.access', refreshToken: '1//refresh', scopes: ['calendar.readonly', 'gmail.send'] });
-      // A second commit has nothing staged.
       expect(await secrets.commitStaged(input.tid, connection_id)).toBe(false);
     });
 
@@ -198,13 +196,10 @@ for (const storage of ['sqlite', 'file'] as const) {
       const { connection_id } = await activate(input.tid);
       await secrets.put(connection_id, { access_token: 'ya29.expired', expires_at: PAST });
 
-      // CredVault refuses the reserved id without the capability; with it, plain get hides expired entries.
       await expect(vault.get({ provider: 'google', userId: linkVaultUserId(connection_id) })).rejects.toBeInstanceOf(ReservedVaultUserIdError);
       expect(await vault.get({ provider: 'google', userId: linkVaultUserId(connection_id) }, LINK_VAULT_ACCESS)).toBeNull();
-      // The secret store does not, and put kept the refresh token.
       expect(await secrets.get(connection_id)).toEqual({ access_token: 'ya29.expired', refresh_token: '1//refresh', expires_at: PAST });
 
-      // An expired staged set is readable too.
       const next = newTx({ intent: 'reauth', providers: ['google'], connection_id });
       await driveToConfirm(store, next);
       await secrets.putStaged(next.tid, { access_token: 'ya29.staged-expired', expires_at: PAST });
@@ -212,8 +207,6 @@ for (const storage of ['sqlite', 'file'] as const) {
     });
 
     it('works with a CredVault subclass and only ever calls CredVault public methods', async () => {
-      // A subclass whose public methods record their calls: the secret store
-      // calls CredVault's own prototype methods, so no override is ever hit.
       const calls: string[] = [];
       class RecordingVault extends CredVault {
         override async get(...args: Parameters<CredVault['get']>) { calls.push('get'); return super.get(...args); }
@@ -231,7 +224,6 @@ for (const storage of ['sqlite', 'file'] as const) {
       await viaSub.deleteStaged(input.tid);
       expect(await viaSub.getStaged(input.tid)).toBeNull();
       expect(calls).toEqual([]);
-      // The entries were written through CredVault's public methods into the subclass instance.
       await viaSub.putStaged(input.tid, { access_token: 'ya29.g', expires_at: PAST });
       expect((await CredVault.prototype.getStored.call(sub, { provider: 'google', userId: linkStagedVaultUserId(input.tid) }, LINK_VAULT_ACCESS))?.accessToken)
         .toBe('ya29.g');

@@ -44,7 +44,6 @@ describe('review regressions: commitConfirm scope bounds', () => {
       .rejects.toMatchObject({ code: 'invalid_scopes' });
     expect((await store.getTransaction(input.tid))?.step).toBe('confirm');
     expect(await store.listConnections({ client_id: 'acme', subject: 'user-123' })).toEqual([]);
-    // The requested subset still commits.
     const ok = await commit(store, input.tid, 'https://api.github.com', 'gh-1', ['read:user'], ['read:user', 'repo']);
     expect(ok.kind).toBe('committed');
     expect((await store.getGrant(ok.transaction.grant_id as string))?.scopes).toEqual(['read:user']);
@@ -56,7 +55,6 @@ describe('review regressions: commitConfirm scope bounds', () => {
     await expect(commit(store, input.tid, 'https://api.linear.app', 'lin-1', ['read', 'admin'], ['read', 'issues:create', 'admin']))
       .rejects.toMatchObject({ code: 'invalid_scopes' });
 
-    // Even a PAR that slipped 'admin' through cannot get it into a grant.
     const pushed = newTx({ providers: ['linear'], requested_scopes: { linear: ['read', 'admin'] }, required_scopes: {} });
     await driveToConfirm(store, pushed, { provider: 'linear', granted: ['read', 'admin'], accountId: 'lin-2' });
     await expect(commit(store, pushed.tid, 'https://api.linear.app', 'lin-2', ['read', 'admin'], ['read', 'admin']))
@@ -95,7 +93,6 @@ describe('review regressions: commitConfirm scope bounds', () => {
 
   it('stores provider_scopes from the exchange result and refuses a caller value that disagrees', async () => {
     const input = newTx();
-    // The exchange recorded only calendar.readonly.
     await driveToConfirm(store, input, { granted: ['calendar.readonly'] });
     await expect(commit(store, input.tid, 'https://www.googleapis.com', 'google-sub-1', ['gmail.readonly'], ['gmail.readonly']))
       .rejects.toMatchObject({ code: 'invalid_scopes' });
@@ -146,7 +143,6 @@ describe('review regressions: concurrent connects for one account never share a 
       const winConn = win.c.transaction.connection_id as string;
       const loseConn = lose.c.transaction.connection_id as string;
 
-      // Both claim before either commits (the racy case).
       await claim(win.tx, winConn, 40);
       await claim(lose.tx, loseConn, 40);
       const activated = await store.commitActivation({ tid: win.tx.tid, now: at(41) });
@@ -161,7 +157,6 @@ describe('review regressions: concurrent connects for one account never share a 
       expect(await store.getConnection(winConn)).toEqual(winnerConnBefore);
       expect(await store.getGrantForConnection(winConn)).toEqual(winnerGrantBefore);
 
-      // The loser is terminal now; nothing it does later touches the winner.
       expect(await store.endTransaction({ tid: lose.tx.tid, outcome: 'cancelled', now: at(43) })).toBeNull();
       expect(await store.sweepExpiredTransactions({ now: at(5000), limit: 10 })).toEqual([]);
       expect(await store.getConnection(winConn)).toEqual(winnerConnBefore);
@@ -333,7 +328,6 @@ describe('review regressions: a confirmed consent never overwrites a later grant
     expect(await store.getTransaction(tid)).toMatchObject({ outcome: 'failed', error: 'access_denied', consumed_at: at(61) });
     expect(await store.getConnection(connection_id)).toEqual(connBefore);
     expect(await store.getGrantForConnection(connection_id)).toEqual(grantBefore);
-    // A refused activation is failed, not activated, so the startup heal never sees it.
     expect((await store.listUnsettledActivations()).map((t) => t.tid)).not.toContain(tid);
   }
 
@@ -418,7 +412,6 @@ describe('review regressions: a confirmed consent never overwrites a later grant
   it('changes that leave the grant scopes untouched do not invalidate the confirm', async () => {
     const e = await existing();
     const { tx } = await confirmOnto('update', e.connection_id);
-    // Provider drops a scope the grant never held: the connection changes, the grant scopes do not.
     await store.applyProviderScopes({ connection_id: e.connection_id, provider_scopes: ['calendar.readonly', 'gmail.send', 'drive'], now: at(50) });
     await store.narrowGrant({ grant_id: e.grant_id, scopes: ['calendar.readonly', 'gmail.send', 'drive'], now: at(51) });
     await store.setConnectionStatus({ connection_id: e.connection_id, status: 'frozen', reason: 'grant_reuse_detected', now: at(52) });
@@ -463,7 +456,6 @@ describe('review regressions: a confirmed consent never overwrites a later grant
 
   it('shown_grant_scopes as an array is recorded in canonical form and must match the live grant', async () => {
     const e = await existing();
-    // What the screen showed matches the grant (different order and Google long form): activates.
     const ok = await confirmOnto('update', e.connection_id, ['calendar.readonly', 'calendar.events'], {
       shown: ['gmail.send', 'https://www.googleapis.com/auth/calendar.readonly', 'gmail.send'],
     });
@@ -471,7 +463,6 @@ describe('review regressions: a confirmed consent never overwrites a later grant
     await claim(ok.tx.tid, e.connection_id, 40);
     expect((await store.commitActivation({ tid: ok.tx.tid, now: at(41) })).grant.scopes).toEqual(['calendar.events', 'calendar.readonly']);
 
-    // The screen showed a stale grant: recorded verbatim, refused at activation.
     const stale = await confirmOnto('update', e.connection_id, ['calendar.readonly'], { shown: ['calendar.readonly', 'gmail.send'] });
     expect(stale.c.transaction.grant_scopes_at_confirm).toEqual(['calendar.readonly', 'gmail.send']);
     await expectRefused(stale.tx.tid, e.connection_id);

@@ -36,9 +36,6 @@ async function vaultWithoutGetForRefresh(): Promise<{ vault: CredVault; backend:
   const vault = new CredVault({ passphrase: PASSPHRASE, path: join(where, 'vault.json'), storage: 'file' });
   await vault.init();
   const backend = (vault as unknown as { backend: Partial<StorageBackend> }).backend;
-  // Exactly the interface a backend written for 2.0.0 offers. Both members are
-  // prototype methods on the built-in backends, so they are shadowed rather
-  // than deleted.
   backend.getForRefresh = undefined;
   backend.replaceIfUnchanged = undefined;
   return { vault, backend };
@@ -55,8 +52,6 @@ describe('getStored() on a backend without getForRefresh', () => {
     expect(fetched?.accessToken).toBe(TOKEN);
     expect(stored?.scopes).toEqual(['public_repo']);
     expect(fetched?.scopes).toEqual(['public_repo']);
-    // One accessor, one row: the fallback cannot disagree with get() about an
-    // ordinary entry, which is why the pinned-credential path can use it.
     expect(backend.get).toBeTypeOf('function');
   });
 
@@ -72,8 +67,6 @@ describe('getStored() on a backend without getForRefresh', () => {
     const { vault } = await vaultWithoutGetForRefresh();
     await vault.store({ provider: 'github', userId: 'alice', accessToken: TOKEN, scopes: ['public_repo'], expiresAt: new Date(Date.now() - 60_000) });
 
-    // getForRefresh would still return this row; the fallback does not, so the
-    // accessor that decides reports no connection.
     expect(await vault.getStored({ provider: 'github', userId: 'alice' })).toBeNull();
     expect(await vault.get({ provider: 'github', userId: 'alice' })).toBeNull();
   });
@@ -90,7 +83,6 @@ describe('getStored() on a backend without getForRefresh', () => {
       (error: Error) => error,
     );
     expect(stored).toBeInstanceOf(Error);
-    // The failure names the connection, never the credential inside it.
     expect((stored as Error).message).toContain('github/alice');
     expect((stored as Error).message).not.toContain(TOKEN);
   });

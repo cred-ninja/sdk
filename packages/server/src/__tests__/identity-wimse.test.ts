@@ -54,8 +54,6 @@ function publicJwk(key: KeyObject, extra: object = {}) {
   return { ...(key.export({ format: 'jwk' }) as object), ...extra };
 }
 
-// One issuer per trust domain. Both use kid "k1", so a WIT signed by the other
-// domain's key with a matching kid must still fail on the signature.
 const issuers: Record<string, { publicKey: KeyObject; privateKey: KeyObject; alg: Alg }> = {
   [TD]: { ...pair('ec'), alg: 'ES256' as Alg },
   [OTHER_TD]: { ...pair('ed25519'), alg: 'Ed25519' as Alg },
@@ -214,8 +212,6 @@ describe('replay', () => {
     await expect(src.authenticate(req)).resolves.not.toBeNull();
     expect(await refusalCode(src.authenticate(req))).toBe('replay');
     await expect(src.authenticate(mint().req)).resolves.not.toBeNull();
-    // Past exp but inside the skew window: still accepted once, so the replay
-    // entry must outlive exp until exp + skew.
     const late = mint({ wptClaims: { exp: NOW - 30 } }).req;
     await expect(src.authenticate(late)).resolves.not.toBeNull();
     expect(await refusalCode(src.authenticate(late))).toBe('replay');
@@ -253,8 +249,6 @@ describe('WIT trust', () => {
       { witSigner: { alg: 'Ed25519', key: issuers[OTHER_TD].privateKey }, witHeader: { alg: 'EdDSA' } },
       'wit_alg',
     );
-    // Same algorithm family, so only the signature can catch it: the other
-    // domain's ES256 issuer is configured, but not for this sub's domain.
     const otherIssuer = pair('ec');
     const sameAlgOther = loadTrustBundle(
       { jwks: { keys: [publicJwk(otherIssuer.publicKey, { kid: 'k1', use: 'wit-svid' })] } },
@@ -335,7 +329,6 @@ describe('WIT confirmation key', () => {
 describe('WPT', () => {
   it('wrong audience is refused; single-element aud array passes; Host is never used', async () => {
     await expectPair({ wptClaims: { aud: [TARGET] } }, { wptClaims: { aud: 'https://broker.example.net/v1/other' } }, 'wpt_audience');
-    // aud matches the Host header but not the configured target URI.
     await expectPair({}, { wptClaims: { aud: 'https://broker.example.net' } }, 'wpt_audience');
   });
 
@@ -357,7 +350,6 @@ describe('WPT', () => {
   });
 
   it('WPT alg different from cnf.jwk.alg is refused', async () => {
-    // cnf says ES256; the WPT is a valid Ed25519 signature by a different key type.
     await expectPair({}, { wptSigner: { alg: 'Ed25519', key: workloadEd.privateKey } }, 'wpt_alg_mismatch');
   });
 
@@ -488,7 +480,6 @@ describe('trust bundle loading', () => {
       [good, { kty: 'oct', k: 'c2VjcmV0', use: 'wit-svid', kid: 's' }],
       [good, { ...ec(), use: 'wit-svid' }],
       [good, { ...ec(), use: 'wit-svid', kid: 'a' }],
-      // A private key is refused even under another use.
       [good, { ...priv, use: 'jwt-svid' }],
     ];
     for (const keys of cases) {

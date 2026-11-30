@@ -137,8 +137,6 @@ export function createLinkHooks(deps: LinkHooksDeps, options: LinkHooksOptions =
   async function onGrantUpdated(input: LinkGrantUpdatedHookInput): Promise<void> {
     const { grant, previous_scopes } = input;
     if (!Array.isArray(previous_scopes) || !previous_scopes.every((s) => typeof s === 'string')) {
-      // Fail loudly rather than skip the previous bound: the server keeps the
-      // activation unsettled and its heal runs this again.
       throw new TypeError('onGrantUpdated: previous_scopes must be a string array');
     }
     const bound = intersectScopes(canonicalScopeSet(grant.scopes), canonicalScopeSet(previous_scopes));
@@ -193,11 +191,8 @@ export function createLinkHooks(deps: LinkHooksDeps, options: LinkHooksOptions =
   return { checkLinkAccess, onActivate, onGrantUpdated, setAgentPermission };
 }
 
-// Compile-time proof that createLinkHooks satisfies the protocol factory type.
 const _createLinkHooksIsFactory: LinkHooksFactory = createLinkHooks;
 void _createLinkHooksIsFactory;
-
-// ── checkLinkAccess ──────────────────────────────────────────────────────────
 
 /**
  * The decision table from LinkHooks.checkLinkAccess, row for row, in order.
@@ -218,38 +213,29 @@ async function evaluateLinkAccess(
   const nowMs = Date.parse(input.now);
   if (Number.isNaN(nowMs)) throw new TypeError('checkLinkAccess: now must be an ISO timestamp');
 
-  // Row 1: a blank requested scope is malformed, never "everything".
   if (hasBlankScope(input.requested_scopes)) return deny('permission_required');
 
-  // Row 2: unknown connection or provider mismatch.
   const connection = isConnectionId(input.connection_id) ? await store.getConnection(input.connection_id) : null;
   if (!connection || connection.id !== input.connection_id) return deny('permission_required');
   if (input.provider !== undefined && input.provider !== connection.provider) return deny('permission_required');
 
-  // Row 3: the connection's client is unknown or not active (for example
-  // disabled by an operator).
   const client = await store.getClient(connection.client_id);
   if (!client || client.client_id !== connection.client_id || client.status !== 'active') {
     return deny('grant_revoked');
   }
 
-  // Row 4: connection status not active.
   if (connection.status !== 'active') return deny(connectionStatusCode(connection));
 
-  // Row 5: grant missing.
   const grant = await store.getGrantForConnection(connection.id);
   if (!grant || grant.connection_id !== connection.id) return deny('grant_revoked');
 
-  // Row 6: grant status not active, or expires_at passed.
   const grantDenial = grantStatusCode(grant, input.now);
   if (grantDenial) return deny(grantDenial);
 
-  // Row 7: use, grant_id differs (a missing grant_id differs too).
   if (input.operation === 'use' && input.grant_id !== grant.id) return deny('grant_revoked');
 
   const requested = canonicalScopeSet(input.requested_scopes);
 
-  // Row 8: no verified agent, no Permission, or an expired Permission.
   const agentId = input.agent_id;
   if (typeof agentId !== 'string' || agentId === '') return deny('permission_required', requested);
   const permission = await permissions.get(agentId, connection.id);
@@ -257,20 +243,15 @@ async function evaluateLinkAccess(
     return deny('permission_required', requested);
   }
 
-  // Row 9: requested scope outside grant.scopes.
   const outsideGrant = scopeDifference(requested, grant.scopes);
   if (outsideGrant.length > 0) return deny('insufficient_scope', outsideGrant);
 
-  // Row 10: requested scope outside the permission.
   const outsidePermission = scopeDifference(requested, permission.allowedScopes);
   if (outsidePermission.length > 0) return deny('permission_required', outsidePermission);
 
-  // effective = requested (or all, when requested is empty) ∩ grant ∩ permission.
   const base = requested.length > 0 ? requested : canonicalScopeSet(grant.scopes);
   const effective = intersectScopes(intersectScopes(base, grant.scopes), permission.allowedScopes);
 
-  // Not a table row: an empty request that resolves to no scopes at all is
-  // denied, so no caller can mistake [] for "everything stored".
   if (effective.length === 0) return deny('permission_required');
 
   return { ok: true, connection, grant, permission, effective_scopes: effective };
@@ -298,7 +279,6 @@ function isUsablePermission(
     const expiresMs = permission.expiresAt instanceof Date
       ? permission.expiresAt.getTime()
       : Date.parse(String(permission.expiresAt));
-    // An unreadable expiry counts as expired.
     if (Number.isNaN(expiresMs) || expiresMs <= nowMs) return false;
   }
   return true;
@@ -337,8 +317,6 @@ function deny(code: LinkMachineErrorCode, missing?: readonly string[]): LinkAcce
   return { ok: false, code, status };
 }
 
-// ── setAgentPermission helpers ───────────────────────────────────────────────
-
 function fail(error: 'invalid_scope' | LinkMachineErrorCode): LinkSetAgentPermissionResult {
   const status = error === 'invalid_scope' ? LINK_API_ERROR_STATUS.invalid_scope : LINK_MACHINE_ERROR_STATUS[error];
   return { ok: false, error, status };
@@ -352,8 +330,6 @@ function fail(error: 'invalid_scope' | LinkMachineErrorCode): LinkSetAgentPermis
 function opaqueFailure(): LinkSetAgentPermissionResult {
   return { ok: false, error: 'permission_required', status: LINK_OPAQUE_FAILURE_STATUS };
 }
-
-// ── Permission writes ────────────────────────────────────────────────────────
 
 interface UpsertInput {
   agentId: string;
@@ -401,16 +377,12 @@ async function upsertLinkPermission(permissions: LinkPermissionPort, input: Upse
       lastError = error;
       continue;
     }
-    // Read back so the caller sees the row as stored (a concurrent upsert
-    // may have replaced the id the write above returned).
     const stored = await permissions.get(input.agentId, input.connectionId);
     if (stored && scopeSetsEqual(stored.allowedScopes, input.scopes)) return stored;
     if (!stored) {
       lastError = new Error('Permission vanished during upsert');
       continue;
     }
-    // A concurrent writer set different scopes; it is at least as valid
-    // as ours (every writer is bounded by the grant). Report what is stored.
     return stored;
   }
   throw lastError instanceof Error ? lastError : new Error('Permission upsert failed');

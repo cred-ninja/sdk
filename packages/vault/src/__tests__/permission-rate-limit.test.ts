@@ -22,7 +22,6 @@ describe('checkPermissionRateLimit', () => {
   it('never admits more than the limit in any trailing window', () => {
     const start = BOUNDARY - 30_000;
     for (let i = 0; i < 5; i += 1) expect(backend.checkPermissionRateLimit(ID, 5, MINUTE, at(start + i))).toBe(true);
-    // A fixed window would have refilled all five at BOUNDARY, 30 seconds later.
     expect(backend.checkPermissionRateLimit(ID, 5, MINUTE, at(BOUNDARY + 1))).toBe(false);
     expect(backend.checkPermissionRateLimit(ID, 5, MINUTE, at(start + MINUTE - 1))).toBe(false);
   });

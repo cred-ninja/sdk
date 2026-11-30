@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-// The final hop with a WIT issued by ANOTHER implementation: Cred trusts that
-// issuer's bundle file, maps the WIT's subject to an agent, and the agent
-// (proving its workload with that WIT and key) obtains a delegation with
-// WIT + WPT and makes a delegated read with WIT + HTTP signature. Prints each
-// request's outcome and the audit lines. No Txn-Tokens (the other
-// implementations do not mint domain Txn-Tokens).
-//
-//   node final-hop.mjs <bundle.json> <trust-domain> <svid.json>
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';

@@ -9,8 +9,6 @@ trap 'rm -rf "$TMPDIR"' EXIT
 DIST_DIR="$TMPDIR/dist"
 mkdir -p "$DIST_DIR"
 
-# The Python packages are released in lockstep (scripts/check-release-hygiene.mjs),
-# so the SDK's version names every wheel built here.
 VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$REPO_ROOT/packages/sdk-python/pyproject.toml" | head -1)"
 if [ -z "$VERSION" ]; then
   echo "could not read the version from packages/sdk-python/pyproject.toml" >&2
@@ -37,9 +35,6 @@ done
 "$PYTHON_BIN" -m venv "$TMPDIR/venv"
 VENV_PY="$TMPDIR/venv/bin/python"
 "$VENV_PY" -m pip install --upgrade pip >/dev/null
-# Install the actual built files, never a same-version release from the index.
-# The framework integrations require Python 3.10 except for LangChain.
-# The SDK and LangChain integration also support Python 3.9.
 "$BUILD_PY" - "$VENV_PY" "$DIST_DIR" <<'PY'
 from email.parser import BytesParser
 from pathlib import Path

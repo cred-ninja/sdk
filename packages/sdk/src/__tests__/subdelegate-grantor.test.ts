@@ -48,8 +48,6 @@ async function setup(rows: Partial<Record<RoleName | 'parentByDid' | 'ghost', Ro
   for (const role of ['origin', 'parent', 'child', 'ghost'] as const) {
     const agent = await generateAgentIdentity();
     agents[role] = agent;
-    // `ghost` is deliberately left unregistered: no agent record and no
-    // Permission row, the legacy shape this change must not narrow.
     if (role === 'ghost') continue;
     const now = new Date().toISOString();
     await vault.registerAgent({
@@ -135,8 +133,6 @@ describe("Cred.subDelegate() local mode: the grantor's own Permission", () => {
   });
 
   it('takes the tighter of a grantor\'s record-id row and its DID row', async () => {
-    // The record-id row would allow the hop; the DID row caps depth at 0.
-    // Neither row may widen the other, so the hop is refused.
     const s = await setup({ origin: PERMISSIVE, parent: PERMISSIVE, parentByDid: { delegatable: true, maxDelegationDepth: 0 }, child: PERMISSIVE });
     const root = await s.cred.delegate({ service: 'github', userId: 'alice', appClientId: 'local', agentDid: s.agents.parent.did, scopes: SCOPES });
     await expect(s.cred.subDelegate({
@@ -208,7 +204,6 @@ describe("Cred.subDelegate() local mode: the grantor's present scopes and validi
     await s.vault.updatePermission(row.id, { allowedScopes: [RETAINED] });
 
     const get = vi.spyOn(CredVault.prototype, 'get');
-    // Inheriting the receipt's scopes asks for the dropped one too.
     const inherited = await attempt(() => s.cred.subDelegate({
       parentReceipt: root.receipt!, service: 'github', userId: 'alice', appClientId: 'local', agentDid: s.agents.child.did, scopes: SCOPES,
     }));
@@ -216,7 +211,6 @@ describe("Cred.subDelegate() local mode: the grantor's present scopes and validi
     expect(inherited.credentialReleased === false && inherited.error.code).toBe('invalid_scope');
     expect(get).not.toHaveBeenCalled();
 
-    // Asking for the dropped scope alone is the same refusal.
     const explicit = await attempt(() => s.cred.subDelegate({
       parentReceipt: root.receipt!, service: 'github', userId: 'alice', appClientId: 'local', agentDid: s.agents.child.did, scopes: [DROPPED],
     }));
@@ -301,7 +295,6 @@ describe("Cred.subDelegate() local mode: derived reads over the stored connectio
   it('refuses a github.read hop from a stale receipt once the grantor is narrowed to public_repo over a repo token', async () => {
     const s = await setup({ parent: { ...PERMISSIVE, allowedScopes: ['repo'] }, child: { ...PERMISSIVE, allowedScopes: ['github.read'] } }, ['repo']);
     const root = await s.cred.delegate({ ...base(s.agents.parent.did), scopes: ['github.read'] });
-    // The receipt names the derived read while the token still backed it.
     expect(root.scopes).toEqual(['github.read']);
     const row = await rowFor(s.vault, 'parent');
     await s.vault.updatePermission(row.id, { allowedScopes: ['public_repo'] });
@@ -312,8 +305,6 @@ describe("Cred.subDelegate() local mode: derived reads over the stored connectio
     }));
     expect(refused.credentialReleased, JSON.stringify(refused)).toBe(false);
     expect(refused.credentialReleased === false && refused.error.code).toBe('invalid_scope');
-    // Refused before the credential read, so nothing was released or refreshed,
-    // and the refusal names the scope rather than the token.
     expect(get).not.toHaveBeenCalled();
     expect(refused.credentialReleased === false && refused.error.message).not.toContain('synthetic-provider-token');
   });
@@ -335,8 +326,6 @@ describe("Cred.subDelegate() local mode: derived reads over the stored connectio
     expect(refused.credentialReleased === false && refused.error.code).toBe('invalid_scope');
     expect(get).not.toHaveBeenCalled();
 
-    // The DID row is what narrowed the grantor: widened back to the token's own
-    // scope, the same hop is allowed, so the refusal above came from that row.
     const didRow = await s.vault.getPermission(s.agents.parent.did, 'github');
     expect(didRow).not.toBeNull();
     await s.vault.updatePermission(didRow!.id, { allowedScopes: ['repo'] });
@@ -380,8 +369,6 @@ describe('Cred.subDelegate() local mode: a wildcard parent receipt', () => {
     const store = (scopes: string[]) => vault.store({
       provider: 'crm', userId: 'alice', accessToken: 'synthetic-crm-token', scopes, expiresAt: new Date(Date.now() + 3_600_000),
     });
-    // The receipt is minted over a wildcard the connection names, then the
-    // connection is reconnected to the concrete scopes an operator really holds.
     await store(['crm.*', ...CRM]);
     const grantor = await generateAgentIdentity();
     const child = await generateAgentIdentity();
@@ -420,14 +407,10 @@ describe('Cred.subDelegate() local mode: a wildcard parent receipt', () => {
       service: 'crm', userId: 'alice', appClientId: 'local', agentDid: s.child.did, parentReceipt: s.root.receipt!, scopes: ['crm.read'],
     });
 
-    // What was validated and minted.
     expect(child.scopes).toEqual(['crm.read']);
     const claims = JSON.parse(Buffer.from(child.receipt!.split('.')[1]!, 'base64url').toString('utf8')) as { scopes: string[] };
     expect(claims.scopes).toEqual(['crm.read']);
 
-    // What the vault recorded as selected for the child's delegation: the same
-    // scope, chosen by name — not the empty list that means "unspecified" and
-    // picks `crm.write` out of the connection.
     const recorded = delegationRecords(s).filter((e) => !before.has(e.id));
     expect(recorded.length).toBeGreaterThan(0);
     for (const event of recorded) expect(event.scopes).toEqual(['crm.read']);
@@ -450,7 +433,6 @@ describe('Cred local mode: a Notion connection with no stored scopes', () => {
     const options = { passphrase: PASSPHRASE, path: join(where, 'vault.sqlite'), storage: 'sqlite' as const };
     const vault = new CredVault(options);
     await vault.init();
-    // The ordinary Notion shape: the token carries no scopes at all.
     await vault.store({
       provider: 'notion', userId: 'bob', accessToken: NOTION_TOKEN, scopes: [], expiresAt: new Date(Date.now() + 3_600_000),
     });
@@ -566,9 +548,6 @@ describe("Cred.subDelegate() local mode: the receiving agent's ceiling bounds th
     expect(recorded.length).toBeGreaterThan(0);
     for (const event of recorded) expect(event.scopesGranted).toEqual(['crm.read']);
 
-    // The receipt cannot anchor a hop to a scope this one did not select.
-    // Either refusal is a refusal: the helper reports an empty grant before it
-    // reports an escalation, and both leave the credential unreleased.
     const grand = await attempt(() => s.cred.subDelegate({
       ...s.base, parentReceipt: child.receipt!, agentDid: s.grandchild.did, scopes: ['crm.write'],
     }));
@@ -625,10 +604,6 @@ describe('Cred.subDelegate() local mode: the receiving Permission bounds a hop',
   });
 
   it('issues it once the recipient row names the read itself', async () => {
-    // Local mode reads the receiving Permission exactly, so the read is issued
-    // when the row names it. That is the documented way to allow a derived read
-    // deliberately, and it shows the refusal above came from that row and not
-    // from the connection or the service.
     const s = await setup({ parent: { ...PERMISSIVE, allowedScopes: ['repo'] }, child: { ...PERMISSIVE, allowedScopes: ['github.read'] } }, ['repo']);
     const root = await s.cred.delegate({ ...base(s.agents.parent.did), scopes: ['github.read'] });
     expect(root.scopes).toEqual(['github.read']);

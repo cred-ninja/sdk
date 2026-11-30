@@ -19,12 +19,6 @@ def _identity_kwargs(agent_identity: Any) -> dict[str, Any]:
     return {"agent_identity": agent_identity} if agent_identity is not None else {}
 
 
-# ── Delegation token store ────────────────────────────────────────────────────
-#
-# The model only ever sees ``delegation_id``. The Delegation Token that
-# ``cred_use`` needs stays in this in-process mapping (delegation_id ->
-# (token, expiry)), populated by ``cred_delegate`` and read by ``cred_use``.
-
 _DELEGATION_TOKENS: dict[str, tuple[str, float, str, str, Optional[str]]] = {}
 
 
@@ -78,8 +72,6 @@ def _expiry_epoch(result: Any) -> float:
     return time.time() + (expires_in if isinstance(expires_in, (int, float)) else 0)
 
 
-# ── Input schemas ─────────────────────────────────────────────────────────────
-
 class DelegateInput(BaseModel):
     service: str = Field(description="Service slug to get a token for (e.g. 'google', 'github')")
     app_client_id: str = Field(description="The Cred app client ID to delegate for")
@@ -115,8 +107,6 @@ class RevokeInput(BaseModel):
     )
 
 
-# ── Tools ─────────────────────────────────────────────────────────────────────
-
 class CredDelegateTool(BaseTool):
     """Get an OAuth access token for a third-party service on behalf of the current user."""
 
@@ -128,12 +118,10 @@ class CredDelegateTool(BaseTool):
     )
     args_schema: Type[BaseModel] = DelegateInput
 
-    # Injected by CredToolkit
     _cred: Any = None
     _user_id: str = ""
     _token_format: str = "raw"
     _base_url: str = ""
-    # The agent's DPoP signing identity; never part of the tool's input or output.
     _agent_identity: Any = None
     _cache: dict[tuple[str, str, str, str, tuple[str, ...]], tuple[Any, float]] = {}
 
@@ -144,7 +132,6 @@ class CredDelegateTool(BaseTool):
         scopes: Optional[list[str]],
     ) -> Any:
         resolved_scopes = scopes or []
-        # A handle is bound to the agent's key, so the key is part of the cache key.
         agent_did = getattr(self._agent_identity, "did", "")
         cache_key = (self._token_format, agent_did, service, app_client_id, tuple(resolved_scopes))
         cached = self._cache.get(cache_key)
@@ -220,7 +207,6 @@ class CredUseTool(BaseTool):
     _cred: Any = None
     _base_url: str = ""
     _user_id: str = ""
-    # The agent's DPoP signing identity; never part of the tool's input or output.
     _agent_identity: Any = None
 
     def _run(
@@ -267,7 +253,6 @@ class CredStatusTool(BaseTool):
         "Returns a list of connected services with their granted scopes."
     )
 
-    # Injected by CredToolkit
     _cred: Any = None
     _user_id: str = ""
 
@@ -294,7 +279,6 @@ class CredRevokeTool(BaseTool):
     )
     args_schema: Type[BaseModel] = RevokeInput
 
-    # Injected by CredToolkit
     _cred: Any = None
     _user_id: str = ""
 

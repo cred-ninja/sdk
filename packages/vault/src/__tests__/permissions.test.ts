@@ -141,8 +141,6 @@ describe('PermissionStore', () => {
     expect(await store.checkRateLimit(permission.id, 1, 60_000, new Date('2026-03-19T00:01:05.000Z'))).toBe(true);
   });
 
-  // ── update() ─────────────────────────────────────────────────────────────
-
   it('a freshly created permission has updatedAt equal to createdAt', async () => {
     const permission = await store.create({
       agentId: 'agt_1',
@@ -168,7 +166,6 @@ describe('PermissionStore', () => {
       createdBy: 'user_1',
     });
 
-    // Ensure the clock moves so updatedAt is distinguishable from createdAt.
     await new Promise((resolve) => setTimeout(resolve, 5));
 
     const updated = await store.update(created.id, {
@@ -194,7 +191,6 @@ describe('PermissionStore', () => {
     await expect(store.update('perm_does_not_exist', { allowedScopes: ['repo'] }))
       .rejects.toThrow(/not found/i);
 
-    // Confirm no row was silently created for the bogus id.
     expect(await store.list('agt_1')).toHaveLength(0);
   });
 
@@ -209,8 +205,6 @@ describe('PermissionStore', () => {
       createdBy: 'user_1',
     });
 
-    // UpdatePermissionInput structurally has no agentId/connectionId keys —
-    // even if a caller forces one through with `as any`, it must be ignored.
     const updated = await store.update(created.id, {
       allowedScopes: ['repo', 'issues'],
       ...( { agentId: 'agt_2', connectionId: 'slack' } as any ),
@@ -233,9 +227,7 @@ describe('PermissionStore', () => {
       createdBy: 'user_1',
     });
 
-    // First update narrows allowedScopes only.
     await store.update(created.id, { allowedScopes: ['repo'] });
-    // Second update changes rateLimit only — must not clobber the first write.
     const afterSecond = await store.update(created.id, {
       rateLimit: { maxRequests: 20, windowMs: 60_000 },
     });
@@ -245,13 +237,6 @@ describe('PermissionStore', () => {
   });
 
   it('update runs against the updated_at migration path against a database file that predates the column', async () => {
-    // Simulate a pre-migration database: create vault_permissions with the
-    // OLD schema (no updated_at column at all — mirrors the shape before
-    // this unit's migration) and insert a row directly, bypassing
-    // SQLiteBackend entirely. Then open it with SQLiteBackend, whose init()
-    // must detect the missing column (PRAGMA table_info) and ALTER TABLE
-    // ADD COLUMN it in, and confirm update() succeeds against that repaired
-    // row.
     const migTmpDir = mkdtempSync(join(tmpdir(), 'cred-permissions-migration-'));
     try {
       const dbPath = join(migTmpDir, 'vault.db');
@@ -286,7 +271,6 @@ describe('PermissionStore', () => {
       `).run(legacyId, 'agt_legacy', 'github', JSON.stringify(['repo']), legacyCreatedAt, 'user_1');
       rawDb.close();
 
-      // SQLiteBackend.init() must find no updated_at column and add it.
       const backend = new SQLiteBackend(dbPath);
       backend.init();
       const store = new PermissionStore(backend);
@@ -294,8 +278,6 @@ describe('PermissionStore', () => {
       const legacyPermission = await store.get('agt_legacy', 'github');
       expect(legacyPermission).not.toBeNull();
       expect(legacyPermission?.id).toBe(legacyId);
-      // updated_at is NULL for a pre-migration row (ALTER TABLE ADD COLUMN
-      // has no DEFAULT) — falls back to createdAt.
       expect(legacyPermission?.updatedAt).toBe(legacyCreatedAt);
 
       const updated = await store.update(legacyId, { allowedScopes: ['repo', 'issues'] });
@@ -308,19 +290,8 @@ describe('PermissionStore', () => {
   });
 
   it('narrowing allowedScopes via update() is prospective-only — documented, not independently testable at this layer', () => {
-    // /api/v1/use (packages/server) resolves a brokered delegation handle's
-    // scopes from an in-memory snapshot captured at delegation time and
-    // never re-reads the Permission row — so there is no vault-layer call
-    // path that could observe a narrowed permission affecting an
-    // already-issued handle. This is structurally guaranteed by that
-    // route's implementation, not by anything in PermissionStore. See
-    // packages/server/src/__tests__/server.test.ts for an HTTP-level test
-    // that delegates, narrows the permission, and confirms a subsequent
-    // POST /api/v1/use with the same handle is unaffected.
     expect(true).toBe(true);
   });
-
-  // ── file-backend 501 mapping ─────────────────────────────────────────────
 
   it('any Permission method against the file backend throws "not supported" (no Permission support in FileBackend)', async () => {
     const fileTmpDir = mkdtempSync(join(tmpdir(), 'cred-permissions-file-'));

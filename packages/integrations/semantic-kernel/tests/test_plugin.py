@@ -83,8 +83,6 @@ def plugin(mock_cred):
         )
 
 
-# -- constructor ---------------------------------------------------------------
-
 class TestConstructor:
     def test_creates_cred_client(self):
         with patch("cred_semantic_kernel.plugin.Cred") as mock_cls:
@@ -117,11 +115,8 @@ class TestConstructor:
         assert plugin._token_format == "handle"
 
 
-# -- kernel_function metadata --------------------------------------------------
-
 class TestKernelFunction:
     def test_delegate_has_kernel_function_metadata(self, plugin):
-        # kernel_function decorator adds __kernel_function_metadata__
         assert hasattr(plugin.delegate, "__kernel_function__")
 
     def test_delegate_is_callable(self, plugin):
@@ -130,8 +125,6 @@ class TestKernelFunction:
     def test_use_is_callable(self, plugin):
         assert callable(plugin.use)
 
-
-# -- delegate invocation -------------------------------------------------------
 
 class TestDelegate:
     def test_returns_json_with_access_token(self, plugin, mock_cred):
@@ -334,8 +327,6 @@ class TestDelegate:
         assert request_mock.called
 
 
-# ── DPoP: agent_identity reaches delegate_handle() and use() ─────────────────
-
 import base64 as _b64
 import hashlib as _hashlib
 
@@ -380,7 +371,6 @@ def _assert_dpop_bound(calls: list, identity, outputs: list) -> None:
     assert use_claims["htu"] == f"{BASE_URL}/api/v1/use"
     expected_ath = _b64.urlsafe_b64encode(_hashlib.sha256(HANDLE_TOKEN.encode()).digest()).rstrip(b"=").decode()
     assert use_claims["ath"] == expected_ath
-    # cred_req: the proof commits to the exact /api/v1/use body sent.
     expected_req = _b64.urlsafe_b64encode(
         _hashlib.sha256(canonical_json(use_call["body"]).encode("utf-8")).digest(),
     ).rstrip(b"=").decode()
@@ -388,7 +378,6 @@ def _assert_dpop_bound(calls: list, identity, outputs: list) -> None:
     assert use_call["headers"]["Authorization"] == f"DPoP {HANDLE_TOKEN}"
     assert "delegation_id" not in use_call["body"]
 
-    # The key never reaches what the model sees.
     for output in outputs:
         assert identity.private_key.hex() not in output
         assert HANDLE_TOKEN not in output

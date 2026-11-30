@@ -136,7 +136,6 @@ describe('binding: a Txn-Token rides only on the proof that covers it', () => {
     const res = await send(s.app, 'post', '/api/v1/delegate', {
       ...wptHeaders(w, '/api/v1/delegate'), dpop: createDpopProof(s.agent, 'POST', `${BASE}/api/v1/delegate`),
     }, json);
-    // Before the fix the mixed-case key never matched, so the requirement was off and this answered 200.
     expect(res.status).toBe(401);
   });
 
@@ -180,7 +179,6 @@ describe('binding: a Txn-Token rides only on the proof that covers it', () => {
     const minted = await delegateWithHttpSig(s.app, s.agent, wb, {}, { 'txn-token': tts.mint() });
     expect(minted.status).toBe(200);
     const seen = provider();
-    // Through domain C (no Txn-Token trust), with no Txn-Token: refused.
     const viaC = await useWithHttpSig(s.app, s.agent, minted.body.access_token, wc, { url: CALENDAR, method: 'GET' });
     expect(viaC.status).toBe(400);
     const delViaC = await delegateWithHttpSig(s.app, s.agent, wc);
@@ -226,7 +224,6 @@ describe('authority only narrows', () => {
     });
     expect(res.status).toBe(403);
     expect(seen).toHaveLength(0);
-    // The refusal is recorded under the same transaction id.
     const denied = (await auditFor(s.app)).filter((e) => e.outcome === 'denied');
     expect(denied.map((e) => e.metadata?.txn)).toContain('txn-write-1');
   });
@@ -248,7 +245,6 @@ describe('authority only narrows', () => {
     expect(res.status).toBe(403);
     expect(res.body.error).toBe('txn_autonomous');
     expect(seen).toHaveLength(0);
-    // Nor obtain one.
     const del = await delegateWithHttpSig(s.app, s.agent, s.w, {}, { 'txn-token': s.tts.mint({ sub: 'workload:nightly-batch' }) });
     expect(del.status).toBe(403);
   });
@@ -338,12 +334,10 @@ describe('audit context stays with its request', () => {
       req.end();
     });
     try {
-      // Request 1: a delegation inside transaction txn-keepalive-1 (writes audit with txn and workload).
       const json = JSON.stringify({ token_format: 'handle', agent_did: s.agent.did, service: 'google', user_id: 'default', scopes: ['calendar.readonly'] });
       const { httpSigHeaders } = await import('./wimse-fixture.js');
       const txn = s.tts.mint({ txn: 'txn-keepalive-1' });
       const h1 = httpSigHeaders(s.w, 'POST', '/api/v1/delegate', { body: json, headers: { 'content-type': 'application/json', 'txn-token': txn } });
-      // The fixture signs for BASE; this server listens elsewhere, so sign for its real audience.
       const real = (await import('../identity/http-signature.js')).signWimseRequest({
         method: 'POST', path: '/api/v1/delegate', headers: { 'content-type': 'application/json', 'txn-token': txn }, body: Buffer.from(json),
         wit: s.w.wit, privateKey: s.w.key.privateKey, alg: 'ES256', audience: `${BASE}/api/v1/delegate`,
@@ -351,7 +345,6 @@ describe('audit context stays with its request', () => {
       void h1;
       const status1 = await call('POST', '/api/v1/delegate', { ...real, dpop: createDpopProof(s.agent, 'POST', `${BASE}/api/v1/delegate`), 'content-length': String(Buffer.byteLength(json)) }, json);
       expect(status1).toBe(200);
-      // Request 2, same socket: a refused, unauthenticated request (writes a deny event).
       const status2 = await call('GET', '/api/v1/connections?user_id=default', { 'workload-identity-token': 'not.a.wit' });
       expect(status2).toBeGreaterThanOrEqual(400);
       const events = await auditFor(s.app);
@@ -377,7 +370,6 @@ describe('audit context stays with its request', () => {
       const r = await useWithHttpSig(s.app, s.agent, token, s.w, { url: CALENDAR, method: 'GET' }, { extraHeaders: { 'txn-token': s.tts.mint({ txn: 'txn-agg-1', scope: 'payments.send' }) } });
       expect(r.status).toBe(403);
     }
-    // Flushed outside any request: the summary must not lose (or borrow) a txn.
     s.flushAuditAggregates();
     const rows = (await auditFor(s.app)).filter((e) => e.metadata?.aggregated);
     expect(rows.length).toBeGreaterThan(0);
@@ -394,7 +386,6 @@ describe('audit context stays with its request', () => {
     };
     expect(inside.status).toBe(200);
     expect(claims(inside).txn).toBe('txn-receipt-1');
-    // The SDK's receipt verifier still accepts it (it reads named claims only).
     const { verifyDelegationReceipt } = await import('@credninja/sdk');
     const crypto = await import('node:crypto');
     const seed = crypto.scryptSync('test-passphrase-not-for-production', 'cred:local-receipt:v1', 32);
@@ -423,7 +414,6 @@ describe('proof and body handling on /use and form posts', () => {
     const res = await useWithHttpSig(s.app, s.agent, token, null, { url: CALENDAR, method: 'GET' }, {
       extraHeaders: { 'workload-identity-token': s.w.wit, 'txn-token': s.tts.mint() },
     });
-    // The WPT path refuses an Authorization that is not the WPT scheme.
     expect(res.status).toBe(401);
     expect(seen).toHaveLength(0);
   });
@@ -433,7 +423,6 @@ describe('proof and body handling on /use and form posts', () => {
     const form = 'grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&subject_token=x';
     const h = httpSigHeaders(s.w, 'POST', '/api/v1/token', { body: form, headers: { 'content-type': 'application/x-www-form-urlencoded' } });
     const ok = await send(s.app, 'post', '/api/v1/token', h, form);
-    // Authenticated, and the route saw the form fields (it refuses the exchange on its own terms).
     expect(ok.body?.type).not.toBe('https://iana.org/assignments/http-problem-types#wimse-signature-invalid');
     expect(JSON.stringify(ok.body)).not.toMatch(/grant_type.*required|unsupported_grant_type/);
     const h2 = httpSigHeaders(s.w, 'POST', '/api/v1/token', { body: form, headers: { 'content-type': 'application/x-www-form-urlencoded' } });
@@ -490,7 +479,6 @@ describe('never forwarded, and checked fresh before the provider call', () => {
     };
     const s = await setup({ config: { guard: new CredGuard({ policies: [probe] }) } });
     const token = await delegated(s);
-    // Storage can lose a record outside Cred's API; simulate that mid-call.
     drop = () => { (s.vault as any).getAgentByDid = async () => null; };
     const seen = provider();
     const res = await useWithHttpSig(s.app, s.agent, token, s.w, { url: CALENDAR, method: 'GET' }, { extraHeaders: { 'txn-token': s.tts.mint() } });

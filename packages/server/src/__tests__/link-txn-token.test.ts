@@ -29,7 +29,6 @@ describe('Cred Link delegation with a Txn-Token', () => {
     const b = trustDomain('domain-b.example');
     const w = b.workload();
     const tts = txnIssuer('domain-b.example');
-    // Filled once the Link agent's did:key exists; the server reads it per request.
     const mappings: ExternalIdentityMapping[] = [];
     h = await makeHarness({
       externalIdentity: {
@@ -41,7 +40,6 @@ describe('Cred Link delegation with a Txn-Token', () => {
     const { app, fake } = h;
     const agent = await agentFor(app);
     mappings.push({ kind: 'wimse', subject: w.subject, agentDid: agent.did });
-    // An external identity maps only to an agent already in the vault.
     const now = new Date().toISOString();
     await h.server.vault.registerAgent({
       id: opts.agentRecordId ?? `agt_${crypto.randomBytes(6).toString('hex')}`, did: agent.did, fingerprint: crypto.randomBytes(16).toString('hex'),
@@ -104,8 +102,6 @@ describe('Cred Link delegation with a Txn-Token', () => {
   });
 
   it('refuses a Link agent whose own did:key is Txn-required, even when it binds the delegation to a fresh key', async () => {
-    // The Link agent (principal server-agent) is the vault agent whose did:key
-    // is mapped from a trust domain that requires Txn-Tokens.
     const { app, connectionId } = await linkWithWorkload({}, { agentRecordId: LINK_AGENT_ID });
     const fresh = await newAgent();
     const res = await delegateAs(app, fresh, { connection_id: connectionId }, { bearer: AGENT_TOKEN, base: BASE });

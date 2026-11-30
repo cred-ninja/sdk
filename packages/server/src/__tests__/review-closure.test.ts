@@ -1,4 +1,3 @@
-// Regressions from an independent review of the release candidate, through the public routes.
 import { describe, it, expect, afterAll, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import fs from 'fs';

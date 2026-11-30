@@ -70,8 +70,6 @@ describe('guard wiring (U1)', () => {
     const first = await client.callTool({ name: 'cred_status', arguments: { user_id: 'default' } });
     const second = await client.callTool({ name: 'cred_status', arguments: { user_id: 'default' } });
 
-    // A configured rate limit of 1/window would deny the second call if guard
-    // wrapping were active; both succeed because wrapping was skipped.
     expect(first.isError).toBeUndefined();
     expect(second.isError).toBeUndefined();
   });
@@ -96,11 +94,6 @@ describe('guard wiring (U1)', () => {
   });
 
   it('isolates guardDecision per call when the same context object is passed to concurrent calls (regression: shared toolContext mutation race)', async () => {
-    // Reproduces the scenario in server.ts: toolContext is one object shared
-    // across every tool call. wrapMcpToolHandler mutates its ctx argument in
-    // place, so if wireGuardedTool passed that shared object straight
-    // through, two calls in flight at once could clobber each other's
-    // guardDecision before either handler reads it back.
     const guard = new CredGuard({ policies: [rateLimitPolicy({ maxRequests: 100, windowMs: 60_000 })] });
     const sharedCtx: any = { marker: 'shared-toolContext', agentTokenHash: 'test-agent-hash' };
 
@@ -110,8 +103,6 @@ describe('guard wiring (U1)', () => {
 
     const slowHandler = async (input: any, ctx: any) => {
       if (input.which === 'first') {
-        // Blocks here — the second call runs to completion and mutates
-        // `sharedCtx` before this handler ever reads ctx.guardDecision.
         await firstIsBlocked;
       }
       captured[input.which] = ctx.guardDecision;
@@ -127,9 +118,6 @@ describe('guard wiring (U1)', () => {
 
     expect(captured.first).toBeDefined();
     expect(captured.second).toBeDefined();
-    // Before the fix these would be the same object reference (both
-    // mutations landed on the one shared ctx) — after the per-call-copy
-    // fix, each call captures its own independent decision.
     expect(captured.first).not.toBe(captured.second);
   });
 
@@ -145,17 +133,11 @@ describe('guard wiring (U1)', () => {
   });
 
   it('wraps and exercises each mutating local-mode tool through at least one allow and one deny case', async () => {
-    // Distinguish guard's own denial from the wrapped handler's own business-logic
-    // outcome (e.g. cred_revoke against a connection that was never stored) by
-    // checking for the guard-specific `policy_denied` error shape, not a blanket
-    // isError check — the handler running at all (allow) vs. never running
-    // (deny, per the mock handler call count) is the actual thing under test.
     const allowGuard = new CredGuard({ policies: [{ name: 'allow-all', evaluate: () => ({ decision: 'ALLOW', policy: 'allow-all' }) }] });
     const denyGuard = new CredGuard({ policies: [denyAllPolicy()] });
 
     const allowClient = (await connectedClient(makeLocalConfig({ agentDid: 'agent:test-owner', guard: allowGuard }))).client;
     const allowResult = await allowClient.callTool({ name: 'cred_revoke', arguments: { user_id: 'default', service: 'google' } });
-    // The handler ran (whatever it returned) — guard did not short-circuit it.
     expect(String((allowResult.content as any[])[0].text)).not.toContain('policy_denied');
 
     const denyClient = (await connectedClient(makeLocalConfig({ agentDid: 'agent:test-owner', guard: denyGuard }))).client;
@@ -191,10 +173,6 @@ describe('guard wiring (U1)', () => {
 
     const result = await client.callTool({ name: 'cred_audit_log', arguments: { user_id: 'default' } });
 
-    // Local mode's getAuditLog() is cloud-only, so this returns the SDK's
-    // "not_supported" CredError — the point under test is that the guard's
-    // deny-all policy never runs against this tool, so the response is that
-    // structured not_supported error, never guard's `policy_denied` shape.
     expect(result.isError).toBe(true);
     const payload = JSON.parse(String((result.content as any[])[0].text));
     expect(payload.error).not.toBe('policy_denied');
@@ -206,10 +184,6 @@ describe('guard wiring (U1)', () => {
 
     const result = await client.callTool({ name: 'cred_whoami', arguments: {} });
 
-    // The deny-all policy never runs against cred_whoami — the response is
-    // whoami's normal introspection payload (including the deny-all policy's
-    // own name, since getPolicyNames() just reads config), never guard's
-    // `policy_denied` shape.
     expect(result.isError).toBeUndefined();
     const payload = JSON.parse(String((result.content as any[])[0].text));
     expect(payload.guardPolicies).toEqual(['deny-all']);

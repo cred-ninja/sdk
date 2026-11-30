@@ -55,7 +55,7 @@ import {
   type LinkResult,
 } from '../index.js';
 
-const HANDLE = 'A'.repeat(42) + 'g'; // 43 base64url chars
+const HANDLE = 'A'.repeat(42) + 'g';
 const HANDLE2 = 'abcdefghijklmnopqrstuvwxyz0123456789-_ABCDE';
 const TID = 'ltx_0123456789abcdef0123456789abcdef' as const;
 const ENV: LinkEnvelope = { h: HANDLE2, tid: TID, cid: 'acme-app' };
@@ -187,23 +187,23 @@ describe('envelope', () => {
     const json = `{"h":"${ENV.h}","tid":"${ENV.tid}","cid":"${ENV.cid}"}`;
     const bad: unknown[] = [
       undefined, null, 42, {}, '', 'x',
-      good + '=',                                  // padding
-      good.replace(/.$/, '!'),                     // bad alphabet
-      Buffer.from(json).toString('base64'),        // standard base64 with + or / or =
-      b64url(`{"tid":"${ENV.tid}","h":"${ENV.h}","cid":"${ENV.cid}"}`), // reordered keys
-      b64url(`{"h":"${ENV.h}", "tid":"${ENV.tid}","cid":"${ENV.cid}"}`), // whitespace
-      b64url(`{"h":"x","h":"${ENV.h}","tid":"${ENV.tid}","cid":"${ENV.cid}"}`), // duplicate key
-      b64url(`{"h":"${ENV.h}","tid":"${ENV.tid}","cid":"${ENV.cid}","x":1}`), // extra key
-      b64url(`{"h":"${ENV.h}","tid":"${ENV.tid}"}`), // missing key
+      good + '=',
+      good.replace(/.$/, '!'),
+      Buffer.from(json).toString('base64'),
+      b64url(`{"tid":"${ENV.tid}","h":"${ENV.h}","cid":"${ENV.cid}"}`),
+      b64url(`{"h":"${ENV.h}", "tid":"${ENV.tid}","cid":"${ENV.cid}"}`),
+      b64url(`{"h":"x","h":"${ENV.h}","tid":"${ENV.tid}","cid":"${ENV.cid}"}`),
+      b64url(`{"h":"${ENV.h}","tid":"${ENV.tid}","cid":"${ENV.cid}","x":1}`),
+      b64url(`{"h":"${ENV.h}","tid":"${ENV.tid}"}`),
       b64url(`{"h":"short","tid":"${ENV.tid}","cid":"${ENV.cid}"}`),
       b64url(`{"h":"${ENV.h}","tid":"conn_abc","cid":"${ENV.cid}"}`),
       b64url(`{"h":"${ENV.h}","tid":"${ENV.tid}","cid":1}`),
       b64url(`["${ENV.h}","${ENV.tid}","${ENV.cid}"]`),
       b64url('not json'),
-      b64url(json.replace('acme-app', 'acmé')), // non-ASCII
-      b64url(json + '\n'),                          // control character
+      b64url(json.replace('acme-app', 'acmé')),
+      b64url(json + '\n'),
       'A'.repeat(protocol.LINK_ENVELOPE_MAX_LENGTH + 4),
-      'AAAAA',                                       // length % 4 === 1
+      'AAAAA',
     ];
     for (const input of bad) {
       expect(() => decodeLinkEnvelope(input)).not.toThrow();
@@ -212,7 +212,7 @@ describe('envelope', () => {
   });
 
   it('rejects non-canonical trailing bits', () => {
-    const good = encodeLinkEnvelope({ ...ENV, cid: 'ab' }); // remainder leaves spare bits
+    const good = encodeLinkEnvelope({ ...ENV, cid: 'ab' });
     const last = good[good.length - 1];
     const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
     const tweaked = good.slice(0, -1) + alphabet[alphabet.indexOf(last) ^ 1];
@@ -549,7 +549,6 @@ describe('polish: narrow path, ack handshake, handoff, redirect via', () => {
     expect(protocol.isLinkAckMessage({ type: 'cred.link.ack', v: 2 })).toBe(false);
     expect(protocol.isLinkAckMessage({ type: 'cred.link.result', v: 1 })).toBe(false);
     expect(protocol.isLinkAckMessage(null)).toBe(false);
-    // The widget never accepts an ack as a page message.
     expect(protocol.parseLinkMessage(protocol.linkAckMessage())).toBeNull();
   });
 
@@ -575,7 +574,6 @@ describe('polish: narrow path, ack handshake, handoff, redirect via', () => {
     expect(protocol.parseLinkRedirectResult(q)).toEqual(protocol.parseLinkRedirectResult(plain.slice(plain.indexOf('?'))));
     expect(protocol.parseLinkRedirectVia(q)).toBe('popup');
     expect(protocol.parseLinkRedirectVia(plain.slice(plain.indexOf('?')))).toBeNull();
-    // Malformed or repeated markers fail closed.
     expect(protocol.parseLinkRedirectVia(q + '&cred_link_via=popup')).toBeNull();
     expect(protocol.parseLinkRedirectResult(q.replace('cred_link_via=popup', 'cred_link_via=other'))).toBeNull();
     expect(protocol.parseLinkRedirectResult(q + '&cred_link_via=popup')).toBeNull();

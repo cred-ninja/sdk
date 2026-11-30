@@ -87,9 +87,7 @@ export function credOAuth(
   ) {
     const url = req.url ?? '';
 
-    // Match /auth/:provider (initiate flow)
     const initMatch = url.match(/^\/([^/?]+)\/?(\?.*)?$/);
-    // Match /auth/:provider/callback
     const callbackMatch = url.match(/^\/([^/?]+)\/callback(\?.*)?$/);
 
     const handleError = (error: Error) => {
@@ -122,7 +120,6 @@ export function credOAuth(
           return handleError(new Error('Missing authorization code in callback'));
         }
 
-        // Validate CSRF state
         const session = req.session ?? {};
         const savedState = session[`${stateKey}:${provider}`] as string | undefined;
         if (!savedState || savedState !== returnedState) {
@@ -131,8 +128,6 @@ export function credOAuth(
 
         const codeVerifier = session[`${pkceKey}:${provider}`] as string | undefined;
 
-        // State and PKCE verifier are single-use: clear them so a captured
-        // state value cannot be replayed against a second callback.
         if (req.session) {
           delete req.session[`${stateKey}:${provider}`];
           delete req.session[`${pkceKey}:${provider}`];
@@ -166,7 +161,6 @@ export function credOAuth(
           scopes: config.scopes,
         });
 
-        // Store state and PKCE verifier in session
         if (req.session) {
           req.session[`${stateKey}:${provider}`] = state;
           if (codeVerifier) {

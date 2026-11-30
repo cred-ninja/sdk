@@ -11,7 +11,6 @@ export class CredError extends Error {
     this.name = 'CredError';
     this.code = code;
     this.statusCode = statusCode;
-    // Restore prototype chain (required for extends Error in TS)
     Object.setPrototypeOf(this, new.target.prototype);
   }
 }

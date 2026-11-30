@@ -17,9 +17,6 @@ from cred import AsyncCred, Cred, CredError
 TOKEN = "cred_at_test_token"
 
 
-# ── HTTPS enforcement at construction time ─────────────────────────────────────
-
-
 class TestHttpsEnforcement:
     """Backs the Transport Security audit claim: non-HTTPS remote base URLs
     are rejected at construction time so the agent token cannot be sent in
@@ -57,16 +54,12 @@ class TestHttpsEnforcement:
         ],
     )
     def test_sync_allows_http_localhost_for_dev(self, url: str) -> None:
-        # Construction must NOT raise for documented localhost dev URLs.
         client = Cred(agent_token=TOKEN, base_url=url)
         assert client._base_url == url
 
     def test_sync_accepts_https_remote(self) -> None:
         client = Cred(agent_token=TOKEN, base_url="https://cred.example.com")
         assert client._base_url == "https://cred.example.com"
-
-
-# ── Token-isolation regression ─────────────────────────────────────────────────
 
 
 class TestTokenIsolation:

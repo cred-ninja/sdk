@@ -10,9 +10,6 @@ import type { CredMcpLocalConfig } from '../config.js';
 import { handleWhoami } from '../tools/whoami.js';
 import { syntheticProvider } from '../guard-wiring.js';
 
-// U10 (docs/plans/2026-08-31-003-feat-guard-mcp-agent-surface-plan.md):
-// cred_whoami — read-only self-introspection, never guard-wrapped.
-
 const TEST_VAULT_PATH = path.join(import.meta.dirname ?? __dirname, '../../.test-whoami-vault.json');
 
 function cleanupVaultFiles() {
@@ -84,12 +81,9 @@ describe('cred_whoami (U10)', () => {
     const { client } = await connectedClient(makeLocalConfig({ agentDid: 'agent:test-owner', guard }));
     const statusProvider = syntheticProvider('cred_status');
 
-    // No calls yet: cred_status has no tracked bucket, so it doesn't appear.
     const before = await whoamiPayload(client);
     expect(before.rateLimit.find((r: any) => r.provider === statusProvider)).toBeUndefined();
 
-    // Consume two units of budget on a DIFFERENT, guard-wrapped tool under
-    // the same agent identity.
     await client.callTool({ name: 'cred_status', arguments: { user_id: 'default' } });
     await client.callTool({ name: 'cred_status', arguments: { user_id: 'default' } });
 
@@ -97,7 +91,6 @@ describe('cred_whoami (U10)', () => {
     const entryAfterTwo = afterTwo.rateLimit.find((r: any) => r.provider === statusProvider);
     expect(entryAfterTwo).toMatchObject({ limit: 5, windowMs: 60_000, remaining: 3 });
 
-    // Consume a third unit and confirm headroom keeps shrinking.
     await client.callTool({ name: 'cred_status', arguments: { user_id: 'default' } });
     const afterThree = await whoamiPayload(client);
     const entryAfterThree = afterThree.rateLimit.find((r: any) => r.provider === statusProvider);
@@ -126,9 +119,6 @@ describe('cred_whoami (U10)', () => {
 
     const payload = await whoamiPayload(client);
 
-    // The deny-all policy never runs against cred_whoami — proof that it
-    // stayed outside guard wrapping rather than the policy happening to
-    // "allow" this particular call.
     expect(payload.guardPolicies).toEqual(['deny-all']);
   });
 
@@ -141,9 +131,6 @@ describe('cred_whoami (U10)', () => {
 
     const result = await handleWhoami({}, { guard: throwingGuard, agentTokenHash: 'test-hash' });
 
-    // The outer try/catch still returns a CallToolResult (never throws), so
-    // the tool call itself always completes — even though this particular
-    // response is an error result.
     expect(result.isError).toBe(true);
   });
 

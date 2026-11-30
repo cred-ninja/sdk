@@ -33,10 +33,6 @@ const workspaces = [
   'packages/create-cred-app',
 ];
 
-// npm/npx child processes (install, pack, postinstall native-binary fetches)
-// have no bound of their own -- a stalled registry or GitHub-releases fetch
-// hangs execFileSync indefinitely. Fail fast with a clear "which command"
-// error instead of relying solely on the CI job-level timeout-minutes.
 const CHILD_PROCESS_TIMEOUT_MS = 5 * 60 * 1000;
 
 function run(command, args, options = {}) {
@@ -131,8 +127,6 @@ async function stopChild(child) {
 }
 
 async function runCloudOnlySdkSmoke(tarballsByWorkspace) {
-  // Run before the full consumer install: no ancestor node_modules may supply
-  // an optional vault peer or conceal an undeclared attenuation dependency.
   const cloudDir = join(tmp, 'cloud-only');
   mkdirSync(cloudDir, { recursive: true });
   writeFileSync(join(cloudDir, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
@@ -175,8 +169,6 @@ console.log('cloud-only ESM/CJS SDK constraint validation smoke ok (no vault/oau
 }
 
 function runInstalledTypeSmoke(consumerDir) {
-  // Only normal Node/React consumer types are supplied here. Public declarations
-  // must bring their own Express/SQLite dependencies through the packed packages.
   const tsVersion = JSON.parse(readFileSync(join(repoRoot, 'node_modules/typescript/package.json'), 'utf8')).version;
   run('npm', ['install', '--save-dev', '--no-audit', '--no-fund',
     `typescript@${tsVersion}`, '@types/node@22', '@types/react@19'], { cwd: consumerDir });
@@ -206,8 +198,6 @@ function runInstalledTypeSmoke(consumerDir) {
 async function runFreshInstallSmoke(tarballsByWorkspace) {
   const consumerDir = join(tmp, 'consumer');
   run('npm', ['init', '-y'], { cwd: tmp, stdio: 'pipe' });
-  // npm 12 requires explicit lifecycle approval even in this fresh consumer.
-  // Reuse only the exact package versions already approved by this repository.
   const consumerManifest = join(tmp, 'package.json');
   const consumerPackage = JSON.parse(readFileSync(consumerManifest, 'utf8'));
   consumerPackage.allowScripts = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')).allowScripts;
@@ -420,7 +410,6 @@ async function runCreateCredAppSmoke(tarballsByWorkspace) {
   try {
     const health = await waitForHealth(port, child);
     if (health.status !== 'ok') throw new Error('bad generated app health: ' + JSON.stringify(health));
-    // The generated grant script reaches the generated server.
     const generatedEnv = join(generatedDir, '.env');
     writeFileSync(generatedEnv, readFileSync(generatedEnv, 'utf8').replace(/^PORT=.*$/m, `PORT=${port}`));
     run('node', ['grant-agent.mjs', 'github', 'github.read'], { cwd: generatedDir, stdio: 'pipe' });

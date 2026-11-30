@@ -349,7 +349,6 @@ export class DurableBudgetStore {
     return this.transaction(() => {
       const row = this.request(requestKey);
       if (!row || row.executor !== executor || row.fence !== fence) throw new BudgetAdmissionError('stale_executor');
-      // A lost finalization acknowledgement must not overwrite its committed outcome.
       if (row.state === 'finalized' || row.state === 'indeterminate') return view(row);
       if (row.state !== 'dispatch_claimed') throw new BudgetAdmissionError('invalid_transition');
       this.db.prepare("UPDATE admission_requests SET state='indeterminate' WHERE issuer=? AND request_key=?").run(this.issuer, requestKey);
@@ -594,8 +593,6 @@ export async function executeBudgetedOperation(
     const outcome = await transport(frozenOperation(operation), claim.dispatch);
     return store.finalize(claim.dispatch, outcome);
   } catch {
-    // Do not persist exception strings: provider errors can contain credentials/bodies.
-    // If even this write fails, the claim remains charged and retries cannot send.
     return store.markIndeterminate(claim.dispatch);
   }
 }

@@ -96,7 +96,7 @@ export function scopeCovers(granted: string, requested: string): boolean {
   if (classifyScope(granted) !== 'wildcard') return false;
   const requestedClass = classifyScope(requested);
   if (requestedClass !== 'literal' && requestedClass !== 'wildcard') return false;
-  const prefix = granted.slice(0, -1); // keep the dot: "crm."
+  const prefix = granted.slice(0, -1);
   return requested.length > prefix.length && requested.startsWith(prefix);
 }
 
@@ -151,10 +151,6 @@ export function validateSubDelegation(
     ? requestedScopes
     : parent.scopesGranted;
 
-  // Coverage is wildcard-aware in one direction only: a granted "crm.*"
-  // covers a requested "crm.read", never the reverse. A malformed scope
-  // matches only itself, so a legacy literal scope carries through a chain
-  // unchanged but can never expand it.
   const grantedScopes = requested.filter((scope) => (
     scopeCoveredBy(parent.scopesGranted, scope) && scopeCoveredBy(permission.allowedScopes, scope)
   ));
@@ -171,9 +167,6 @@ export function validateSubDelegation(
     );
   }
 
-  // Constraint ceilings (asor-01 section 4.3): a child either inherits the
-  // parent's ceilings unchanged, or restates every one of them at least as
-  // tight (it may also add new ones). Anything looser is escalation.
   const parentConstraints = parent.constraints ?? [];
   const { requestedConstraints } = input;
   let grantedConstraints;

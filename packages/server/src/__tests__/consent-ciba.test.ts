@@ -127,7 +127,6 @@ describe('the subject approves through the built-in page', () => {
     expect(hooks[0]).toMatchObject({ type: 'cred.approval_requested', subject: 'alice', agent_did: agent.did, binding_message: 'K7-42' });
 
     expect((await approveViaLink(app, hooks[0]!.approve_url, 'approve')).status).toBe(200);
-    // The link is single use.
     expect((await approveViaLink(app, hooks[0]!.approve_url, 'approve').catch(() => ({ status: 404 }))).status).not.toBe(200);
 
     const issued = await poll(app, agent, asked.body.auth_req_id);
@@ -137,9 +136,7 @@ describe('the subject approves through the built-in page', () => {
     expect(consent).toMatchObject({ source: 'ciba', subject: 'alice', agentDid: agent.did });
     expect((await poll(app, agent, asked.body.auth_req_id)).body.error).toBe('invalid_grant');
 
-    // A later request the consent covers needs no new approval...
     expect((await delegate(app, agent)).status).toBe(200);
-    // ...a broader one does (Section 8.3, trigger 1).
     expect((await delegate(app, agent, ['openid', 'email'])).body.error).toBe('approval_required');
   });
 
@@ -371,8 +368,6 @@ describe('review regressions', () => {
     expect(res.body.error).toBe('Request denied by guard policy');
     expect(hooks).toHaveLength(0);
     expect((await bcAuthorize(app, agent, { scopes: ['openid'] })).status).toBe(200);
-    // Naming no scopes means every stored scope, 'email' included: Guard
-    // is shown those and refuses, rather than seeing nothing and passing.
     const asked = hooks.length;
     const unnamed = await bcAuthorize(app, agent, { scopes: undefined });
     expect(unnamed.status).toBe(403);

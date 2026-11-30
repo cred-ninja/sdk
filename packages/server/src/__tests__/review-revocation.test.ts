@@ -1,4 +1,3 @@
-// Revocation regressions: re-granting, holds per user, opt-outs and retries.
 import { describe, it, expect, vi, afterAll, afterEach } from 'vitest';
 import fs from 'fs';
 import os from 'os';
@@ -258,7 +257,6 @@ describe('a retried revocation stays correct', () => {
     await grant(server, agent, {});
     const issued = await ask(server, agent);
     const realRecord = server.vault.recordAgentRevocations.bind(server.vault);
-    // Nothing writes holds after the transaction any more.
     server.vault.recordAgentRevocations = vi.fn(async () => { throw new Error('disk full'); }) as never;
     const first = await revokeDelegation(server, issued.body.delegation_id);
     expect(first.status).toBe(200);

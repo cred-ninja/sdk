@@ -92,8 +92,6 @@ import { parseDictionary } from './identity/structured-fields.js';
 import { checkTxnTokenTrust, mappedProviderScopes, txnTokenExpired, type TxnTokenTrust, type VerifiedTxnToken } from './identity/txn-token.js';
 import { decideTxnToken, isCredentialRoute, normalizeTxnTrustDomains, txnTrustRequiredFor as policyTxnTrustRequiredFor } from './identity/txn-policy.js';
 
-// ── Types ────────────────────────────────────────────────────────────────────
-
 interface PendingOAuth {
   provider: string;
   userId: string;
@@ -225,14 +223,8 @@ interface VerifiedWebBotAuthIdentity {
 const ADMIN_SESSION_COOKIE = 'cred_admin_session';
 const ADMIN_SESSION_TTL_SECONDS = 60 * 60;
 const PROVIDER_REVOKE_TIMEOUT_MS = 5_000;
-// draft-sweeney-wimse-credential-delegation Section 10.6: 15 minutes by
-// default, never more than 1 hour.
 const DEFAULT_RECEIPT_TTL_SECONDS = 900;
 const MAX_RECEIPT_TTL_SECONDS = 3600;
-// The fixed issuer receipts carried before they named the Delegation Server.
-// Never minted here. Accepted only on a receipt issued before this process
-// started, so the allowance ends one receipt lifetime (at most an hour)
-// after an upgrade. Remove once no deployment can hold such a receipt.
 const LEGACY_RECEIPT_ISSUER = 'did:key:local-cred';
 const DEFAULT_DELEGATION_GRANT_TTL_SECONDS = 60;
 const RECEIPT_CLOCK_SKEW_SECONDS = 60;
@@ -255,10 +247,7 @@ const SERVICE_ALLOWLIST: Record<string, string[]> = {
   slack: ['https://slack.com/api/'],
   notion: ['https://api.notion.com/'],
   salesforce: [],
-  // Linear: only the GraphQL endpoint (an exact match, see
-  // SERVICE_EXACT_ENDPOINTS); never /oauth/revoke.
   linear: [],
-  // HubSpot: data API prefixes only, never /oauth/.
   hubspot: [
     'https://api.hubapi.com/crm/',
     'https://api.hubapi.com/cms/',
@@ -305,8 +294,6 @@ const WEB_BOT_AUTH_SIGNS: readonly string[] = ['webBotAuthKeyId', 'signatureAgen
 const WEB_BOT_AUTH_FIELDS: readonly string[] = [...WEB_BOT_AUTH_SIGNS, 'identitySource'];
 
 const BLOCKED_BROKER_EXTRA_HEADERS = new Set([
-  // Workload and transaction credentials stay inside their trust domain:
-  // a provider is outside it (draft-ietf-oauth-transaction-tokens-11 §14).
   'accept-signature',
   'content-digest',
   'dpop',
@@ -332,8 +319,6 @@ const BLOCKED_BROKER_EXTRA_HEADERS = new Set([
   'x-forwarded-host',
   'x-forwarded-proto',
   'x-real-ip',
-  // Method overrides: an upstream that honours one (Google APIs do) would
-  // run a different method than the one the call was authorized for.
   'x-http-method-override',
   'x-http-method',
   'x-method-override',
@@ -374,8 +359,6 @@ function sendProtocolVersionUnsupported(res: Response, requestedVersion: string)
   });
 }
 
-// ── Server factory ───────────────────────────────────────────────────────────
-
 export function createServer(config: ServerConfig) {
   const startedAtSeconds = Math.floor(Date.now() / 1000);
   if (!config.agentToken && !config.agentRequestVerifier) {
@@ -385,9 +368,6 @@ export function createServer(config: ServerConfig) {
 
   const app = express();
   const invalidConstraintJson = new WeakSet<object>();
-  // cred_req of each /api/v1/use request, computed from the bytes the client
-  // sent, before any middleware adds members to req.body (Web Bot Auth adds
-  // web_bot_auth_key_id and signature_agent). Null: no canonical JSON form.
   const useRequestHashes = new WeakMap<object, string | null>();
   /**
    * Request-scoped audit context: the verified workload (WIMSE subject) and,
@@ -398,9 +378,6 @@ export function createServer(config: ServerConfig) {
     txn?: string;
     workload?: { subject: string; trustDomain: string; proof: string };
   }>();
-  // The exact bytes of a request that carries a Workload Identity Token, for
-  // Content-Digest (draft-ietf-wimse-http-signature-08 §3). Only kept when
-  // external identity is configured.
   const workloadRequestBodies = new WeakMap<object, Buffer>();
   const capturesWorkloadBody = (req: { headers: Record<string, unknown> }) =>
     Boolean(config.externalIdentity) && req.headers['workload-identity-token'] !== undefined;
@@ -418,9 +395,6 @@ export function createServer(config: ServerConfig) {
         return;
       }
       if (req.method !== 'POST' || !/^\/api\/v1\/(?:delegate|subdelegate)\/?(?:\?|$)/i.test(req.url ?? '')) return;
-      // JSON.parse is only for selecting constraint-bearing requests. Validate
-      // the original bytes before duplicate members or unsafe numbers disappear.
-      // Retain only a boolean, never the raw payload or parser error text.
       try {
         const text = buffer.toString('utf8');
         const body: unknown = JSON.parse(text);
@@ -432,11 +406,7 @@ export function createServer(config: ServerConfig) {
       }
     },
   }));
-  // Any other content type on a WIT-bearing request: keep its bytes too, so
-  // its Content-Digest can be checked. Routes read JSON only, so nothing else
-  // consumes these bodies.
   app.use(express.raw({
-    // JSON and form bodies are captured by their own parsers' verify hooks.
     type: (req) => capturesWorkloadBody(req as any) && !workloadRequestBodies.has(req)
       && !/^application\/x-www-form-urlencoded\b/i.test(String((req as any).headers['content-type'] ?? '')),
     verify(req, _res, buffer) {
@@ -450,10 +420,6 @@ export function createServer(config: ServerConfig) {
     },
   }));
 
-  // Advertise the selected wire-protocol version on every response. During the
-  // 0.1.0 compatibility window, missing version headers are accepted because
-  // there is no earlier wire version to downgrade to. Explicit unsupported
-  // versions fail before auth, guard policy, or credential handling.
   app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader(CRED_PROTOCOL_VERSION_HEADER, CRED_PROTOCOL_VERSION);
     const version = requestedProtocolVersion(req);
@@ -463,8 +429,6 @@ export function createServer(config: ServerConfig) {
     }
     next();
   });
-
-  // ── State ──────────────────────────────────────────────────────────────────
 
   const vault = new CredVault({
     passphrase: config.vaultPassphrase,
@@ -476,29 +440,21 @@ export function createServer(config: ServerConfig) {
     path: config.tofuPath,
   });
 
-  // In-memory map of provider slug → ProviderConfig
   const providerMap = new Map<string, ProviderConfig>();
   for (const p of config.providers) {
     providerMap.set(p.slug, p);
   }
 
-  // Pending OAuth sessions (state → PendingOAuth). Cleaned up after 10 min.
   const pendingOAuth = new Map<string, PendingOAuth>();
-  // Pending connect requests (SHA-256 of the request id → request). Single
-  // use, 10 minutes.
   const pendingConnect = new Map<string, PendingConnectRequest>();
   const CONNECT_REQUEST_TTL_MS = 10 * 60 * 1000;
   const brokeredDelegations = new Map<string, BrokeredDelegation>();
-  // Single writer of cumulative-constraint running totals (cumulative-ledger.ts in vault).
   const cumulativeLedger: CumulativeLedger = new SqliteCumulativeLedger(
     config.cumulativeLedgerPath ? { path: config.cumulativeLedgerPath } : {},
   );
-  // Sub-Delegation Exchange: single-use grants and the actor-token replay cache.
   const delegationGrants = createDelegationGrantStore();
   const actorTokenJtiSeen = createJtiReplayCache();
-  // DPoP proof replay cache, keyed by key thumbprint and jti.
   const dpopJtiSeen = createJtiReplayCache();
-  // TOFU proofs spent on root delegation, per process (like the caches above).
   const tofuProofSeen = createJtiReplayCache();
   const allowRawTokens = config.allowRawTokens ?? false;
   const webBotAuthMaxLifetimeSeconds = config.webBotAuthMaxSignatureLifetimeSeconds ?? 300;
@@ -511,15 +467,11 @@ export function createServer(config: ServerConfig) {
     path: config.webBotAuthNoncePath,
   });
 
-  // Legacy routes: does a request without user_id act on the shared
-  // 'default' user (single-user mode) or is it refused (multi-user mode)?
   const singleUserMode = config.singleUserMode === true;
   console.log(singleUserMode
     ? '[cred] SINGLE_USER_MODE=true: legacy requests without user_id act on the shared "default" user'
     : '[cred] Multi-user mode: legacy requests must name user_id (set SINGLE_USER_MODE=true for a single shared user)');
 
-  // Cred Link (Phase 1): off unless config.linkEnabled. Routes are mounted
-  // here; delegate and use call into it below.
   const linkService: LinkService | null = config.linkEnabled
     ? createLinkService({
         vault,
@@ -540,13 +492,10 @@ export function createServer(config: ServerConfig) {
     : null;
   if (linkService) linkService.mount(app, requireAdminAuth);
 
-  // Hash bearer/admin tokens once at startup for constant-time comparison
   const adminTokenHash = crypto.createHash('sha256').update(config.adminToken).digest('hex');
   const agentTokenHash = config.agentToken
     ? crypto.createHash('sha256').update(config.agentToken).digest('hex')
     : null;
-
-  // ── Helpers ────────────────────────────────────────────────────────────────
 
   function getProviderConfig(slug: string): ProviderConfig | undefined {
     return providerMap.get(slug);
@@ -667,27 +616,10 @@ export function createServer(config: ServerConfig) {
     }
     if (parsed.origin !== 'https://cred.invalid' || !parsed.pathname.startsWith('/')) return fallback;
     const result = `${parsed.pathname}${parsed.search}`;
-    // Dot-segment normalization can collapse '/a/..//host' into '//host',
-    // which a browser reparses as protocol-relative. Reparse the rebuilt
-    // string the way the browser will and require it to stay same-origin.
     if (result.startsWith('//')) return fallback;
     if (new URL(result, 'https://cred.invalid').origin !== 'https://cred.invalid') return fallback;
     return result;
   }
-
-  // ── User id resolution (legacy, non-Link routes) ───────────────────────
-  //
-  // One resolver for every legacy handler that acts on a user's stored
-  // tokens. Rules, in order:
-  //   1. An agent principal that carries a userId (only a custom
-  //      agentRequestVerifier can set one) binds the request to it: no
-  //      user_id means that user, a different user_id is 403
-  //      user_id_mismatch. Admin routes never apply this rule.
-  //   2. An explicit, non-blank user_id is used as given (trimmed),
-  //      'default' included.
-  //   3. Otherwise SINGLE_USER_MODE decides: true acts on 'default', false
-  //      (the default) refuses with 400 user_id_required.
-  // The reserved Link user ids are refused after resolution.
 
   type UserIdResolution =
     | { ok: true; userId: string }
@@ -834,8 +766,6 @@ export function createServer(config: ServerConfig) {
     return req.body?.token_format === 'raw' ? 'raw' : 'handle';
   }
 
-  // The Google family table and the scope matching live in google-scopes.ts,
-  // shared with Link's narrow response so the two cannot drift.
   const scopeEquivalent = brokerScopeEquivalent;
 
   const SALESFORCE_HOST_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.(?:salesforce\.com|force\.com)$/;
@@ -863,18 +793,11 @@ export function createServer(config: ServerConfig) {
     if (parsed.port !== '' && parsed.port !== '443') return null;
 
     const hostname = parsed.hostname.toLowerCase();
-    // WHATWG parsing has already resolved dot segments and percent-encoded
-    // anything outside the path/query character set; reject anything else.
     const pathAndQuery = `${parsed.pathname}${parsed.search}`;
     if (!SAFE_PATH_AND_QUERY_PATTERN.test(pathAndQuery)) return null;
     if (pathAndQuery.startsWith('//')) return null;
 
-    // Percent-encoding must not be able to hide a segment from the rules
-    // below, here or at the provider: refuse an encoded dot, slash,
-    // backslash or percent (double encoding) anywhere in the path, any case.
     if (/%(2e|2f|5c|25)/i.test(parsed.pathname)) return null;
-    // Then match on the decoded path: no dot segments, no empty segments
-    // (double slash), no backslash, no control characters.
     let decodedPath: string;
     try {
       decodedPath = decodeURIComponent(parsed.pathname);
@@ -894,13 +817,9 @@ export function createServer(config: ServerConfig) {
     if (!allowed) return null;
     const decodedUrl = `https://${hostname}${decodedPath}`;
     if ((BROKER_BLOCKED_ENDPOINTS[service] ?? []).some((blocked) => decodedUrl.toLowerCase().startsWith(blocked))) return null;
-    // Matched constants must also be spelled literally in the encoded path,
-    // so the outbound URL (constant plus the caller's remainder) means
-    // exactly what was matched.
     const exact = (SERVICE_EXACT_ENDPOINTS[service] ?? []).find((endpoint) => (
       decodedUrl === endpoint && parsed.pathname === new URL(endpoint).pathname
     ));
-    // Built from the constant endpoint plus the already-validated query.
     if (exact) return `${exact}${parsed.search}`;
     const base = allowed.find((candidate) => (
       decodedUrl.startsWith(candidate) && parsed.pathname.startsWith(new URL(candidate).pathname)
@@ -908,8 +827,6 @@ export function createServer(config: ServerConfig) {
     if (!base) return null;
     if (service === 'google' && !isAllowedGoogleScopeEndpoint(decodedUrl, scopes, classifyBrokerCalls)) return null;
 
-    // The base is a constant that ends in '/'; everything after it is the
-    // caller's path below that base plus the query string.
     const remainder = `${parsed.pathname.slice(new URL(base).pathname.length)}${parsed.search}`;
     if (remainder.startsWith('/')) return null;
     return `${base}${remainder}`;
@@ -1019,12 +936,7 @@ export function createServer(config: ServerConfig) {
     return crypto.createHash('sha256').update(`${principal.type}:${stableId}`).digest('hex');
   }
 
-  // ── External identity (opt-in) ────────────────────────────────────────────
-  // A source verifies a credential Cred did not issue; an exact mapping names
-  // the existing agent it acts as. The request then runs as that agent's DID.
   const externalIdentity = config.externalIdentity;
-  // Separate from dpopJtiSeen: a route that checks the same proof again (for
-  // example /api/v1/delegate) keeps its own replay check.
   const externalDpopJtiSeen = createJtiReplayCache();
   /** The agent a verified external identity mapped to, per request. */
   const provenExternalAgent = new WeakMap<Request, { agentDid: string; identity: VerifiedExternalIdentity }>();
@@ -1114,8 +1026,6 @@ export function createServer(config: ServerConfig) {
       res.status(401).json({ error: 'txn_token_unbound', message: 'A Txn-Token is accepted only with the workload identity proof that binds it' });
       return 'refused';
     };
-    // "Required" binds the routes that obtain or use credentials; revocation
-    // and audit reads never depend on the Txn-Token Service.
     const proven = provenExternalAgent.get(req);
     const decision = decideTxnToken({
       trustByDomain: txnTokenTrust,
@@ -1128,7 +1038,6 @@ export function createServer(config: ServerConfig) {
     if (!decision.accepted) return 'ok';
     const { token, trust } = decision.accepted;
     verifiedTxnTokens.set(req, { token, trust });
-    // From here on, every audit event this request writes carries txn.
     auditContext.enterWith({ ...auditContext.getStore(), txn: token.txn });
     return 'ok';
   }
@@ -1169,13 +1078,9 @@ export function createServer(config: ServerConfig) {
     subject?: string,
     proof?: VerifiedExternalIdentity['proof'],
   ): 'refused' {
-    // The response never says which check failed; the detail is for the
-    // operator's log and audit trail only.
     console.warn(`[cred] ${kind} identity refused: ${code}: ${detail}`);
     writeIdentityDenyAudit(req, code, { kind, subject, proof });
     if (proof === 'http-sig') {
-      // draft-ietf-wimse-http-signature-08 §3.6: 400 with one problem type,
-      // whatever failed (the WIT, the signature, or the identity after them).
       sendWimseSignatureInvalid(res);
       return 'refused';
     }
@@ -1281,22 +1186,17 @@ export function createServer(config: ServerConfig) {
       return refuseExternalIdentity(req, res, found[0].kind, 'multiple_identities', found.map((i) => i.kind).join(','), undefined, found.some((i) => i.proof === 'http-sig') ? 'http-sig' : undefined);
     }
     const identity = found[0];
-    // Sources apply their own clock skew to exp; this backstop allows the same 60s.
     if (identity.expiresAt + 60 <= Math.floor(Date.now() / 1000)) {
       return refuseExternalIdentity(req, res, identity.kind, 'expired', 'identity expired', identity.subject, identity.proof);
     }
     const agentDid = mappedAgentDid(externalIdentity.mappings, identity);
     if (!agentDid) return refuseExternalIdentity(req, res, identity.kind, 'unmapped', 'no mapping for subject', identity.subject, identity.proof);
-    // The mapped agent must already exist and be active. Nothing is created
-    // from an identity Cred has not been told about.
     const record = vault.getAgentByDid ? await vault.getAgentByDid(agentDid) : null;
     if (!record) return refuseExternalIdentity(req, res, identity.kind, 'agent_not_found', agentDid, identity.subject, identity.proof);
     if (record.status !== 'active') {
       return refuseExternalIdentity(req, res, identity.kind, `agent_${record.status}`, agentDid, identity.subject, identity.proof);
     }
     if (identity.proof === 'channel') {
-      // A channel identity (Tailscale) proves the node, not the agent on it:
-      // the mapped agent's did:key must sign this request too.
       const proof = readDpopHeader(req.headers.dpop);
       const checked = proof === 'multiple'
         ? { ok: false as const, message: 'multiple DPoP headers' }
@@ -1320,8 +1220,6 @@ export function createServer(config: ServerConfig) {
       },
     };
     if (identity.attributes.signResponse === 'true') {
-      // §3.3/§3.5/§3.6: a request that requires a signed response gets one,
-      // or an error, never a successful unsigned answer.
       if (!externalIdentity.responseSigning) {
         res.status(501).type('application/problem+json').send(JSON.stringify({
           type: WIMSE_PROBLEM_TYPES.signedResponseUnsupported,
@@ -1331,7 +1229,6 @@ export function createServer(config: ServerConfig) {
         return 'refused';
       }
       if (req.originalUrl.split('?')[0].replace(/\/+$/, '') === '/api/v1/audit/stream') {
-        // A stream has no end to sign over.
         res.status(400).type('application/problem+json').send(JSON.stringify({
           type: WIMSE_PROBLEM_TYPES.signedResponseUnavailable,
           title: 'This response cannot be signed',
@@ -1355,7 +1252,6 @@ export function createServer(config: ServerConfig) {
    * workload must map to the agent the Delegation Token was issued to.
    */
   async function authenticateUseWorkload(req: Request, res: Response, tokenAgentDid: string): Promise<'ok' | 'refused'> {
-    // Guard and audit keep keying on the Delegation Token's binding.
     const result = await authenticateExternalIdentity(req, res, { assignPrincipal: false });
     if (result === 'refused') return 'refused';
     const proven = provenExternalAgent.get(req);
@@ -1400,8 +1296,6 @@ export function createServer(config: ServerConfig) {
           const principal: RequestAgentPrincipal = result.principal ?? { type: 'custom-verifier' };
           (req as any).agentPrincipal = principal;
           (req as any).agentTokenHash = hashAgentPrincipal(principal);
-          // Checked only once the caller is authenticated, so an anonymous
-          // Txn-Token header writes no audit row.
           if (checkTxnToken(req, res, null) === 'refused') return;
           next();
           return;
@@ -1440,7 +1334,7 @@ export function createServer(config: ServerConfig) {
     try {
       dict = parseDictionary(input);
     } catch {
-      return false; // Not parseable: Web Bot Auth verification refuses it.
+      return false;
     }
     let wimse = 0;
     for (const member of dict.values()) {
@@ -1466,9 +1360,6 @@ export function createServer(config: ServerConfig) {
       return false;
     }
     if (externalIdentity && carriesWimseSignature(req)) {
-      // A WIMSE workload signature is verified by the external identity
-      // source, never as Web Bot Auth, and never satisfies Web Bot Auth
-      // identity. A request mixing it with another signature is refused here.
       return false;
     }
 
@@ -1784,8 +1675,6 @@ export function createServer(config: ServerConfig) {
     if (expires < nowSeconds - allowedSkewSeconds) {
       throw new Error('Signature has expired');
     }
-    // The nonce is kept until `expires`, so the signer must not choose how
-    // long the replay store holds its entry.
     if (expires < created || expires - created > webBotAuthMaxLifetimeSeconds) {
       throw new Error(`Signature lifetime must be between 0 and ${webBotAuthMaxLifetimeSeconds} seconds`);
     }
@@ -1872,7 +1761,6 @@ export function createServer(config: ServerConfig) {
     const isExplicitLocalhost = ['localhost', '127.0.0.1'].includes(hostname);
     const expectedPath = '/.well-known/http-message-signatures-directory';
 
-    // Enforce existing scheme requirements: HTTPS everywhere, HTTP only for explicit localhost.
     if (url.protocol !== 'https:' && !(isExplicitLocalhost && url.protocol === 'http:')) {
       throw new Error('Signature-Agent must use HTTPS unless it targets localhost');
     }
@@ -1885,35 +1773,32 @@ export function createServer(config: ServerConfig) {
       throw new Error(`Signature-Agent must point to ${expectedPath}`);
     }
 
-    // Block private/loopback IPv4 ranges (excluding the explicitly allowed localhost values).
     const isIPv4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(hostname);
     if (!isExplicitLocalhost && isIPv4) {
       const octets = hostname.split('.').map((part) => parseInt(part, 10));
       if (
         octets.length === 4 &&
         (
-          octets[0] === 10 ||                                                   // 10.0.0.0/8
-          (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) ||         // 172.16.0.0/12
-          (octets[0] === 192 && octets[1] === 168) ||                           // 192.168.0.0/16
-          (octets[0] === 169 && octets[1] === 254) ||                           // 169.254.0.0/16 (cloud metadata, APIPA)
-          (octets[0] === 0)                                                      // 0.0.0.0/8 (routes to loopback on many systems)
+          octets[0] === 10 ||
+          (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) ||
+          (octets[0] === 192 && octets[1] === 168) ||
+          (octets[0] === 169 && octets[1] === 254) ||
+          (octets[0] === 0)
         )
       ) {
         throw new Error('Signature-Agent must not target private network addresses');
       }
     }
 
-    // Block private/loopback IPv6 ranges.
-    // URL spec wraps IPv6 addresses in brackets; strip them for comparison.
     const isIPv6 = hostname.startsWith('[') && hostname.endsWith(']');
     if (!isExplicitLocalhost && isIPv6) {
       const addr = hostname.slice(1, -1).toLowerCase();
       const isPrivateIPv6 =
-        addr === '::1' ||                         // loopback
-        addr.startsWith('::ffff:') ||             // IPv4-mapped (e.g. ::ffff:10.0.0.1)
-        addr.startsWith('fc') ||                  // unique local fc00::/7
-        addr.startsWith('fd') ||                  // unique local fd00::/8
-        addr.startsWith('fe8') ||                 // link-local fe80::/10
+        addr === '::1' ||
+        addr.startsWith('::ffff:') ||
+        addr.startsWith('fc') ||
+        addr.startsWith('fd') ||
+        addr.startsWith('fe8') ||
         addr.startsWith('fe9') ||
         addr.startsWith('fea') ||
         addr.startsWith('feb');
@@ -2015,8 +1900,6 @@ export function createServer(config: ServerConfig) {
     if (!valid) {
       throw new Error('Web Bot Auth signature verification failed');
     }
-    // Recorded only once the signature verifies, so unsigned requests cannot
-    // fill the store or claim a nonce a real signer will send later.
     webBotAuthNonceStore.remember({
       signatureAgent,
       keyId: parsed.params.keyid,
@@ -2066,12 +1949,12 @@ export function createServer(config: ServerConfig) {
   const subdelegateRateLimiter = makeRateLimiter(60);
   const revokeRateLimiter = makeRateLimiter(30);
   const tofuRegisterRateLimiter = makeRateLimiter(10);
-  const directoryRateLimiter = makeRateLimiter(60);  // /.well-known/… — crypto work per request
-  const healthRateLimiter = makeRateLimiter(120);    // /health       — cheap but still DoS-able
-  const providersRateLimiter = makeRateLimiter(30);  // /providers     — vault DB query per request
-  const adminPermissionsRateLimiter = makeRateLimiter(30);  // /admin/permissions* — sqlite query per request
-  const adminAuditRateLimiter = makeRateLimiter(30);  // /admin/audit          — vault audit query per request
-  const adminAgentsRateLimiter = makeRateLimiter(30);  // /admin/agents*        — tofu/vault query per request
+  const directoryRateLimiter = makeRateLimiter(60);
+  const healthRateLimiter = makeRateLimiter(120);
+  const providersRateLimiter = makeRateLimiter(30);
+  const adminPermissionsRateLimiter = makeRateLimiter(30);
+  const adminAuditRateLimiter = makeRateLimiter(30);
+  const adminAgentsRateLimiter = makeRateLimiter(30);
 
   type AuditEventInput = Parameters<CredVault['writeAuditEvent']>[0];
   /**
@@ -2104,10 +1987,6 @@ export function createServer(config: ServerConfig) {
     }
   }
 
-  // A flood of one refusal by one agent is one event and a count.
-  // Each refusal takes its own request's audit context when recorded; the
-  // aggregator then writes it, or its later summary, without reading the
-  // context of whatever request is running at that moment.
   const refusalAggregator = createRefusalAggregator({ write: writeAuditEventRaw });
   const refusals = {
     ...refusalAggregator,
@@ -2137,9 +2016,6 @@ export function createServer(config: ServerConfig) {
       delegationId,
       ...(classifyBrokerCalls ? {} : { enforcementOptOuts: ['unclassified_broker_calls'] }),
       ...(delegation.link ? { linkAgentId: delegation.link.agentId } : {}),
-      // A fixed provider host, or the Salesforce instance stored for this
-      // connection. Any other host, even one a pattern would admit, is a value
-      // the caller chose.
       ...(url !== undefined ? auditOriginAndRoute(url, (origin) => KNOWN_PROVIDER_ORIGINS.has(origin)
         || (delegation.service === 'salesforce' && origin === delegation.instanceOrigin)) : {}),
     };
@@ -2181,8 +2057,6 @@ export function createServer(config: ServerConfig) {
     }
   }
 
-  // ── Receipt helpers (Ed25519, same key derivation as SDK local mode) ──────
-
   function getReceiptSigningKey() {
     const seed = derivePassphraseKey('local-receipt');
     return createPrivateKey({
@@ -2207,16 +2081,9 @@ export function createServer(config: ServerConfig) {
     });
     return receiptKeys;
   }
-  // A misconfigured signer (algorithm off the accepted list, or a custom
-  // signer with no matching verification key) fails createServer, not the
-  // first delegation.
   if (config.receiptSigner || config.receiptSigningKeyPem || config.receiptAcceptedAlgs || config.receiptVerificationKeys) {
     getReceiptKeys();
   }
-  // Known limitation: a static agent token carries no user, so on the legacy
-  // routes the user comes from the request's user_id. With more than one user,
-  // anyone holding the token can name any of them. A single-user deployment, or
-  // an agentRequestVerifier that binds each principal to its user, is not affected.
   if (config.agentToken && !config.agentRequestVerifier && !singleUserMode) {
     console.warn('[cred] One static AGENT_TOKEN serves every user on this server: the legacy routes take the user from the request\'s user_id, so anyone holding the token can act for any user. Run one server per user with SINGLE_USER_MODE=true, or bind each agent to its user with an agentRequestVerifier.');
   }
@@ -2324,13 +2191,6 @@ export function createServer(config: ServerConfig) {
     const exp = typeof input.expiresAtSecondsCeiling === 'number'
       ? Math.min(ttlExp, input.expiresAtSecondsCeiling)
       : ttlExp;
-    // Who the receipt names. draft-02 layout (the default), per
-    // draft-sweeney-wimse-credential-delegation-02 "Delegation Token Format"
-    // and draft-ietf-wimse-aims Section 10.3: the principal in `sub`, the
-    // acting agent in `client_id` and `act.sub`, the prior agents in nested
-    // `act` (attribution only), the delegation id as `jti`, and `cnf` bound
-    // to the agent's did:key. The legacy layout keeps the agent in `sub`.
-    // readReceiptActor() reads both.
     const cnf = didKeyConfirmation(input.agentDid);
     const actor = (config.receiptClaimLayout ?? 'draft-02') === 'draft-02'
       ? {
@@ -2340,8 +2200,6 @@ export function createServer(config: ServerConfig) {
         }
       : { sub: input.agentDid, client_id: input.agentDid };
     const payload = {
-      // The Delegation Server's identifier (Section 5.1 of the draft): the
-      // same value its chain-verifiable tokens carry in iss.
       iss: config.redirectBaseUri,
       ...actor,
       iat: nowSeconds,
@@ -2359,10 +2217,6 @@ export function createServer(config: ServerConfig) {
       ...(input.lineage && input.lineage.length > 0 ? { lineage: input.lineage } : {}),
       ...(input.constraints && input.constraints.length > 0 ? { constraints: input.constraints } : {}),
       ...(input.chainProfile ? { chain_profile: { format: input.chainProfile.format, jti: input.chainProfile.jti, scope_mapping: input.chainProfile.scopeMapping } } : {}),
-      // The transaction this delegation was made in, when the request carried
-      // a verified Txn-Token (RFC 8417 §2.2 txn; draft-ietf-oauth-transaction-
-      // tokens-11 §9.2). Receipt verifiers read named claims only, so an
-      // added claim leaves existing verifiers unaffected.
       ...(auditContext.getStore()?.txn ? { txn: auditContext.getStore()!.txn } : {}),
     };
     return signCompactJws(payload, getReceiptKeys().signer, { typ: 'JWT' });
@@ -2393,17 +2247,10 @@ export function createServer(config: ServerConfig) {
 
     const payloadB64 = parts[1];
 
-    // Verify signature: header alg on the accepted list and equal to the
-    // algorithm of the key its kid names (receipt-signing.ts).
     if (checkReceiptSignature(receipt, getReceiptKeys()) !== null) {
       throw new Error('Invalid receipt signature');
     }
 
-    // Strict JSON: a duplicate member or an integer outside the binary64
-    // exact range makes the receipt invalid, never last-value-wins or
-    // silently rounded (RFC 7493 Section 2.2 and 2.3; RFC 8785).
-    // The field reads below were written against an untyped JSON.parse
-    // result and validate each claim they use; keep that contract.
     let payload: Record<string, any>;
     try {
       const parsedPayload = parseStrictJson(Buffer.from(payloadB64, 'base64url').toString('utf8'));
@@ -2428,19 +2275,11 @@ export function createServer(config: ServerConfig) {
       throw new Error(`Receipt actor claims are malformed: ${actor.message}`);
     }
 
-    // Constraint ceilings fail closed (asor-01 section 4.2): a receipt
-    // whose constraints claim does not parse is invalid outright, before
-    // any subsumption is evaluated. Absent parses to an empty list.
     const parsedConstraints = parseConstraints(payload.constraints);
     if (!parsedConstraints.ok) {
       throw new Error(`Receipt constraints are malformed: ${parsedConstraints.message}`);
     }
 
-    // Expiry enforcement. Receipts minted with an `exp` claim are rejected
-    // once they age past it (with a small allowance for clock skew).
-    // Legacy receipts (minted before `exp` existed) fall back to aging out
-    // based on `iat` + the configured receipt TTL, so they don't live
-    // forever.
     const nowSeconds = Math.floor(Date.now() / 1000);
     if (typeof payload.exp === 'number') {
       if (nowSeconds > payload.exp + RECEIPT_CLOCK_SKEW_SECONDS) {
@@ -2453,7 +2292,6 @@ export function createServer(config: ServerConfig) {
     }
 
     return {
-      // The acting agent: act.sub on draft-02 receipts, sub on legacy ones.
       sub: actor.agentDid,
       service: payload.service,
       scopes: payload.scopes ?? [],
@@ -2464,10 +2302,6 @@ export function createServer(config: ServerConfig) {
       receiptClaims: Array.isArray(payload.receiptClaims)
         ? payload.receiptClaims.filter((claim: unknown): claim is string => typeof claim === 'string' && claim.trim().length > 0)
         : [],
-      // Legacy receipts (minted before this claim existed) carry no lineage
-      // — they degrade to a parent-only ancestor check at the next hop
-      // (see the subdelegate route), which naturally self-heals as those
-      // receipts age out under the receipt TTL.
       lineage: Array.isArray(payload.lineage)
         ? payload.lineage.filter((did: unknown): did is string => typeof did === 'string' && did.trim().length > 0)
         : [],
@@ -2488,14 +2322,6 @@ export function createServer(config: ServerConfig) {
     if (typeof parent.iat === 'number') return parent.iat + getReceiptTtlSeconds();
     return undefined;
   }
-
-  // ── Chain-Verifiable Profile ──────────────────────────────────────────────
-  // draft-sweeney-wimse-credential-delegation-02 "Chain-Verifiable Profile":
-  // on request (`token_profile: "agent_delegation"`), a hop also yields a
-  // token in the draft-asor-wimse-agent-delegation-chain-02 Delegation Chain
-  // format, unchanged, that a party holding only the chain can verify. The
-  // receipt records its jti (the delegation id) and that the delegated
-  // scope strings are used as the token's scopes as they are.
 
   type ChainProfileRequest =
     | { ok: true; wanted: false }
@@ -2632,8 +2458,6 @@ export function createServer(config: ServerConfig) {
       res.status(403).json({ error: message });
     }
   };
-
-  // ── Routes ─────────────────────────────────────────────────────────────────
 
   /**
    * GET /health — liveness check
@@ -2835,8 +2659,6 @@ export function createServer(config: ServerConfig) {
         return;
       }
 
-      // Replacing a row replaces all of it, so a re-grant that does not mention an
-      // approval gate or rate limit would drop it silently. Restoring keeps them.
       const replaced = await getPermissionIfSupported(body.agentId, body.connectionId);
       const wouldDrop = !replaced ? [] : [
         ...(replaced.requiresApproval && body.requiresApproval === undefined ? ['requiresApproval'] : []),
@@ -2871,8 +2693,6 @@ export function createServer(config: ServerConfig) {
         expiresAt: parseOptionalExpiresAt(body.expiresAt),
         createdBy: typeof body.createdBy === 'string' && body.createdBy ? body.createdBy : 'admin',
       });
-      // Granting ends a revocation of this agent on this connection, under
-      // whichever of its ids (record id or DID) the revocation named.
       const regranted = await vault.clearAgentRevocations(await agentIdsOf(permission.agentId), permission.connectionId);
 
       writeAuditEventIfSupported({
@@ -2959,8 +2779,6 @@ export function createServer(config: ServerConfig) {
           res.status(400).json({ error: 'allowedScopes must be an array of strings' });
           return;
         }
-        // No read-by-id exists: an empty update returns the row (it only
-        // bumps updatedAt) so its connectionId can be checked first.
         const current = await vault.updatePermission(id, {});
         if (!(await linkPermissionScopesAllowed(res, current.connectionId, body.allowedScopes))) return;
       }
@@ -2979,7 +2797,6 @@ export function createServer(config: ServerConfig) {
           res.status(400).json({ error: "approver must be 'subject', 'admin' or 'both'" });
           return;
         }
-        // Stored with requiresApproval, so naming an approver keeps approval on.
         input.approver = body.approver;
         input.requiresApproval ??= true;
       }
@@ -2990,9 +2807,6 @@ export function createServer(config: ServerConfig) {
       const before = input.requiresApproval === true ? await vault.getPermissionById(id) : null;
       const permission = await vault.updatePermission(id, input);
 
-      // Turning approval on ends what was issued without it: a live token
-      // would otherwise keep working until it expires. Consents and holds stay,
-      // so an approved request can be issued again at once.
       let delegationsRevoked = 0;
       if (before && !before.requiresApproval && permission.requiresApproval) {
         const started = performance.now();
@@ -3042,9 +2856,6 @@ export function createServer(config: ServerConfig) {
 
       const started = performance.now();
       const correlationId = crypto.randomUUID();
-      // A Permission that is gone authorizes nothing, including what it already
-      // authorized: the agent's consents and live delegations on the service end
-      // with it. The row goes last, so a call that fails can simply be repeated.
       const existing = await vault.getPermissionById(id);
       let delegationsRevoked = 0;
       if (existing) {
@@ -3144,8 +2955,6 @@ export function createServer(config: ServerConfig) {
    * scoping, so an operator can see the full cross-agent audit trail.
    * Supports the same `service`/`limit` filters as the agent-facing route.
    */
-  // Recompute the tamper-evident audit chain and report its head, so an
-  // operator can record the head somewhere this host cannot rewrite.
   app.get('/admin/audit/verify', adminAuditRateLimiter, requireAdminAuth, (_req: Request, res: Response) => {
     let result;
     try {
@@ -3344,8 +3153,6 @@ export function createServer(config: ServerConfig) {
           { label: 'Files (write)', value: 'files:write' },
         ],
         notion: [
-          // Notion takes no scopes: its capabilities are set on the integration.
-          // These are what Cred's broker holds an agent to.
           { label: 'Read content', value: 'notion.read' },
           { label: 'Read and change content', value: 'content' },
         ],
@@ -3607,17 +3414,13 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
 
   async function startOAuth(res: Response, providerConfig: ProviderConfig, userId: string, requestedScopes: string[]): Promise<void> {
     const client = makeOAuthClient(providerConfig);
-    // Requested scopes, else the provider's default scopes from config.
     const scopes = requestedScopes.length > 0 ? requestedScopes : providerConfig.defaultScopes;
-    // The provider is asked for its own scopes, never a name only Cred knows.
     const providerScopes = providerScopesFor(providerConfig.slug, scopes);
     const { url, state, codeVerifier } = await client.getAuthorizationUrl({ scopes: providerScopes });
     cleanPendingOAuth();
     pendingOAuth.set(state, {
       provider: providerConfig.slug,
       userId,
-      // Stored if the provider's answer names none. Notion never does, so what was
-      // chosen here is all that records a read-only connection.
       scopes: providerConfig.slug === 'notion' ? scopes : providerScopes,
       state,
       codeVerifier,
@@ -3627,7 +3430,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
   }
 
   function sendConnectRequestErrorPage(res: Response): void {
-    // Generic: never say which check failed.
     const requestId = crypto.randomUUID();
     res.status(400).type('html').send(`<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><title>Cred: link not valid</title></head>
@@ -3747,7 +3549,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       const { code, state, error: oauthError } = req.query as Record<string, string>;
 
       if (oauthError) {
-        // Never render provider error text: generic message plus a request id.
         const requestId = crypto.randomUUID();
         console.warn('[/callback] Provider returned an OAuth error', { provider: slug, requestId });
         res.status(400).send(`<h2>OAuth Error</h2><p>The provider did not complete the connection.</p><p>Request ID: ${requestId}</p><p><a href="/providers">Back</a></p>`);
@@ -3759,7 +3560,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         return;
       }
 
-      // Look up pending session
       const pending = pendingOAuth.get(state);
       if (!pending || pending.provider !== slug) {
         res.status(400).json({ error: 'Invalid or expired OAuth state. Try connecting again.' });
@@ -3780,7 +3580,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         codeVerifier: pending.codeVerifier,
       });
 
-      // Store in vault
       const expiresAt = tokens.expires_in
         ? new Date(Date.now() + tokens.expires_in * 1000)
         : undefined;
@@ -3789,8 +3588,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         ? tokens.scope.split(/[\s,]+/).map((scope) => scope.trim()).filter(Boolean)
         : pending.scopes;
 
-      // A Salesforce token is good only at its org's instance, which the broker
-      // holds it to. An answer naming no acceptable instance stores nothing.
       const instanceUrl = slug === 'salesforce' ? linkAudienceFor('salesforce', tokens.instance_url ?? null) : null;
       if (slug === 'salesforce' && !instanceUrl) {
         console.error('[connect] Salesforce named no acceptable instance', { provider: slug });
@@ -3798,13 +3595,9 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         return;
       }
 
-      // A reconnect to another org ends what was issued and approved for the old
-      // one. The agents did nothing wrong, so they may ask again.
       if (slug === 'salesforce') {
         const prior = await vault.getStored({ provider: slug, userId: pending.userId });
         if (prior && prior.instanceUrl !== instanceUrl) {
-          // Approvals were given for the old org too: reusing one here would act on
-          // an org nobody approved.
           await vault.revokeConsents({ subject: pending.userId, service: slug }, `reconnect:${slug}/${pending.userId}`);
           approvals.cancel({ subject: pending.userId, service: slug }, 'reconnected_to_another_instance');
           await applyRevocation(await vault.revokeDelegations({ connection: { service: slug, userId: pending.userId } }), performance.now(), {
@@ -3840,7 +3633,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         </html>
       `);
     } catch (err) {
-      // Log the detail server-side; never render exception messages.
       const requestId = crypto.randomUUID();
       if (sendReservedUserIdError(res, err)) return;
       console.error('[/callback] Error:', { requestId, err });
@@ -3848,15 +3640,11 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     }
   });
 
-  // ── Guard middleware (optional) ─────────────────────────────────────────
-
   /**
    * If a CredGuard instance is provided in config, mount its express middleware
    * on the token delegation route. Guard runs after agent auth, before token
    * retrieval. Denied requests get 403 with policy details.
    */
-  // The stored scopes a request naming none would be granted, shown to
-  // Guard in its place (exposeStoredScopesToGuard).
   const storedScopesForGuard = new WeakMap<Request, string[]>();
   /** The DID a raw-token request proved with a DPoP proof, checked in front of Guard. */
   const provedRawAgentDid = new WeakMap<Request, string>();
@@ -3902,7 +3690,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       errorMessage: 'guard_denied',
       metadata: {
         policy: decision.deniedBy?.policy,
-        // The route's template, not the request's path, which holds the provider it named.
         route: typeof req.route?.path === 'string' ? req.route.path : 'unknown',
         ...(claimedUserId ? { claimedUserId } : {}),
         ...(claimedAgentDid ? { claimedAgentDid } : {}),
@@ -3920,7 +3707,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
    * that key can use what a policy allowed. Undefined otherwise.
    */
   function agentDidForGuard(req: Request): string | undefined {
-    // An external identity Cred verified and mapped is proven identity.
     const external = provenExternalAgent.get(req);
     if (external) return external.agentDid;
     const proved = provedRawAgentDid.get(req);
@@ -3945,18 +3731,12 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
   const guardMiddleware = config.guard
     ? createExpressMiddleware(config.guard, {
         extractScopes: (req) => storedScopesForGuard.get(req) ?? scopesNamedBy(req),
-        // Link context from verified state only (set by the Link precheck).
         resolveLinkContext: (req) => linkService?.resolveGuardLinkContext(req),
-        // Identity a policy may rely on, from verified state only: a checked Web Bot
-        // Auth signature, a verified parent receipt, or claims a request verifier
-        // attached to the caller. Never the request body, which is the caller's word.
         resolveVerifiedIdentity: async (req) => {
           const external = provenExternalAgent.get(req);
           const signature = (req as any).webBotAuthIdentity as VerifiedWebBotAuthIdentity | undefined;
           const parent = (req as any).verifiedParentReceipt as { receiptClaims?: string[] } | undefined;
           let tofuFingerprint: string | undefined;
-          // Only root delegation supports TOFU proofs. Other routes cannot
-          // acquire a TOFU identity by naming a fingerprint in their body.
           if (req.route?.path === '/api/v1/delegate' && req.body?.connection_id === undefined) {
             const { tofu_fingerprint, tofu_payload, tofu_signature, service, appClientId = 'local' } = req.body ?? {};
             const user = resolveUserId(req, { explicit: explicitRequestUserId(req), agent: true });
@@ -3985,7 +3765,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           };
         },
         onDeny: (req, res, decision) => {
-          // Log guard denials for audit
           console.warn('[guard] DENIED', {
             policy: decision.deniedBy?.policy,
             reason: decision.deniedBy?.reason,
@@ -4019,8 +3798,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           if (resolved.ok && !isReservedLinkVaultUserId(resolved.userId)) {
             const stored = await vault.getStored({ provider: service, userId: resolved.userId });
             if (stored) {
-              // Through the agent's Permission: Guard judges what could be issued.
-              // With none the route refuses, and says what fixes it.
               const agentDid = req.body?.agent_did;
               const record = typeof agentDid === 'string' ? await vault.getAgentByDid?.(agentDid) ?? null : null;
               const permission = typeof agentDid === 'string' ? await permissionForDidAgent(agentDid, record, service) : null;
@@ -4063,8 +3840,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     const entry = await vault.get({
       provider: service,
       userId,
-      // The bridge carries a scope the provider states for the refreshed token,
-      // so the stored list follows it; an unstated scope keeps the stored list.
       adapter: toVaultRefreshAdapter(adapter),
       clientId: providerConfig.clientId,
       clientSecret: providerConfig.clientSecret,
@@ -4131,39 +3906,24 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
 
   async function revokeStoredProvider(slug: string, userId: string): Promise<void> {
     if (isReservedLinkVaultUserId(userId)) throw new ReservedVaultUserIdError('delete');
-    // getStored, not get: an expired access token must not hide the refresh
-    // token the provider revocation below needs.
     const stored = await vault.getStored({ provider: slug, userId });
     await vault.delete({ provider: slug, userId });
 
-    // Handles minted from this connection hold a copy of its access token.
-    // Revoking the connection ends them too, not only at their expiry. Link
-    // handles hold no token and re-check their connection on every use.
-    // Every delegation issued from this connection is revoked in the vault
-    // too, so no Delegation Token minted from it can be restored later
-    // against a credential stored again for the same service and user.
     const cascade = await vault.revokeDelegations({ connection: { service: slug, userId } });
     await applyRevocation(cascade, performance.now(), {
       actor: { type: 'agent', id: 'server-agent' },
       correlationId: crypto.randomUUID(),
       cause: `connection:${slug}/${userId}`,
-      // The connection is what ended, not the agents' standing: they may be
-      // delegated to again once the user reconnects.
       agentsMayAskAgain: true,
     });
     let handlesRevoked = 0;
     for (const [id, delegation] of brokeredDelegations) {
       if (delegation.link || delegation.service !== slug || delegation.userId !== userId) continue;
-      // Mark before removing: a /api/v1/use call that already loaded this
-      // handle re-checks the mark right before its upstream call.
       delegation.revoked = { at: Date.now(), revokedAncestorId: id };
       brokeredDelegations.delete(id);
       handlesRevoked += 1;
     }
 
-    // Raw tokens already handed out can only be stopped by the provider.
-    // Best effort, in the background, so a slow provider never holds up the
-    // revocation that has already happened here.
     const providerConfig = getProviderConfig(slug);
     if (stored && providerConfig) void revokeAtProvider(providerConfig, stored);
 
@@ -4231,8 +3991,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       timestamp: new Date(),
       actor: brokeredActor(delegation),
       action: 'deny',
-      // service/userId, like every other deny event, so the owning user's
-      // /api/v1/audit and audit stream can see it.
       resource: { type: 'token', id: `${delegation.service}/${delegation.userId}` },
       outcome: 'denied',
       correlationId: crypto.randomUUID(),
@@ -4289,8 +4047,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         seenJti: dpopJtiSeen,
       });
     if (result.ok) return true;
-    // The audit log is readable by any Bearer caller for the user, so at
-    // /api/v1/use it does not name the agent the handle is bound to either.
     const reason = input.path === '/api/v1/use' ? result.message.split(input.agentDid).join('the bound agent') : result.message;
     writeAuditEventIfSupported({
       id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
@@ -4303,8 +4059,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       errorMessage: 'invalid_dpop_proof',
       metadata: { path: input.path, reason },
     });
-    // At /api/v1/use the reason stays in the audit log: it would tell a
-    // caller which agent a handle it does not hold is bound to.
     refuseDpop(res, 401, 'invalid_dpop_proof', input.path === '/api/v1/use' ? 'DPoP proof is missing or invalid for this handle' : result.message);
     return false;
   }
@@ -4407,8 +4161,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       if (handle) handle.revoked = { at, revokedAncestorId: revoked.revokedAncestorId };
     }
     const elapsedMs = performance.now() - started;
-    // The holds and consents committed with the revocation (see the hold option);
-    // an approval not yet redeemed must not issue after it.
     if (!ctx.agentsMayAskAgain) {
       for (const revoked of result.revoked) {
         if (revoked.agentDid) approvals.cancel({ agentDid: revoked.agentDid, subject: revoked.userId, service: revoked.service }, 'delegation_revoked');
@@ -4470,10 +4222,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
      */
     credentialScopes?: string[];
   }): Record<string, unknown> {
-    // Every handle and every receipt-bearing delegation is registered with
-    // the cumulative ledger, with its parent, so a descendant's max_subtree
-    // debit can walk up through it even when this hop itself carries no
-    // cumulative bound.
     if (input.receipt || input.tokenFormat === 'handle') {
       cumulativeLedger.register({
         id: input.delegationId,
@@ -4511,8 +4259,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     return {
       ...(input.tokenFormat === 'raw'
         ? { access_token: input.accessToken, token_type: input.tokenType ?? 'Bearer' }
-        // RFC 9449 Section 5: a DPoP-bound access token. Every exercise
-        // presents it as `Authorization: DPoP` with a proof by the bound key.
         : { access_token: delegationToken, token_type: 'DPoP', cnf: { jkt: input.grant!.jkt } }),
       expires_in: input.expiresIn,
       service: input.service,
@@ -4556,7 +4302,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     const jkt = dpopBindingFor(input.agentDid);
     if (!jkt) return null;
     return {
-      // Random, so the token names neither the provider nor the user.
       credentialHandle: `ch_${crypto.randomBytes(16).toString('hex')}`,
       consentId: input.consentId,
       jkt,
@@ -4587,8 +4332,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       agentDid: input.agentDid,
       service: input.service,
       capabilities: input.capabilities ?? capabilitiesFor(input.service, input.scopes),
-      // Without an approval flow, consent is the admin's Permission when one
-      // authorized the delegation, else the subject's own provider connection.
       source: input.permission ? 'permission' : 'connection',
       approvedBy: input.permission?.createdBy ?? input.userId,
       expiresAt: input.permission?.expiresAt ? input.permission.expiresAt.toISOString() : null,
@@ -4625,14 +4368,11 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     link: LinkHandleBinding;
     extra: Record<string, unknown>;
   }): Promise<void> {
-    // The same did:key controls as any root delegation: a suspended agent,
-    // or one asking past its scope ceiling, gets no Link token either.
     const agentCheck = await didAgentCheck(input.agentDid, input.service, input.scopes);
     if (!agentCheck.ok) {
       res.status(403).json({ error: agentCheck.error, message: agentCheck.message });
       return;
     }
-    // No longer than the receipt its prf cites, as any other delegation.
     const expiresIn = Math.max(1, Math.min(input.expiresIn, getReceiptTtlSeconds()));
     const receipt = createReceipt({
       agentDid: input.agentDid,
@@ -4654,9 +4394,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       prf: [receiptContentId(receipt)],
       link: input.link,
     })!;
-    // The consent first: a delegation recorded after it never names a
-    // consent that does not exist. A Link consent is never reused, so one
-    // left behind by a refused issue grants nothing.
     await vault.recordConsent({
       id: consentId,
       subject: input.userId,
@@ -4680,7 +4417,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     }, crypto.randomUUID());
     if (!recorded) return;
     input.audit();
-    // The Link vault user id is internal: the response names the connection.
     const { user_id: _internalUserId, ...response } = buildDelegationResponse({
       tokenFormat: 'handle',
       grant,
@@ -4726,15 +4462,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     }, getReceiptKeys().signer);
   }
 
-  // Stored provider consent is compared exact-match on purpose (scopeEquivalent,
-  // not scopeCovers): these are provider-defined identifiers, not Cred
-  // delegation scopes, and are not expected to use the ".*" wildcard form.
-  // Delegation-chain narrowing is wildcard-aware separately, in
-  // validateSubDelegation and the per-agent scopeCeiling checks.
-  //
-  // Cred's derived read scopes are the exception, and storedScopes already
-  // holds them (see scopesForDidAgent). A request naming no scope is issued what
-  // was stored, not the derived scope as well.
   function resolveGrantedScopes(service: string, storedScopes: string[], requestedScopes?: string[]) {
     if (!requestedScopes || requestedScopes.length === 0) {
       return { grantedScopes: withoutRedundantDerivedScopes(service, storedScopes), widenedScopes: [] as string[] };
@@ -5026,48 +4753,15 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     const limits = await permissionLimitsNow(permissionId, delegation.agentDid, service);
     if (limits === null) return [];
     if (limits.length === 0) return allowAgentsWithoutPermission ? delegation.scopes : [];
-    // One read of the row, through the same helper the issuance paths use, so
-    // "what this connection covers" has a single definition. A handle restored
-    // in this same request hands in the row its token came from, and this call
-    // decides over that one rather than reading again.
     const row = connection ?? await connectionSnapshot(service, delegation.userId);
-    // The authority of the credential this call forwards, which is NOT the row
-    // as it stands now: a live handle forwards the provider token it was issued
-    // (upstreamToken below is delegation.accessToken), and a row that replaced
-    // the connection since describes a different token. A handle restored by
-    // this request forwards the row it hands in, so there the row IS the
-    // credential and the two reads are one.
-    //
-    // A handle cached before its issuance recorded this has no way to say what
-    // it forwards: it fails closed rather than being judged over a row that may
-    // no longer cover it.
     const credentialScopes = connection ? (connection.entry?.scopes ?? []) : delegation.credentialScopes;
     if (!credentialScopes) return [];
-    // Over what the credential covers, not its bare list: an existing Notion
-    // entry with no stored scopes is the whole connection, so a credential
-    // issued over `read_content` never reaches `notion.read`.
     const credentialHeld = withStoredDerivedScopes(service, credentialScopes);
-    // What the credential was issued over, named as the row named it: an empty
-    // Notion list stands for the whole connection, and a derived read is not
-    // credited to the credential unless the row it was issued over reached it.
     const credentialAuthority = credentialScopes.length > 0 ? credentialScopes : credentialHeld;
-    // A row that no longer covers the forwarded credential cannot decide for it.
-    // Narrowed from `repo` to `public_repo` under a handle that still holds the
-    // `repo` token, the row's scopes would let that token's private reach
-    // through as if it were public only, and the widened-token check below would
-    // read the narrow row and report no wider token at all. A row reconnected to
-    // a wider scope still covers the narrower credential, so that direction is
-    // untouched. A removed row is not decided here: the route's own existence
-    // check answers it (connection_revoked).
     if (row.entry && credentialAuthority.some((scope) => !connectionCovers(service, row.held, scope))) return [];
-    // The widest of the two is what the Permission's derived reads are measured
-    // over, so neither the credential behind the handle nor the connection as it
-    // now stands can be read as narrower than it is.
     const held = [...new Set([...credentialHeld, ...row.held, ...delegation.scopes])];
     const storedScopes = row.entry?.scopes ?? [];
     return withoutRedundantDerivedScopes(service, withDerivedScopes(service, delegation.scopes)
-      // A public-only grant is only honest over a token that reaches no further:
-      // the credential this call forwards, and the connection as it now stands.
       .filter((scope) => !publicRepoOverWiderToken(service, scope, credentialScopes))
       .filter((scope) => !publicRepoOverWiderToken(service, scope, storedScopes))
       .filter((scope) => limits.every((limit) => permissionCovers(service, limit.allowedScopes, scope, held))));
@@ -5106,11 +4800,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
 
   /** Two Permissions for one agent: neither can widen the other, so it gets the limits of both. */
   function tightestOf(service: string, a: Permission, b: Permission): Permission & { alsoLimitedBy?: Permission } {
-    // The token is unknown here, so assume the widest: no row derives a read
-    // through a narrower scope it names alone.
     const covered = (list: string[], scope: string) => permissionCovers(service, list, scope, widestDerivedReadSources());
     const rate = (limit: Permission['rateLimit']) => (limit ? limit.maxRequests / limit.windowMs : Infinity);
-    // The rate limit counts against the row whose limit is tighter.
     const tighterRate = rate(a.rateLimit) <= rate(b.rateLimit) ? a : b;
     const earliest = [a.expiresAt, b.expiresAt].filter((d): d is Date => d instanceof Date).sort((x, y) => x.getTime() - y.getTime())[0];
     const ttls = [a.ttlOverride, b.ttlOverride].filter((t): t is number => typeof t === 'number');
@@ -5238,11 +4929,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     tokenRouteHandlers.push(exposeStoredScopesToGuard('user_id'), guardMiddleware);
   }
 
-  // If you add guardMiddleware to a new agent-facing route here, also add its
-  // MCP tool name to CLOUD_SERVER_GUARDED_TOOLS in
-  // packages/mcp/src/guard-wiring.ts — that Set exists specifically to stop
-  // packages/mcp from double-wrapping a route already guarded here with a
-  // second, independently-configured CredGuard.
   /**
    * A call naming connection_id is a Cred Link call. With Link disabled the
    * server cannot check it, so it is refused before any vault access instead
@@ -5263,12 +4949,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     next();
   };
 
-  // The agent a raw request names is the one whose Permission authorizes
-  // issuance, though the output is a provider bearer token. When that agent
-  // has a key (a did:key, or a record id whose record holds one), prove the
-  // key before Guard's stored-scope lookup, token retrieval or refresh can
-  // run. An agent with no key on record has nothing to prove: it is known
-  // only by the name the caller gives.
   const requireRawAgentProof: express.RequestHandler = async (req, res, next) => {
     try {
       const named = req.body?.agent_did;
@@ -5278,9 +4958,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         next();
         return;
       }
-      // A TOFU principal has a key on record, but it is proved by its signed TOFU
-      // payload, never by being named. Naming it here would issue a raw token
-      // under its Permission to anyone holding the agent token.
       if (named.startsWith('tofu:')) {
         refuseDpop(res, 401, 'agent_key_required', 'A raw token for a TOFU agent is issued only to its signed TOFU request; name a did:key agent in agent_did instead');
         return;
@@ -5305,8 +4982,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
   };
   const delegateRouteHandlers: Array<express.RequestHandler> = [delegateRateLimiter, requireAgentAuth, verifyWebBotAuth, refuseUncheckableLinkCall(false), requireRawAgentProof];
   if (linkService) {
-    // A Cred Link delegation is for a Link connection, never a transaction's
-    // user, so it is not issued inside a transaction. Runs before the Link precheck.
     delegateRouteHandlers.push(async (req, res, next) => {
       if (req.body?.connection_id === undefined) { next(); return; }
       try {
@@ -5322,16 +4997,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         next(err);
       }
     });
-    // Runs checkLinkAccess for calls naming connection_id, before Guard and
-    // before any vault access, whether or not a Guard is configured.
     delegateRouteHandlers.push(linkService.delegatePrecheck);
-    // A Txn-Token requirement binds did:keys, while a Link delegation's
-    // authority is the Link agent's Link Permission, which a fresh key could
-    // carry outside any transaction. So a Link agent with any did:key mapped
-    // from a trust domain that requires Txn-Tokens is refused Link
-    // delegations altogether. Its did:keys: the Link agent id itself if it
-    // is one, its vault agent record's, the key this request binds, and the
-    // caller's proven workload or principal.
     delegateRouteHandlers.push(async (req, res, next) => {
       const state = linkDelegateState(req);
       if (!state || !txnTokenTrust || !externalIdentity) { next(); return; }
@@ -5379,7 +5045,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         refuseRawToken(res);
         return;
       }
-      // A workload whose trust domain requires Txn-Tokens never receives a raw token.
       const compatWorkload = provenExternalAgent.get(req);
       if (verifiedTxnTokens.has(req) || (compatWorkload && txnTrustRequiredFor(compatWorkload.agentDid))) {
         res.status(403).json({ error: 'txn_handle_required', message: 'This agent obtains credentials only as brokered handles inside a transaction' });
@@ -5399,7 +5064,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       }
       const { entry } = vaultEntry;
 
-      // Return the delegated token — never the refresh token
       const guardDecision = (req as any).guardDecision;
       const effectiveRequestedScopes = guardedRequestedScopes(req, res, normalizeRequestedScopes(req.query.scopes));
       if (effectiveRequestedScopes === null) return;
@@ -5503,9 +5167,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     return match ? match[1]! : null;
   }
 
-  // An exercise authenticates with the Delegation Token itself. A request
-  // without one is authenticated as an agent call and then refused by the
-  // route: an id alone authorizes nothing.
   function requireExerciseAuth(req: Request, res: Response, next: NextFunction): void {
     if (presentedDelegationToken(req) !== null) {
       next();
@@ -5515,8 +5176,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
   }
 
   function refuseDelegationToken(res: Response, message: string, absent = false): void {
-    // RFC 6750 Section 3.1: a request that presents no token gets the
-    // challenge without an error code.
     res.set('WWW-Authenticate', absent
       ? `DPoP algs="${DPOP_ACCEPTED_ALGS.join(' ')}"`
       : `DPoP error="invalid_token", algs="${DPOP_ACCEPTED_ALGS.join(' ')}"`);
@@ -5558,28 +5217,15 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     const recordExpiresAt = record.expiresAt ? Math.floor(Date.parse(record.expiresAt) / 1000) : expiresAtSeconds;
     if (recordExpiresAt <= nowSeconds) return null;
     const grant = record.grant;
-    // A running total lives in this process's ledger unless one is shared
-    // (cumulativeLedgerPath). Registering the delegation afresh would reset
-    // its budget, so a delegation under a cumulative bound this ledger does
-    // not hold is refused, never restored with zero spent.
     if (cumulativeConstraints((grant.constraints ?? []) as DelegationConstraint[]).length > 0 && !cumulativeLedger.has(delegationId)) {
       return 'cumulative_unenforceable';
     }
-    // A Cred Link delegation loads its provider token through Link at each
-    // exercise; any other loads it from the vault here.
     const link = grant.link ? linkBindingFrom(grant.link) : null;
     if (grant.link && (!link || !linkService)) return null;
     let accessToken = '';
     let providerLifetime = Number.POSITIVE_INFINITY;
-    // The stored scopes of the row the token above was read from. Recorded on
-    // the handle with the token, so every later exercise decides over the
-    // authority the handle forwards rather than over a row that replaced it.
     let credentialScopes: string[] | undefined;
     if (!link) {
-      // Loading the token below reads the stored row and refreshes an expired
-      // one at the provider. An agent that /api/v1/use would refuse anyway (a
-      // suspended agent, or one whose Permission is gone or expired) is refused
-      // here first, so it cannot make the server rotate the row.
       const refusedFor = { agentDid: record.agentDid, jkt: grant.jkt, service: record.service, userId: record.userId };
       if ((await vault.getAgentByDid?.(record.agentDid))?.status === 'suspended') {
         return { refused: 'agent_suspended', ...refusedFor };
@@ -5593,10 +5239,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       accessToken = vaultEntry.entry.accessToken;
       providerLifetime = handleLifetimeSeconds(vaultEntry.entry.expiresAt);
       credentialScopes = vaultEntry.entry.scopes ?? [];
-      // This row is the token this call will forward, so it is also the row the
-      // call's checks are taken over: /api/v1/use decides from it rather than
-      // reading the connection again, and a replacement that lands after this
-      // read cannot make the decision and the credential disagree.
       if (out) {
         out.connection = {
           entry: vaultEntry.entry,
@@ -5617,8 +5259,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       scopes: grant.scopes,
       ...(link ? { link } : {}),
       ...(credentialScopes ? { credentialScopes } : {}),
-      // Never cache the provider token past its own expiry, the token's, or
-      // the recorded delegation's.
       expiresIn: Math.max(1, Math.min(
         expiresAtSeconds - nowSeconds,
         recordExpiresAt - nowSeconds,
@@ -5658,7 +5298,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           issuer: config.redirectBaseUri,
           acceptedAlgs: keys.acceptedAlgs,
           resolveKey: keys.resolveKey,
-          // This server minted it, on this clock: no skew allowance.
           clockSkewSeconds: 0,
         });
         if (!verified.ok) {
@@ -5672,30 +5311,20 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           jkt: verified.claims.cnf.jkt,
           credentialHandle: verified.claims.credential_handle,
         };
-        // A security event revokes consents (Section 8.3): no token issued
-        // under a revoked consent is exercised again.
-        // A delegation revoked by id reports that, as the draft requires, even
-        // though revoking it also ends its consent.
         const consentRevoked = await vault.getConsentRevocation(verified.claims.consent_id);
         if (consentRevoked && await delegationRevokedBy(verified.claims.jti) === null) {
           res.status(401).json({ error: 'consent_revoked', message: 'The consent behind this delegation was revoked; ask again', reason: consentRevoked.reason });
           return;
         }
-        // The caller identity guard policies key on (rate limits, audit):
-        // the agent and key the token is bound to.
         (req as any).agentTokenHash = hashTokenValue(`dpop:${verified.claims.client_id}:${verified.claims.cnf.jkt}`);
         if (bodyDelegationId !== undefined && bodyDelegationId !== delegationId) {
           res.status(400).json({ error: 'invalid_request', message: 'delegation_id does not match the Delegation Token' });
           return;
         }
-        // Workload identity on a brokered call (draft-ietf-wimse-http-signature-08):
-        // checked in addition to the Delegation Token and its DPoP proof.
         if (externalIdentity && req.headers['workload-identity-token'] !== undefined) {
           if (await authenticateUseWorkload(req, res, verified.claims.client_id) === 'refused') return;
           enterAuditWorkload(req);
         } else if (txnTrustRequiredFor(verified.claims.client_id)) {
-          // An agent whose trust domain requires Txn-Tokens cannot drop its
-          // workload proof to escape the narrowing they impose.
           refuseExternalIdentity(req, res, 'wimse', 'workload_proof_required', 'this agent must present its WIT and HTTP signature on /use', undefined, 'http-sig');
           return;
         }
@@ -5705,8 +5334,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           return;
         }
       } else {
-        // Every delegation, Cred Link's included, is exercised with its
-        // Delegation Token: an id alone authorizes nothing.
         refuseDelegationToken(res, 'Present the Delegation Token as Authorization: DPoP <token>', true);
         return;
       }
@@ -5724,13 +5351,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         return;
       }
 
-      // A delegation this process has not cached is rebuilt from its record,
-      // and rebuilding reads the provider token from the vault, which refreshes
-      // an expired row at the provider. Prove the key the token is bound to
-      // first, from the record's metadata alone, so a Delegation Token presented
-      // without its key cannot make this server decrypt the row or rotate it.
-      // The proof's jti is spent on verification, so it is checked once: here
-      // for a restore, below for a cached handle.
       const cached = getBrokeredDelegation(delegationId);
       let proofChecked = false;
       if (!cached) {
@@ -5792,19 +5412,11 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         refuseDelegationToken(res, 'The Delegation Token names no active delegation');
         return;
       }
-      // A Link delegation's Guard identity is the Link agent it was issued
-      // to, not the key: an agent minting tokens under fresh keys still
-      // shares one rate-limit bucket.
       if (delegation.link) (req as any).agentTokenHash = hashTokenValue(`link:${delegation.link.agentId}`);
-      // The token and the recorded delegation must name the same agent and key.
       if (!tokenBinding || tokenBinding.agentDid !== delegation.agentDid || tokenBinding.jkt !== delegation.dpopJkt) {
         refuseDelegationToken(res, 'The Delegation Token does not match its delegation');
         return;
       }
-      // A token is usable only with a DPoP proof by the key it is bound to,
-      // naming this token (ath) and this exact request: the proof's cred_req
-      // covers the whole body (URL, method, upstream body and extra
-      // headers), so it authorizes one upstream call.
       if (!proofChecked) {
         const requestHash = useRequestHashes.get(req) ?? null;
         if (requestHash === null) {
@@ -5824,14 +5436,11 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         refuseRevokedDelegation(res, delegationId, revokedBy, delegation);
         return;
       }
-      // Read once here; the fresh check before the provider call compares against it.
       const agentAtAuthorization = delegation.agentDid ? await vault.getAgentByDid?.(delegation.agentDid) : null;
       if (agentAtAuthorization?.status === 'suspended') {
         res.status(403).json({ error: 'agent_suspended', message: 'Agent is suspended' });
         return;
       }
-      // Opaque restrictions survive delegation, but cannot authorize use.
-      // Deny before token loading, accounting, or any upstream request.
       if (unknownConstraints(delegation.constraints ?? []).length > 0) {
         writeAuditEventIfSupported({
           id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
@@ -5847,10 +5456,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         res.status(403).json({ error: UNKNOWN_CONSTRAINT, message: 'This delegation carries an unimplemented constraint type' });
         return;
       }
-      // Every constraint is decided from what this server measures itself
-      // (Section 6.1, step 3): an agent never reports its own quantities. A
-      // key with no meter cannot be decided, so the exercise is denied, as
-      // under an unimplemented type. Cumulative bounds need a numeric meter.
       const allConstraints = delegation.constraints ?? [];
       const cumulative = cumulativeConstraints(allConstraints);
       const perExercise = allConstraints.filter((c) => !cumulative.includes(c));
@@ -5867,15 +5472,12 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         });
         return;
       }
-      // Link delegations: re-run the Link check (revoked, narrowed or
-      // needs_reauth connections are refused at once) before anything else.
       let linkAccess: Awaited<ReturnType<LinkService['authorizeUse']>> = null;
       if (delegation.link) {
         if (!linkService) {
           res.status(404).json({ error: 'Delegation handle not found or expired' });
           return;
         }
-        // The token and its DPoP proof were verified above.
         linkAccess = await linkService.authorizeUse(req, res, {
           service: delegation.service,
           scopes: delegation.scopes,
@@ -5886,9 +5488,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           ? new URL(linkAccess.connection.instance_url).origin
           : undefined;
       }
-      // A Link delegation was just re-checked against its grant and Permission above.
-      // A handle restored by this request hands in the row it loaded its token
-      // from, so this check and the credential it guards are one read.
       let scopesNow = linkAccess
         ? linkAccess.effective_scopes
         : await scopesAllowedNow(delegationId, delegation, restored.connection ?? undefined);
@@ -5897,9 +5496,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         res.status(403).json({ error: 'scope_insufficient', message: 'The Permission behind this delegation no longer covers it: it was narrowed, replaced by a new grant, revoked or expired. Ask for a new delegation.' });
         return;
       }
-      // A Txn-Token only narrows (draft-ietf-oauth-transaction-tokens-11 §9.2.1):
-      // the user it names must be the delegation's user, and its scope maps
-      // to provider-native scopes intersected with what the grant allows now.
       const txn = verifiedTxnTokens.get(req);
       if (txn) {
         if (txn.token.userId === undefined) {
@@ -5907,8 +5503,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           res.status(403).json({ error: 'txn_autonomous', message: 'This transaction names no user, so it cannot use a credential a user delegated' });
           return;
         }
-        // A Cred Link delegation's user is a reserved vault id, never a
-        // transaction's user, even if a Txn-Token happens to name that id.
         if (delegation.link || txn.token.userId !== delegation.userId) {
           refuseBrokeredCall(delegationId, delegation, url, 'txn_user_mismatch', { method: normalizedMethod });
           res.status(403).json({ error: 'txn_user_mismatch', message: 'The transaction is for another user than this delegation' });
@@ -5938,8 +5532,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       if (!guardResult.allowed) return;
 
       const upstreamUrl = resolveBrokerUrl(delegation.service, url, guardResult.effectiveScopes);
-      // Every channel that could run a different method than the one classified
-      // is refused rather than quietly dropped, so a caller learns it did not work.
       if (upstreamUrl && methodOverrideChannel({
         url: upstreamUrl,
         ...(classifyBrokerCalls ? { headers: extraHeaders && typeof extraHeaders === 'object' ? extraHeaders : {}, body } : {}),
@@ -5953,16 +5545,9 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         res.status(400).json({ error: `URL is not allowed for ${delegation.service} with the delegated scopes` });
         return;
       }
-      // Any *.salesforce.com or *.force.com host passes the grammar above, and
-      // anyone can have one, so a Salesforce token goes only to the instance
-      // stored for its connection. This has no opt-out. (Link connections are
-      // held to theirs by upstreamAllowed.)
       if (delegation.service === 'salesforce' && !delegation.link) {
         const stored = await vault.getStored({ provider: delegation.service, userId: delegation.userId });
         const storedOrigin = stored?.instanceUrl ? new URL(stored.instanceUrl).origin : undefined;
-        // The handle holds the token of the org it was issued for: a reconnect to
-        // another org must not send that token to the new host, or the new org's
-        // token to anyone holding the old delegation.
         const issuedFor = (await vault.getDelegation(delegationId))?.grant?.instanceOrigin;
         delegation.instanceOrigin = issuedFor !== undefined && issuedFor === storedOrigin ? storedOrigin : undefined;
         if (!delegation.instanceOrigin || new URL(upstreamUrl).origin !== delegation.instanceOrigin) {
@@ -5978,7 +5563,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           return;
         }
       }
-      // Classify the exact URL, method and body that will be forwarded.
       if (classifyBrokerCalls) {
         const verdict = contentTypeMismatch(extraHeaders && typeof extraHeaders === 'object' ? extraHeaders : {})
           ? { outcome: 'not_mapped' as const, reason: 'content_type' }
@@ -5994,19 +5578,12 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           return;
         }
       }
-      // The token's capabilities narrow the scopes further: a catalogue
-      // operation allows one method and URL template, a resource one
-      // repository or file (Section 5.2).
       if (delegation.capabilities && !capabilitiesAllow(
         delegation.capabilities,
         delegation.service,
         normalizedMethod,
         upstreamUrl,
         (ops) => {
-          // The scope operations this token names, held to what it may do now.
-          // Through coverage on both sides: `repo` operations under a Permission since
-          // narrowed to github.read still reach reads, and github.read operations
-          // under a `repo` token never reach more.
           const named = withDerivedScopes(delegation.service, guardResult.effectiveScopes)
             .filter((scope) => withDerivedScopes(delegation.service, ops).includes(scope));
           if (named.length === 0) return false;
@@ -6015,7 +5592,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
             : resolveBrokerUrl(delegation.service, url, named) !== null;
         },
       )) {
-        // Written each time: which operation was tried outside the capability is the point of the record.
         writeAuditEventIfSupported({
           id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
           timestamp: new Date(),
@@ -6031,9 +5607,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         return;
       }
 
-      // A listing with a page-size parameter is capped up front at the
-      // tightest per-exercise bound on its item count, so the provider never
-      // returns more than the delegation allows.
       let meteredUrl = upstreamUrl;
       const itemCap = perExercise
         .filter((c) => ITEM_KEYS.includes(c.key) && typeof (c as { max?: unknown }).max === 'number')
@@ -6050,9 +5623,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       }
       const requestMeasure = {
         method: normalizedMethod,
-        // The URL as asked for: the page cap only rewrites the query.
         destination: upstreamUrl,
-        // Everything the call carries upstream: body, query and forwarded headers.
         requestBytes: (body === undefined ? 0 : Buffer.byteLength(JSON.stringify(body), 'utf8'))
           + Buffer.byteLength(new URL(meteredUrl).search, 'utf8')
           + Object.entries(extraHeaders && typeof extraHeaders === 'object' ? extraHeaders : {})
@@ -6061,11 +5632,9 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       };
       for (const c of perExercise.filter((x) => meterSide(x.key) === 'request')) {
         const measured = REQUEST_METERS[c.key]!(requestMeasure);
-        // HTTP methods compare in upper case, whatever case the bound names them in.
         const constraint = c.key === 'method'
           ? Object.fromEntries(Object.entries(c).map(([k, v]) => [k, Array.isArray(v) ? v.map((m) => (typeof m === 'string' ? m.toUpperCase() : m)) : v])) as typeof c
           : c;
-        // A destination prefix holds at a URL boundary, not mid-segment.
         const violation = c.key === 'destination' && typeof (c as { prefix?: unknown }).prefix === 'string'
           ? (destinationWithinPrefix(String(measured), (c as { prefix: string }).prefix) ? null : 'destination is outside the allowed prefix')
           : exerciseConstraintViolation(constraint, measured);
@@ -6083,18 +5652,11 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         upstreamToken = loaded;
       }
 
-      // The guard and Link checks above can wait on I/O. A revocation that
-      // landed meanwhile must still stop this call before it goes upstream.
       const revokedInFlight = await delegationRevokedBy(delegationId, delegation);
       if (revokedInFlight !== null) {
         refuseRevokedDelegation(res, delegationId, revokedInFlight, delegation);
         return;
       }
-      // Fresh authorization immediately before the provider call: the agent
-      // is still active, and the Permission still
-      // covers what this call was classified under. It refuses on a change,
-      // never because approval is on (turning approval on revokes live
-      // delegations, caught just above).
       if (delegation.agentDid) {
         const agentNow = await vault.getAgentByDid?.(delegation.agentDid);
         if (agentNow && agentNow.status !== 'active') {
@@ -6102,9 +5664,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           res.status(403).json({ error: `agent_${agentNow.status}`, message: 'The agent is no longer active' });
           return;
         }
-        // An agent record that existed when this call was authorized and is
-        // gone now was deleted mid-call: refused like a revoked agent. An agent
-        // that never had a record (allowed by older configurations) is not.
         if (!agentNow && agentAtAuthorization) {
           refuseBrokeredCall(delegationId, delegation, upstreamUrl, 'agent_removed', { method: normalizedMethod });
           res.status(403).json({ error: 'agent_revoked', message: 'The agent is no longer registered' });
@@ -6119,9 +5678,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           return;
         }
       }
-      // A non-Link handle holds a copy of its connection's token. The
-      // connection must still exist: this catches a revocation in another
-      // process, or one that raced this handle's issuance.
       if (!delegation.link && !(await vault.getStored({ provider: delegation.service, userId: delegation.userId }))) {
         brokeredDelegations.delete(delegationId);
         writeAuditEventIfSupported({
@@ -6159,21 +5715,16 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       const sanitizedExtraHeaders = extraHeaders && typeof extraHeaders === 'object'
         ? Object.fromEntries(
             Object.entries(extraHeaders).filter(([key, value]) => {
-              // Checked above, and always JSON: the broker sets it itself.
               if (classifyBrokerCalls && key.trim().toLowerCase() === 'content-type') return false;
               return isForwardableBrokerHeader(key, value);
             }),
           )
         : {};
 
-      // A call that never reaches its upstream gives its request-side debit back.
       const refundRequestDebit = () => {
         if (requestDebit) cumulativeLedger.refund(requestDebit.debited, requestQuantities);
         requestDebit = null;
       };
-      // Authentication preceded asynchronous Guard and storage work. The same
-      // verified transaction must still be live when its protected action runs.
-      // Do not rerun Guard admission or repeat proof/replay verification.
       if (txn && txnTokenExpired(txn.token.exp, txn.trust)) {
         refundRequestDebit();
         refuseBrokeredCall(delegationId, delegation, upstreamUrl, 'txn_token_expired', { method: normalizedMethod });
@@ -6196,7 +5747,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         });
       } catch (err) {
         refundRequestDebit();
-        // The error text can quote the URL, so it stays out of the log.
         refuseBrokeredCall(delegationId, delegation, upstreamUrl, 'upstream_unreachable', { method: normalizedMethod }, 'error');
         throw err;
       }
@@ -6212,8 +5762,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         // Leave non-JSON responses as text.
       }
 
-      // Response-side bounds are known only now, measured on the whole body
-      // (not the part returned). Over a limit, the response is withheld.
       let fullParsed: unknown;
       let isJson = false;
       try {
@@ -6227,9 +5775,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         items: countItems(fullParsed, isJson, raw.trim() === ''),
       };
       const withhold = (constraint: string, detail: string, error = 'ceiling_exceeded') => {
-        // The call ran upstream (a write is done): audit it as performed and
-        // tell the agent its status, so it does not retry a completed write.
-        // The measurement stays in the audit log, not the response.
         writeAuditEventIfSupported({
           id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
           timestamp: new Date(),
@@ -6311,7 +5856,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         ...(truncated ? { truncated: true, truncatedAt: MAX_BROKER_RESPONSE_BYTES } : {}),
       });
     } catch (err) {
-      // The error's text and cause can quote the upstream URL and its query.
       console.error('[/api/v1/use] Error:', err instanceof Error ? err.name : 'unknown');
       res.status(502).json({ error: 'Brokered upstream request failed' });
     }
@@ -6321,8 +5865,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     const correlationId = crypto.randomUUID();
 
     try {
-      // Link Delegation Tokens carry no ceilings yet, so a Link request that
-      // sends some would get an unbounded token. Refuse rather than drop them.
       if (linkService && req.body?.connection_id !== undefined && req.body?.constraints !== undefined) {
         res.status(400).json({
           error: 'invalid_constraints',
@@ -6330,8 +5872,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         });
         return;
       }
-      // Capabilities live in a Delegation Token: a raw token or a Cred Link
-      // handle could not be held to them, so refuse rather than drop them.
       if (req.body?.authorization_details !== undefined
         && (tokenFormatFromBody(req) === 'raw' || req.body?.connection_id !== undefined)) {
         res.status(400).json({
@@ -6402,25 +5942,16 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         res.status(403).json({ error: UNKNOWN_CONSTRAINT, message: 'A raw token cannot enforce an unimplemented constraint type' });
         return;
       }
-      // A rank label with no registered ordering would parse, be minted, and
-      // then fail every later hop's subsumption check. Refuse at issuance.
       const unresolvableRoot = unresolvableRankLabels(rootConstraints.constraints);
       if (unresolvableRoot.length > 0) {
         res.status(400).json({ error: 'invalid_constraints', message: `No rank ordering is registered for: ${unresolvableRoot.join(', ')}` });
         return;
       }
-      // max is per action only (asor-02 section 4.2): refuse to mint a
-      // running-count bound under it.
       const rootProducerViolations = producerConstraintViolations(rootConstraints.constraints);
       if (rootProducerViolations.length > 0) {
         res.status(400).json({ error: 'invalid_constraints', message: rootProducerViolations.join('; ') });
         return;
       }
-      // Handles are the default format, but a service with no brokered-use
-      // path could never redeem one. Such a service needs an explicit
-      // token_format "raw" rather than a silent fallback to a raw token.
-      // A Delegation Token is bound to the key of the agent it names
-      // (cnf.jkt), so it can only be issued to a did:key agent.
       if (tokenFormatFromBody(req) === 'handle' && !dpopBindingFor(agentDid)) {
         res.status(400).json({
           error: 'agent_key_required',
@@ -6435,10 +5966,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         });
         return;
       }
-      // A raw provider token leaves the server, so nothing can hold it to a
-      // running total. Under a cumulative constraint only a brokered handle
-      // is issued, and /api/v1/use debits the running total on each
-      // exercise (asor-02 section 6, step 8). Checked before any vault lookup.
       if (tokenFormatFromBody(req) === 'raw' && cumulativeConstraints(rootConstraints.constraints).length > 0) {
         res.status(400).json({
           error: CUMULATIVE_CONSTRAINT_UNENFORCEABLE,
@@ -6449,18 +5976,11 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
 
       const userId = requestUserId(req, res, { agent: true, source: 'body' });
       if (userId === null) return;
-      // The handle is bound to the key of the agent it names. The agent
-      // proves it holds that key before the handle exists, so a request
-      // cannot bind a handle to a key it does not hold.
       if (tokenFormatFromBody(req) === 'handle'
         && !checkDpop(req, res, { agentDid, path: '/api/v1/delegate', resource: { type: 'connection', id: `${service}/${userId}` } })) {
         return;
       }
       const requestedScopes = normalizeRequestedScopes(scopes);
-      // A Txn-Token bounds what may be delegated in its transaction: its user
-      // must be the user named here, and every requested scope must be one
-      // its scope maps to. Refused, never silently narrowed.
-      // agent_did may name the agent by DID or by its record id.
       const txnRefusal = txnIssuanceRefusal(req, {
         agentDid: await delegatingAgentOf(req), userId, service, requestedScopes, handle: tokenFormatFromBody(req) === 'handle',
       });
@@ -6487,8 +6007,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         return;
       }
       const { entry } = vaultEntry;
-      // A Salesforce connection made before instances were recorded has nowhere its
-      // token can be sent. Connecting again records one.
       if (service === 'salesforce' && tokenFormatFromBody(req) === 'handle' && !entry.instanceUrl) {
         res.status(403).json({
           error: 'consent_required',
@@ -6508,7 +6026,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       let authorizingPermission: Permission | null = null;
       let didAgentRecord: AgentRecord | null = null;
       if (agentDid && vault.getAgentByDid) {
-        // Named by DID or by record id, a revoked agent is a revoked agent.
         didAgentRecord = await vault.getAgentByDid(agentDid) ?? (agentDid.startsWith('did:') ? null : await vault.getAgent?.(agentDid) ?? null);
         if (didAgentRecord?.status === 'revoked') {
           writeAuditEventIfSupported({
@@ -6600,12 +6117,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         }
       }
 
-      // A did:key agent's Permission can require approval (Section 8.1): the
-      // delegation is then issued only under a CIBA consent that still
-      // covers it (unexpired, unrevoked, at least as wide), else the agent
-      // asks at /bc-authorize.
-      // Looked up whatever else the request carries: TOFU fields beside a
-      // did:key must not step around the did's own Permission.
       let approvalRequired = false;
       let didPermission: Permission | null = null;
       const enforcementOptOuts: string[] = [];
@@ -6632,8 +6143,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
             return;
           }
         } else if (allowAgentsWithoutPermission) {
-          // This opt-out is about agents nobody granted, not agents someone
-          // revoked: a new key must not walk around a hold on this user's service.
           if (!allowRedelegationAfterRevocation && !didAgentRecord && (await vault.listAgentRevocations({ service, userId })).length > 0) {
             denyAgentStanding(agentDid, service, userId, 'agent_access_revoked', correlationId, { cause: 'hold_on_service' });
             res.status(403).json({ error: 'agent_access_revoked', message: AGENT_ACCESS_REVOKED_MESSAGE });
@@ -6651,8 +6160,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         return;
       }
 
-      // A request that names no agent (only a raw token can: see the
-      // agent_key_required check) identifies nobody a Permission could be for.
       const principalScopes = (entry.scopes ?? []).filter((scope) => !principalId || !allowedByPrincipal || allowedByPrincipal.includes(scope));
       const { grantedScopes, widenedScopes } = resolveGrantedScopes(
         service,
@@ -6668,14 +6175,10 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         return;
       }
 
-      // A raw token is the whole connection, whatever its label: never hand one to
-      // an agent whose Permission reaches nothing on it.
       if (tokenFormat === 'raw' && didPermission && grantedScopes.length === 0) {
         res.status(403).json({ error: 'no_scopes_granted', message: 'This agent\'s Permission covers none of this connection\'s scopes' });
         return;
       }
-      // A provider token has the connection's whole scope, and a derived scope
-      // holds only at the broker: a raw token cannot be what it describes.
       if (tokenFormat === 'raw' && grantedScopes.some((scope) => isBrokerOnlyScope(service, scope))) {
         res.status(400).json({
           error: 'invalid_scope',
@@ -6684,7 +6187,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         return;
       }
 
-      // Nor to one whose Permission covers only part of it: the token would do the rest.
       if (tokenFormat === 'raw' && didPermission) {
         const uncovered = (entry.scopes ?? []).filter((scope) => !grantedScopes.some((granted) => scopeEquivalent(granted, scope)));
         if (uncovered.length > 0) {
@@ -6696,8 +6198,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       const delegationId = `del_${crypto.randomUUID().replace(/-/g, '')}`;
       const expiresIn = handleLifetimeSeconds(entry.expiresAt);
 
-      // The receipt comes first: the Delegation Token's prf names it. It is
-      // released only once the delegation is recorded below.
       const receipt = agentDid
         ? createReceipt({
             agentDid,
@@ -6836,8 +6336,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         constraints: rootConstraints.constraints,
         ...(agentDelegationToken ? { agentDelegationToken } : {}),
         ...(agentDid ? { agentDid } : {}),
-        // The row this token was read from: the handle decides over its scopes
-        // at each exercise, never over a row that replaced it later.
         credentialScopes: entry.scopes ?? [],
       }));
     } catch (err) {
@@ -7153,7 +6651,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     if (event.resource.type === 'agent') {
       return userId === 'default' && !service;
     }
-    // The user id may itself hold a slash, so only the first one separates.
     const separator = event.resource.id.indexOf('/');
     const eventService = event.resource.id.slice(0, separator);
     if (separator === -1 || event.resource.id.slice(separator + 1) !== userId) return false;
@@ -7180,9 +6677,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       correlationId: event.correlationId,
       errorMessage: event.errorMessage,
       ...(Object.keys(details).length > 0 ? { details } : {}),
-      // Deprecated, kept for 2.x readers: 2.0.0 filed every stored field here, signed
-      // or not, so it still holds them all. Read an event's own fields from `details`;
-      // a Web Bot Auth signature was checked only when `webBotAuthKeyId` is present.
       ...(event.metadata ? { webBotAuth: stored } : {}),
     };
   }
@@ -7323,8 +6817,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     const userId = requestUserId(req, res, { agent: true });
     if (userId === null) return;
 
-    // Fail fast with the same 501 GET /api/v1/audit would give, rather than
-    // opening a stream that can never emit anything.
     try {
       vault.queryAuditEvents({ limit: 1 });
     } catch (err) {
@@ -7345,14 +6837,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     });
     res.flushHeaders();
 
-    // Cursor starts just before connection time (1ms back) — this stream
-    // delivers revocations going forward, not a historical backlog (use
-    // GET /api/v1/audit for that). The 1ms backdate matters because the
-    // query below is a strict `timestamp > since` (see audit.ts) and Date
-    // has only millisecond resolution: without it, a revoke whose audit
-    // write lands in the same millisecond as this connection would never
-    // satisfy the comparison and would be silently dropped for the life of
-    // the stream, not just delayed.
     let cursor = new Date(Date.now() - 1);
 
     const poll = () => {
@@ -7360,14 +6844,10 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       try {
         events = vault.queryAuditEvents({ action: 'revoke', since: cursor });
       } catch {
-        // Backend became unavailable mid-stream — skip this tick rather
-        // than crashing the poll loop; the client can reconnect.
         return;
       }
       if (events.length === 0) return;
 
-      // queryAuditEvents orders newest-first; replay oldest-first so the
-      // cursor advances monotonically and events arrive in chronological order.
       const chronological = [...events].sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
       for (const event of chronological) {
         if (!isAuditEventVisibleToCaller(event, userId, undefined)) continue;
@@ -7470,20 +6950,13 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
          */
         ancestor_receipts?: string[];
       };
-      // Sub-delegation of a Cred Link connection is refused in Phase 1, and
-      // no caller-supplied user id may reach the reserved Link vault rows.
       if (req.body?.connection_id !== undefined) {
         res.status(400).json({ error: 'invalid_request', message: 'Sub-delegation of a Link connection is not supported' });
         return;
       }
       const userId = requestUserId(req, res, { agent: true, source: 'body' });
       if (userId === null) return;
-      // Sub-delegation always returns a brokered handle — see route doc
-      // comment above. `requestedTokenFormat` is only used to detect (and
-      // flag) a caller asking for the raw provider token.
       const requestedTokenFormat = tokenFormatFromBody(req);
-
-      // ── Input validation ──────────────────────────────────────────────────
 
       if (!parentReceipt || typeof parentReceipt !== 'string') {
         res.status(400).json({ error: 'parent_receipt is required' });
@@ -7493,8 +6966,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         res.status(400).json({ error: 'agent_did is required' });
         return;
       }
-      // The child handle is bound to the receiving agent's key, which only a
-      // did:key carries. That agent proves the key each time it uses the handle.
       if (!dpopBindingFor(agentDid)) {
         refuseDpop(res, 400, 'agent_key_required', 'A child Delegation Token is issued only to a did:key agent; its key binds the token');
         return;
@@ -7535,8 +7006,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         return;
       }
 
-      // ── Verify parent receipt ─────────────────────────────────────────────
-
       let parent = (req as any).verifiedParentReceipt as ReturnType<typeof parseAndVerifyReceipt> | undefined;
       try {
         parent = parent ?? parseAndVerifyReceipt(parentReceipt);
@@ -7556,17 +7025,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         return;
       }
 
-      // ── Caller is the delegating agent ───────────────────────────────────
-      // A valid receipt is not authority by itself: the caller must prove it
-      // is the agent the receipt names (act.sub / client_id) by signing an
-      // RFC 7523 actor_token with that agent's did:key, the key the
-      // receipt's cnf binds. CRED_REQUIRE_AGENT_IDENTITY=false keeps the
-      // legacy behaviour (any Bearer caller holding the receipt) and logs a
-      // deprecation warning at startup. Under DPoP-bound handles the check
-      // always runs: without it, a leaked receipt plus the Bearer credential
-      // could mint a child handle bound to a key the caller chose.
-      // Always: every child is a Delegation Token bound to the receiving
-      // agent's key, so a leaked receipt alone must never mint one.
       {
         const actorToken = (req.body as { actor_token?: unknown }).actor_token;
         const denyIdentity = (status: number, error: string, message: string) => {
@@ -7596,15 +7054,10 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           return;
         }
       }
-      // An agent whose trust domain requires Txn-Tokens holds authority only
-      // inside a transaction. A child delegation would outlive it and could go
-      // to an agent the transaction's narrowing never reaches, so none is made.
       if (txnTrustRequiredFor(parent.sub)) {
         res.status(403).json({ error: 'txn_subdelegation_refused', message: "This agent's trust domain requires Txn-Tokens, so its delegations cannot be sub-delegated" });
         return;
       }
-
-      // ── Context matching (service, user, app) ────────────────────────────
 
       if (parent.service !== service) {
         res.status(403).json({ error: 'Service does not match parent receipt' });
@@ -7619,13 +7072,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         res.status(403).json({ error: 'App does not match parent receipt' });
         return;
       }
-
-      // ── Optional full-chain verification ─────────────────────────────────
-      // If the caller presents the ancestors, the parent must be provably the
-      // leaf of that chain: each receipt's parentReceiptHash has to equal the
-      // hash of the receipt before it. This is the offline check that
-      // parentReceiptHash exists for; it was written on every hop but never
-      // read before this.
 
       if (ancestorReceipts !== undefined) {
         if (!Array.isArray(ancestorReceipts) || ancestorReceipts.some((r) => typeof r !== 'string' || r.trim() === '')) {
@@ -7658,11 +7104,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         }
       }
 
-      // ── Parent delegation status ─────────────────────────────────────────
-      // A revoked parent (revoked directly, or reached by a cascade from any
-      // of its ancestors) can anchor no new child. Recording the child below
-      // re-checks this atomically with the insert.
-
       const parentRecord = await vault.getDelegation(parent.delegationId);
       if (parentRecord?.status === 'revoked') {
         const revokedAncestorId = parentRecord.revokedAncestorId ?? parentRecord.id;
@@ -7684,28 +7125,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         });
         return;
       }
-
-      // ── Ancestor status check (if vault supports agents) ─────────────────
-      // A revoked/suspended ancestor anywhere in the chain — not just the
-      // immediate parent — must not be able to anchor a fresh sub-delegation
-      // to a still-active descendant DID. Delegation records (checked above)
-      // cover revoked delegations; a suspended agent revokes nothing, and a
-      // receipt may predate the records, so this also walks the chain
-      // embedded in the signed receipt itself: every receipt carries a
-      // `lineage` of its ancestors' DIDs (oldest/root first), appended to
-      // and re-signed at each hop by this same trusted issuer, so a
-      // requesting agent cannot forge or truncate it. Checking
-      // `[...parent.lineage, parent.sub]` therefore checks every ancestor
-      // back to the root, not just the presenter.
-      //
-      // Legacy receipts minted before the `lineage` claim existed carry an
-      // empty lineage, so this degrades to a parent-only check for those —
-      // that gap self-heals as those receipts age out under the receipt TTL
-      // (see parseAndVerifyReceipt).
-      //
-      // If the vault has no agent record for a given ancestor DID, that
-      // ancestor is treated as allowed (matches the existing unknown-agent
-      // behavior for the child check below).
 
       const ancestorDids = Array.from(new Set([...parent.lineage, parent.sub]));
       for (const ancestorDid of ancestorDids) {
@@ -7733,8 +7152,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         }
       }
 
-      // ── Agent status check (if vault supports agents) ────────────────────
-
       let agentRecord: { id: string; status: string; scopeCeiling: string[] } | null = null;
       if (vault.getAgentByDid) {
         agentRecord = await vault.getAgentByDid(agentDid);
@@ -7758,10 +7175,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         return;
       }
 
-      // ── Permission lookup ────────────────────────────────────────────────
-
-      // A revocation holds the agent out however it asks, and an ancestor
-      // cut off the same way cannot hand its access on either.
       const subdelegationOptOuts: string[] = [];
       for (const did of [...ancestorDids, agentDid]) {
         const standing = await agentRevocationStatus(did, service, userId);
@@ -7774,7 +7187,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       }
 
       const permission = await permissionForDidAgent(agentDid, agentRecord as AgentRecord | null, service);
-      // The agent handing off needs leave to hand off, as well as the agent receiving.
       const parentPermission = parent.sub.startsWith('did:')
         ? await permissionForDidAgent(parent.sub, await vault.getAgentByDid?.(parent.sub) ?? null, service)
         : null;
@@ -7782,10 +7194,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         res.status(403).json({ error: 'Permission is not delegatable', code: 'delegation_not_allowed' });
         return;
       }
-      // The grantor's own row also caps how deep it may pass access on: what a
-      // Permission holder may hand off depends on the depth it already sits at,
-      // not only on the receiving agent's row. A grantor with no row keeps the
-      // pre-existing recipient-only behaviour.
       if (parentPermission && (parent.chainDepth ?? 0) + 1 > parentPermission.maxDelegationDepth) {
         writeAuditEventIfSupported({
           id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
@@ -7803,19 +7211,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         });
         return;
       }
-      // A Permission is a clock and a scope list, not only a boolean. A receipt
-      // names what was granted when it was minted; what its holder may pass on
-      // now is bounded by the row it holds now, exactly as /api/v1/use bounds
-      // what the holder may reach now. A row that has expired hands nothing on,
-      // and a row narrowed since issuance hands on only what it still covers:
-      // the child gets the intersection, never a scope the grantor has lost.
-      //
-      // One metadata read of the stored row decides every stored-scope question
-      // on this hop: what the grantor may still pass on, and what the receiving
-      // Permission's derived read would reach. It is taken once, so a refusal
-      // costs a single read and no two checks can see different rows — and the
-      // entry that read returned is the credential this hop issues against
-      // (hopCredential), so no later read exists to disagree with the decision.
       let hopSnapshot: Promise<ConnectionSnapshot> | undefined;
       const tokenScopesForHop = async (): Promise<string[]> => {
         if (!hasDerivedReadScope(service)) return [];
@@ -7839,19 +7234,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           return;
         }
         const handoffScopes = Array.isArray(requestedScopes) && requestedScopes.length > 0 ? requestedScopes : parent.scopes;
-        // Only scopes the receipt itself covers are the grantor's to lose: a
-        // scope outside the receipt is the parent's business, and stays
-        // 'scope_escalation_denied' below exactly as it was.
         const receiptScopes = withDerivedScopes(service, parent.scopes);
-        // A derived read scope is Cred's name for access the raw token already
-        // carries, so it means what the stored connection can reach, never what
-        // the receipt happens to name. getStored is the narrowest accessor that
-        // reports those scopes: it decrypts the row at rest, never refreshes it
-        // and never calls the provider. Only the scope list is used, and it is
-        // neither logged nor returned; the read leaves no other trace. An
-        // existing Notion entry with no stored scopes covers the whole
-        // connection, so a grantor narrowed to `read_content` cannot hand on
-        // `notion.read` from a receipt minted while its row was wider.
         const tokenScopes = await tokenScopesForHop();
         const uncoveredScopes = [...new Set(handoffScopes.filter((scope) =>
           scopeCoveredBy(receiptScopes, scope)
@@ -7908,16 +7291,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         return;
       }
 
-      // ── Validate delegation chain ────────────────────────────────────────
-
-      // The receiving Permission is read over what the stored connection
-      // actually covers, not over the parent receipt's list. A derived read
-      // means access the raw token carries, so a recipient row naming only the
-      // narrower source of one — `public_repo` over a `repo` token, or
-      // `read_content` over a Notion connection with no stored scopes — must not
-      // be issued that read. The live use check already reads the stored row;
-      // this is the issuance-time equivalent, so a receipt never names more than
-      // the recipient's Permission states.
       const hopTokenScopes = await tokenScopesForHop();
       let validation;
       try {
@@ -7928,8 +7301,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
             service: parent.service,
             userId: parent.userId,
             appClientId: parent.appClientId,
-            // A parent's wider scope covers the read scope derived from it, and
-            // never the other way round.
             scopesGranted: withDerivedScopes(parent.service, parent.scopes),
             chainDepth: parent.chainDepth,
             constraints: parent.constraints,
@@ -7939,8 +7310,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           userId,
           appClientId,
           requestedScopes,
-          // `constraints` absent from the request body means inherit the
-          // parent's ceilings; an explicit list is checked for subsumption.
           ...(requestedConstraintsRaw !== undefined
             ? { requestedConstraints: childConstraints.constraints }
             : {}),
@@ -7969,13 +7338,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       }
       validation.grantedScopes = withoutRedundantDerivedScopes(service, validation.grantedScopes);
 
-      // ── Enforce the child agent's scope ceiling ──────────────────────────
-      // Mirror the direct-delegation path (a non-empty scopeCeiling is a hard
-      // per-agent cap; empty means unbounded). Without this, sub-delegation
-      // could grant an agent scopes above the ceiling that the same agent is
-      // capped to on direct delegation. The ceiling is read over what the stored
-      // connection covers for the same reason as the recipient Permission above:
-      // a `public_repo` ceiling does not reach `github.read` over a `repo` token.
       if (agentRecord?.scopeCeiling.length) {
         const withinCeiling = validation.grantedScopes.filter((scope) =>
           ceilingCovers(service, agentRecord!.scopeCeiling, scope, hopTokenScopes),
@@ -8001,17 +7363,11 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         validation.grantedScopes = withinCeiling;
       }
 
-      // max is per action only (asor-02 section 4.2). Judge only what this
-      // hop mints: a ceiling carried unchanged from the parent is inherited,
-      // so chains under receipts minted before this rule keep working. Checked before the vault read, which can refresh a
-      // stored credential.
       const childProducerViolations = producerConstraintViolations(validation.grantedConstraints, { inherited: parent.constraints });
       if (childProducerViolations.length > 0) {
         res.status(400).json({ error: 'invalid_constraints', message: childProducerViolations.join('; ') });
         return;
       }
-
-      // ── Retrieve token from vault ────────────────────────────────────────
 
       const providerConfig = getProviderConfig(service);
       const getOpts: Parameters<typeof vault.get>[0] = {
@@ -8025,9 +7381,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         getOpts.clientSecret = providerConfig.clientSecret;
       }
 
-      // The decision's own entry, not a second read of the same connection: see
-      // hopCredential(). A hop that re-read here could authorize against one row
-      // and issue against another replaced in between.
       const selected = await hopCredential(service, hopSnapshot ? await hopSnapshot : undefined, getOpts);
       if ('unreviewed' in selected) {
         writeAuditEventIfSupported({
@@ -8056,12 +7409,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         });
         return;
       }
-
-      // ── Monotonic expiry ─────────────────────────────────────────────────
-      // A child receipt must not outlive its parent. parseAndVerifyReceipt()
-      // tolerates a small clock skew past `exp`, so a parent can verify while
-      // having nothing left to hand down; that case is rejected here rather
-      // than minting a receipt that is already expired.
 
       const parentExpiryBound = receiptExpiryBound(parent);
       const nowSecondsForChild = Math.floor(Date.now() / 1000);
@@ -8095,9 +7442,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         parentChainDepthBound = parentChain.depthBound;
       }
 
-      // ── Issue child receipt ──────────────────────────────────────────────
-
-      // The child's handle, like its receipt, ends no later than the parent.
       const entryExpiresIn = handleLifetimeSeconds(entry.expiresAt);
       const expiresIn = parentExpiryBound !== undefined
         ? Math.max(1, Math.min(entryExpiresIn, parentExpiryBound - nowSecondsForChild))
@@ -8106,8 +7450,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       const delegationId = `del_${crypto.randomUUID().replace(/-/g, '')}`;
       const parentReceiptHash = crypto.createHash('sha256').update(parentReceipt).digest('hex');
 
-      // The receipt comes first: the child's Delegation Token names it in
-      // prf. It is released only once the delegation is recorded below.
       const receipt = createReceipt({
         expiresAtSecondsCeiling: parentExpiryBound,
         agentDid,
@@ -8145,13 +7487,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         agentDelegationToken = minted.token;
       }
 
-      // The child's token keeps the consent its chain traces to and extends
-      // the parent's prf with the new receipt. A parent issued without a
-      // token (a receipt-only root) starts the list at its own receipt.
       const parentGrant = (await vault.getDelegation(parent.delegationId))?.grant;
-      // This server holds a destination prefix to a URL boundary at exercise,
-      // so a child's must sit at such a boundary under its parent's too: a
-      // parent's `files/a` never grants `files/abc`.
       const destinationPrefix = (list: readonly DelegationConstraint[]) => list
         .filter((c) => c.key === 'destination' && typeof (c as { prefix?: unknown }).prefix === 'string')
         .map((c) => (c as { prefix: string }).prefix);
@@ -8161,8 +7497,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         res.status(403).json({ error: 'constraint_escalation_denied', message: 'A destination prefix must narrow its parent\'s at a URL boundary' });
         return;
       }
-      // The child's capabilities must be within the parent's (Section 5.2):
-      // what it asks for, or by default its granted scopes as operations.
       const parentCapabilities = (parentGrant?.authorizationDetails as CredDelegationDetail[] | undefined)
         ?? capabilitiesFor(service, parent.scopes);
       let childCapabilities = capabilitiesFor(service, validation.grantedScopes);
@@ -8174,8 +7508,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         }
         childCapabilities = checked.details;
       } else if (!capabilitiesSubsumed(parentCapabilities, childCapabilities)) {
-        // A parent narrowed to catalogue operations passes them down
-        // unchanged, provided the child's own scopes still grant them.
         const inherited = validateCapabilities(parentCapabilities, service, validation.grantedScopes);
         if (!inherited.ok) {
           res.status(403).json({ error: 'capability_escalation_denied', message: `The child's scopes do not cover the parent's capabilities: ${inherited.message}` });
@@ -8187,8 +7519,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         res.status(403).json({ error: 'capability_escalation_denied', message: 'The requested capabilities are wider than the parent delegation\'s' });
         return;
       }
-      // Recorded only once the hop's checks pass. A receipt-only parent has
-      // no recorded consent: the delegating agent's hop is the consent event.
       const consentId = parentGrant?.consentId ?? (await vault.recordConsent({
         id: `consent_${crypto.randomBytes(16).toString('hex')}`,
         subject: userId,
@@ -8232,9 +7562,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       }, correlationId);
       if (!recorded) return;
 
-      // ── Sub-Delegation Exchange, step 1: authorization ───────────────────
-      // The checks above are the hop's checks; the child is issued only when
-      // the agent it names redeems the grant at POST /api/v1/token.
       if (exchange === 'grant') {
         const ttlSeconds = config.delegationGrantTtlSeconds ?? DEFAULT_DELEGATION_GRANT_TTL_SECONDS;
         const expiresAt = Math.min(
@@ -8279,17 +7606,12 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           expires_in: Math.max(1, Math.floor((expiresAt - Date.now()) / 1000)),
           agent_did: agentDid,
           delegation_id: delegationId,
-          // The signed child receipt is a credential in its own right (it
-          // anchors further hops), so it is released only to the agent that
-          // redeems the grant at /api/v1/token, never to the delegator.
           chain_depth: validation.chainDepth,
           parent_delegation_id: validation.parentDelegationId,
           scopes: validation.grantedScopes,
         });
         return;
       }
-
-      // ── Audit event ──────────────────────────────────────────────────────
 
       writeAuditEventIfSupported({
         id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
@@ -8317,13 +7639,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         }),
       });
 
-      // ── Response ─────────────────────────────────────────────────────────
-
-      // Sub-delegated responses are always brokered handles — chainDepth is
-      // always >= 1 here — regardless of the requested token_format, since
-      // scope attenuation on a raw provider token can't be enforced once
-      // it's left the server. `isBrokerableService` above already rejected
-      // services with no brokered-use path, so 'handle' is always safe here.
       res.json({
         ...buildDelegationResponse({
           tokenFormat: 'handle',
@@ -8341,13 +7656,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           agentDid,
           grant: grantState,
           lineage: ancestorDids,
-          // The row this hop issued against: the child handle decides over its
-          // scopes at each exercise, exactly as the hop's own decision did.
           credentialScopes: entry?.scopes ?? [],
         }),
-        // Always present: sub-delegation is broker-only at every depth, so
-        // this both confirms the format and flags any downgrade from a
-        // caller-requested 'raw' token_format.
         token_format_enforced: 'brokered',
         ...(requestedTokenFormat !== 'handle' ? { requested_token_format: requestedTokenFormat } : {}),
       });
@@ -8380,7 +7690,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
    * Auth: Bearer cred_at_<token> (the deployment's agent auth), plus the
    * actor token above as proof of the receiving agent's key.
    */
-  // ── CIBA approvals (Section 8.1) ─────────────────────────────────────────
 
   const approvals = new ApprovalStore();
   const cibaConsentTtlSeconds = config.cibaConsentTtlSeconds ?? 86_400;
@@ -8425,7 +7734,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       void askExternalProvider(config.cibaProvider, request).then((decision) => {
         if (decision !== 'expired') approvals.decide(request.authReqId, 'subject', decision, `oidc:${request.subject}`);
       }).catch((err) => {
-        // The subject could not be asked: end the request, not leave it pending.
         approvals.decide(request.authReqId, 'subject', 'deny', 'channel_failure');
         console.error('[ciba] external provider failed:', err instanceof Error ? err.message : err);
       });
@@ -8449,7 +7757,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       }),
       redirect: 'manual',
     });
-    // A refusal or a redirect means nobody was asked.
     if (!delivered.ok) throw new Error(`approval webhook answered ${delivered.status}`);
   }
 
@@ -8458,8 +7765,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
    * Section 7.1) for a delegation that needs approval. The agent proves its
    * did:key with a DPoP proof; the approval is bound to that key.
    */
-  // Guard policy decides here as on /api/v1/delegate: an approval never
-  // covers more than a direct delegation would be allowed.
   const bcAuthorizeHandlers: Array<express.RequestHandler> = [subdelegateRateLimiter, requireAgentAuth, verifyWebBotAuth];
   if (guardMiddleware) bcAuthorizeHandlers.push(assignProviderFromBody, exposeStoredScopesToGuard('login_hint'), guardMiddleware);
   app.post('/bc-authorize', ...bcAuthorizeHandlers, async (req: Request, res: Response) => {
@@ -8485,9 +7790,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         res.status(400).json({ error: 'invalid_request', error_description: 'agent_did must be a did:key' });
         return;
       }
-      // The same request checks /api/v1/delegate makes: the approval is for
-      // a Delegation Token, so the service needs a brokered-use path and the
-      // ceilings must be ones a later hop can restate.
       if (!isBrokerableService(service)) {
         res.status(400).json({ error: 'brokered_format_unsupported', error_description: `'${service}' has no brokered-use path` });
         return;
@@ -8511,8 +7813,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         res.status(400).json({ error: 'invalid_constraints', error_description: producerViolations.join('; ') });
         return;
       }
-      // login_hint names the subject the same way user_id does on
-      // /api/v1/delegate: an agent bound to one user cannot ask for another.
       (req.body as Record<string, unknown>).user_id = loginHint;
       const subject = requestUserId(req, res, { agent: true, source: 'body' });
       if (subject === null) return;
@@ -8523,8 +7823,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       }
       const requestedScopes = guardedRequestedScopes(req, res, normalizeRequestedScopes(body.scopes));
       if (requestedScopes === null) return;
-      // The same Txn-Token bounds as /api/v1/delegate: a CIBA approval issues
-      // a DPoP-bound Delegation Token, a brokered handle.
       const txnRefusal = txnIssuanceRefusal(req, { agentDid, userId: subject, service, requestedScopes, handle: true });
       if (txnRefusal) {
         res.status(403).json({ error: txnRefusal.error, error_description: txnRefusal.message });
@@ -8612,7 +7910,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         try {
           await askSubject(request);
         } catch (err) {
-          // Nobody was asked: end the request rather than leave it pending.
           approvals.decide(request.authReqId, 'subject', 'deny', 'channel_failure');
           console.error('[POST /bc-authorize] approval channel failed:', err instanceof Error ? err.message : err);
           res.status(502).json({ error: 'approval_unavailable', error_description: 'The approval channel could not be reached' });
@@ -8714,8 +8011,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       grant,
     }, crypto.randomUUID());
     if (!recorded) return;
-    // Recorded once the delegation is, so a failed issue leaves no reusable
-    // consent behind. What reuse must match is kept with it.
     await vault.recordConsent({
       id: consentId,
       subject: request.subject,
@@ -8757,8 +8052,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       receipt,
       constraints,
       agentDid: request.agentDid,
-      // The row this token was read from: the handle decides over its scopes at
-      // each exercise, never over a row that replaced it later.
       credentialScopes: vaultEntry.entry.scopes ?? [],
     }));
   }
@@ -8791,8 +8084,6 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
       res.status(404).send('This approval link is not valid or has already been used.');
       return;
     }
-    // Whoever holds the signed link decides: recorded as the link, not as
-    // the subject's own sign-in.
     const request = approvals.decide(authReqId, 'subject', decision, `link:${approvals.get(authReqId)?.subject ?? 'unknown'}`);
     if (!request) {
       res.status(404).send('This approval link is not valid or has already been used.');
@@ -8853,7 +8144,6 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
     }
     const reason = typeof body.reason === 'string' && body.reason ? body.reason.slice(0, 200) : 'security_event';
     const revoked = await vault.revokeConsents(filter, reason);
-    // An approval given but not yet redeemed would otherwise issue after the event.
     const cancelled = filter.subject || filter.agentDid
       ? approvals.cancel({ ...(filter.subject ? { subject: filter.subject } : {}), ...(filter.agentDid ? { agentDid: filter.agentDid } : {}) }, `security_event:${reason}`)
       : [];
@@ -8874,16 +8164,12 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
     const correlationId = crypto.randomUUID();
     try {
       const body = (req.body ?? {}) as Record<string, unknown>;
-      // CIBA poll mode (CIBA Section 10.1): the agent that asked, proving
-      // the same key, redeems an approved request for its Delegation Token.
       if (body.grant_type === CIBA_GRANT_TYPE) {
         const pending = typeof body.auth_req_id === 'string' ? approvals.get(body.auth_req_id) : null;
         if (!pending) {
           res.status(400).json({ error: 'invalid_grant', error_description: 'Unknown auth_req_id' });
           return;
         }
-        // As on the grant redemption below: a caller bound to a user may only
-        // redeem that user's approvals, even when it shares the agent's key.
         const boundCibaUser = principalBoundUserId(req);
         if (boundCibaUser !== undefined && boundCibaUser !== pending.subject) {
           res.status(403).json({ error: 'user_id_mismatch' });
@@ -8931,22 +8217,17 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
         res.status(401).json({ error: 'invalid_client', error_description: actor.message });
         return;
       }
-      // A custom agentRequestVerifier that binds this caller to a user may
-      // only redeem that user's grants (as on every legacy route).
       const boundUserId = principalBoundUserId(req);
       if (boundUserId !== undefined && boundUserId !== pending.userId) {
         res.status(403).json({ error: 'user_id_mismatch' });
         return;
       }
-      // Single use: consumed only once the redeemer is shown to be the agent it names.
       const grant = delegationGrants.redeem(body.subject_token);
       if (!grant) {
         res.status(400).json({ error: 'invalid_grant', error_description: 'The delegation grant is unknown, expired, or already redeemed' });
         return;
       }
 
-      // The child was recorded at authorization; a revocation of it or an
-      // ancestor since then refuses the redemption.
       const revokedBy = await delegationRevokedBy(grant.delegationId);
       if (revokedBy !== null) {
         res.status(401).json({ error: 'delegation_revoked', message: 'This delegation has been revoked', revoked_ancestor_id: revokedBy });
@@ -8975,8 +8256,6 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
         return;
       }
       const entry = vaultEntry.entry;
-      // The child was bounded by its parent at authorization (the recorded
-      // expiry); redemption can only shorten that, never extend it.
       const childRecord = await vault.getDelegation(grant.delegationId);
       const recordedExpiresIn = childRecord?.expiresAt
         ? Math.floor((Date.parse(childRecord.expiresAt) - Date.now()) / 1000)
@@ -9023,13 +8302,9 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
           parentDelegationId: grant.parentDelegationId,
           constraints: grant.constraints,
           agentDid: grant.agentDid,
-          // The row the exchanged token was read from: the handle decides over
-          // its scopes at each exercise, never over a row that replaced it.
           credentialScopes: entry.scopes ?? [],
           ...(grant.agentDelegationToken ? { agentDelegationToken: grant.agentDelegationToken } : {}),
         }),
-        // RFC 8693 Section 2.2.1: the issued token is the DPoP-bound
-        // Delegation Token, an access token (token_type DPoP).
         issued_token_type: 'urn:ietf:params:oauth:token-type:access_token',
         token_format_enforced: 'brokered',
       });
@@ -9053,8 +8328,6 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
    * resolved user, otherwise 404. Idempotent: revoking again reports
    * revoked_count 0.
    */
-  // DELETE /delegation/{jti} is the path draft-sweeney-wimse-credential-delegation
-  // Section 7 names; the id is the receipt jti. Same handler, same checks.
   app.delete(['/api/v1/delegations/:delegationId', '/delegation/:delegationId'], revokeRateLimiter, requireAgentAuth, verifyWebBotAuth, async (req: Request, res: Response) => {
     try {
       const delegationId = routeParam(req.params.delegationId);
@@ -9157,7 +8430,6 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
     }
     return purged;
   }
-  // Daily, starting a minute after startup (never racing the vault's first init).
   const runPurge = () => void purgeExpiredConsents().catch((err) => console.error('[consent] retention purge failed:', err instanceof Error ? err.message : err));
   const firstPurge = setTimeout(() => {
     runPurge();

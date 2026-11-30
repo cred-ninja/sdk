@@ -81,7 +81,6 @@ class Parser {
     while (this.s[this.i] === ' ' || this.s[this.i] === '\t') this.i++;
   }
 
-  // RFC 8941 §4.2.2
   dictionary(): Dictionary {
     const dict: Dictionary = new Map();
     while (!this.eof()) {
@@ -93,7 +92,6 @@ class Parser {
       } else {
         member = { kind: 'item', value: { type: 'boolean', value: true }, params: this.parameters() };
       }
-      // A repeated key overwrites the value; Map.set keeps the first position.
       dict.set(key, member);
       if (dict.size > SF_LIMITS.maxMembers) this.fail('too many dictionary members');
       this.skipOWS();
@@ -110,7 +108,6 @@ class Parser {
     return this.peek() === '(' ? this.innerList() : this.item();
   }
 
-  // RFC 8941 §4.2.1.2
   innerList(): InnerList {
     if (this.peek() !== '(') this.fail('expected "("');
     this.i++;
@@ -129,13 +126,11 @@ class Parser {
     this.fail('unterminated inner list');
   }
 
-  // RFC 8941 §4.2.3
   item(): Item {
     const value = this.bareItem();
     return { kind: 'item', value, params: this.parameters() };
   }
 
-  // RFC 8941 §4.2.3.1
   bareItem(): BareItem {
     const c = this.peek();
     if (c === '-' || DIGIT(c)) return this.number();
@@ -146,7 +141,6 @@ class Parser {
     this.fail('unrecognized bare item');
   }
 
-  // RFC 8941 §4.2.3.2
   parameters(): Parameters {
     const params: Parameters = new Map();
     while (this.peek() === ';') {
@@ -164,7 +158,6 @@ class Parser {
     return params;
   }
 
-  // RFC 8941 §4.2.3.3
   key(): string {
     const c = this.peek();
     if (!(LCALPHA(c) || c === '*')) this.fail('key must start with lcalpha or "*"');
@@ -177,7 +170,6 @@ class Parser {
     return this.s.slice(start, this.i);
   }
 
-  // RFC 8941 §4.2.4
   number(): BareItem {
     let sign = 1;
     let isDecimal = false;
@@ -208,9 +200,8 @@ class Parser {
     return { type: 'decimal', value: sign * Number(digits) };
   }
 
-  // RFC 8941 §4.2.5
   string(): BareItem {
-    this.i++; // opening DQUOTE
+    this.i++;
     let out = '';
     while (!this.eof()) {
       const c = this.s[this.i++];
@@ -230,10 +221,9 @@ class Parser {
     this.fail('unterminated string');
   }
 
-  // RFC 8941 §4.2.6
   token(): BareItem {
     const start = this.i;
-    this.i++; // first char already checked
+    this.i++;
     while (!this.eof()) {
       const c = this.peek();
       if (!(TCHAR(c) || c === ':' || c === '/')) break;
@@ -242,9 +232,8 @@ class Parser {
     return { type: 'token', value: this.s.slice(start, this.i) };
   }
 
-  // RFC 8941 §4.2.7
   bytes(): BareItem {
-    this.i++; // opening ":"
+    this.i++;
     const start = this.i;
     while (!this.eof() && this.peek() !== ':') {
       const c = this.peek();
@@ -253,17 +242,15 @@ class Parser {
     }
     if (this.eof()) this.fail('unterminated byte sequence');
     const b64 = this.s.slice(start, this.i);
-    this.i++; // closing ":"
-    // "=" may appear only as trailing padding.
+    this.i++;
     const firstPad = b64.indexOf('=');
     if (firstPad !== -1 && (/[^=]/.test(b64.slice(firstPad)) || b64.length - firstPad > 2)) this.fail('invalid base64 padding');
     if (b64.length % 4 === 1) this.fail('invalid base64 length');
     return { type: 'bytes', value: Buffer.from(b64, 'base64') };
   }
 
-  // RFC 8941 §4.2.8
   boolean(): BareItem {
-    this.i++; // "?"
+    this.i++;
     const c = this.s[this.i++];
     if (c === '1') return { type: 'boolean', value: true };
     if (c === '0') return { type: 'boolean', value: false };
@@ -274,7 +261,6 @@ class Parser {
 function checkInput(input: string): void {
   if (typeof input !== 'string') throw new StructuredFieldError('field value is not a string');
   if (input.length > SF_LIMITS.maxInputLength) throw new StructuredFieldError('field value too long');
-  // Field values are ASCII here; anything else is outside the grammar.
   for (let i = 0; i < input.length; i++) {
     const code = input.charCodeAt(i);
     if (code > 0x7e || (code < 0x20 && code !== 0x09)) throw new StructuredFieldError('field value has a non-ASCII or control character');
@@ -287,8 +273,6 @@ export function parseDictionary(input: string): Dictionary {
   const p = new Parser(input);
   p.skipSP();
   const dict = p.dictionary();
-  // §4.2 step 5-6: after the top-level value only SP may remain; the
-  // dictionary loop already consumed to end of input or failed.
   return dict;
 }
 
@@ -302,8 +286,6 @@ export function parseItem(input: string): Item {
   if (!p.eof()) p.fail('trailing characters after item');
   return item;
 }
-
-// ── Serialization (RFC 8941 §4.1) ────────────────────────────────────────────
 
 export function serializeBareItem(item: BareItem): string {
   switch (item.type) {

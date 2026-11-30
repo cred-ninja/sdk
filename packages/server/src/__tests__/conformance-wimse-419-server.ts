@@ -24,7 +24,6 @@ export async function serverBehaviour(id: string, _vectors: unknown): Promise<Ve
   try {
     switch (id) {
       case 'N-17': {
-        // §3.6: 400, one problem type, no distinction between a WIT and a signature failure.
         const { app, w } = await domainB();
         const badWit = httpSigHeaders(w, 'GET', CONN);
         badWit['workload-identity-token'] = `${w.wit.slice(0, -4)}AAAA`;
@@ -37,15 +36,12 @@ export async function serverBehaviour(id: string, _vectors: unknown): Promise<Ve
         return verdict(ok, `WIT failure ${a.status}, signature failure ${b.status}, bodies ${a.text === b.text ? 'identical' : 'differ'}`);
       }
       case 'N-18': {
-        // §3.5/§3.6: a server without response signing answers 501, never a successful unsigned response.
         const { app, w } = await domainB();
         const r = await send(app, 'get', CONN, httpSigHeaders(w, 'GET', CONN, { signResponse: true }));
         const ok = r.status === 501 && r.body.type === WIMSE_PROBLEM_TYPES.signedResponseUnsupported && !r.headers.signature;
         return verdict(ok, `wimse-sign-response gave ${r.status} ${r.body.type ?? ''}`);
       }
       case 'N-19': {
-        // §3.5: Accept-Signature asking for weaker coverage never lowers what Cred does:
-        // with wimse-sign-response it still refuses (501); without it no response is signed weakly.
         const { app, w } = await domainB();
         const weak = 'sig1=("@status");tag="wimse-workload-to-workload"';
         const mandated = await send(app, 'get', CONN, { ...httpSigHeaders(w, 'GET', CONN, { signResponse: true }), 'accept-signature': weak });
@@ -54,13 +50,10 @@ export async function serverBehaviour(id: string, _vectors: unknown): Promise<Ve
         return verdict(ok, `with mandate ${mandated.status}; preference only ${preference.status}, unsigned (no weaker signature produced)`);
       }
       case 'N-20': {
-        // §3: nothing is processed before the WIT and signature are validated. Probe: an
-        // expired WIT with a valid signature on a brokered call must cause no provider call.
         const s = await domainB();
         const minted = await delegateWithHttpSig(s.app, s.agent, s.w);
         const now = Math.floor(Date.now() / 1000);
         const expired = { ...s.b.workload('/agent/planner', { iat: now - 7200, exp: now - 3600 }) };
-        // Same subject and a key of its own: the signature is valid for that WIT.
         const calls: string[] = [];
         const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url: any) => {
           calls.push(String(url));

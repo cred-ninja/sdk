@@ -150,8 +150,6 @@ interface PhaseOne {
 }
 
 function sameTokens(stored: LinkTokenSet, staged: LinkTokenSet): boolean {
-  // commitStaged keeps the connection's refresh token when the staged set
-  // has none, so the refresh token only counts when one was staged.
   return stored.access_token === staged.access_token
     && (stored.expires_at ?? null) === (staged.expires_at ?? null)
     && (staged.refresh_token === undefined || stored.refresh_token === staged.refresh_token);
@@ -273,10 +271,6 @@ async function phaseOne(ctx: LinkContext, tx: LinkTransaction): Promise<PhaseOne
       return staged ? { outcome: 'cleaned', followUp: deleteOrphan(tx) } : { outcome: 'cleaned' };
     }
 
-    // The grant change was committed whatever happened to the tokens, so
-    // the permission intersect runs first in every branch (it never widens,
-    // so it is safe on a connection touched since). If it fails, nothing
-    // else happens and the transaction stays unsettled for the next start.
     await reconcile(ctx, connection.id, tx);
 
     if (!staged) {
@@ -293,31 +287,20 @@ async function phaseOne(ctx: LinkContext, tx: LinkTransaction): Promise<PhaseOne
     }
 
     if (!untouchedSinceActivation(connection, tx)) {
-      // Stale: something happened to the connection after this activation.
       return { outcome: 'stale', followUp: deleteAndSettle(tx, 'skipped_stale') };
     }
 
     if (stored && tx.creates_connection === true) {
-      // The transaction created the connection, so no other tokens were ever
-      // stored there: the move finished and a refresh rotated them since.
       await ctx.store.settleActivation({ tid: tx.tid, now: nowIso() });
       return { outcome: 'cleaned', followUp: deleteOrphan(tx) };
     }
 
     if (stored && staged.refresh_token !== undefined && stored.refresh_token === staged.refresh_token) {
-      // Moved then refreshed, or never moved and the provider answered the
-      // re-consent with the same refresh token string: the two cannot be
-      // told apart. Write the staged refresh token with expires_at now, so
-      // the next use refreshes with it (the same credential in both cases)
-      // and gets tokens for the current consent. The access token kept is
-      // the one with the later expiry, so a revocation before that refresh
-      // targets the newest token.
       await ctx.secrets.put(connection.id, { ...staged, access_token: laterAccessToken(stored, staged), expires_at: nowIso() });
       await ctx.store.settleActivation({ tid: tx.tid, now: nowIso() });
       return { outcome: 'reapplied', followUp: deleteOrphan(tx) };
     }
 
-    // The move never happened: never half-active.
     const left = await markReauth(ctx, connection, tx);
     return { outcome: 'reverted', followUp: revertFollowUp(tx, connection.id, staged, left?.updated_at ?? null) };
   });
@@ -372,7 +355,6 @@ export function healUnsettledActivations(ctx: LinkContext): LinkHealRun {
       try {
         outcome = await run(ctx);
       } catch (error) {
-        // Left unsettled: the next start finds it again.
         console.error('[link] startup heal follow-up failed; left unsettled', { tid: tx.tid, kind: kindOf(error) });
         outcome = 'failed';
       }

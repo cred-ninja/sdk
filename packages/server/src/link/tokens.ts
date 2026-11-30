@@ -140,7 +140,6 @@ export class LinkTokenLoader {
     const { secrets, providers, store } = this.options;
     const calledAt = Date.now();
     const id = connection.id as ConnectionId;
-    // Denied the way a needs_reauth connection is, without any write.
     if (this.options.quarantine?.has(id)) return { ok: false, kind: 'reauth', code: 'reauth_required' };
     const needsRefresh = (tokens: LinkTokenSet, nowMs: number): boolean => isExpired(tokens, nowMs)
       || (options.force === true && (this.lastRefreshAt.get(id) ?? 0) < calledAt);
@@ -178,13 +177,9 @@ export class LinkTokenLoader {
         const raw = getRawTokenResponse(refreshed);
         reportedScopes = raw ? parseGrantedScopeString(raw.scope) : null;
       } catch (error) {
-        // A timeout lands here too: transient, nothing written.
         if (classifyRefreshError(error) === 'reauth') return this.markReauth(conn, LINK_INVALID_GRANT_REASON);
         return { ok: false, kind: 'unavailable' };
       }
-      // Write back (and apply reported scopes) only onto the exact state the
-      // refresh started from: same refresh token, same connection version,
-      // still active. Otherwise the result is discarded.
       const after = await store.getConnection(id);
       if (!after || after.status !== 'active') return { ok: false, kind: 'reauth', code: unusableCode(after) };
       const stored = await secrets.get(id);

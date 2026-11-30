@@ -1,16 +1,4 @@
 #!/usr/bin/env node
-// IETF 127 hackathon, WIMSE table: Cred as the final hop in trust domain B.
-//
-// One command, no Docker: starts Cred configured for trust domain B, a mock
-// third-party provider (not WIMSE-aware), a WIT issuer and a Txn-Token
-// Service for domain B (keys generated now, trust material written to files
-// and loaded by Cred from those files), plus a second trust domain A and an
-// untrusted domain C for the negative cases. An agent in domain B then
-// authenticates with WIT + WPT, and with WIT + HTTP signature, each carrying
-// a bound Txn-Token, and every case below prints PASS or FAIL.
-//
-//   node scripts/hackathon/demo.mjs        (builds first if needed)
-//   node scripts/hackathon/demo.mjs --keep (keep the state directory)
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -34,7 +22,6 @@ const TD_B = 'domain-b.example';
 const TD_A = 'domain-a.example';
 const TD_C = 'domain-c.example';
 const CALENDAR = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
-// One transaction id for the whole run: every hop logs the same txn.
 const TXN = `txn-${crypto.randomUUID()}`;
 const WIMSE_HEADERS = ['workload-identity-token', 'txn-token', 'signature', 'signature-input', 'content-digest', 'dpop'];
 
@@ -45,11 +32,10 @@ fs.mkdirSync(trustDir);
 const issuerB = witIssuer(TD_B, trustDir);
 const ttsB = txnService(TD_B, trustDir);
 const ttsA = txnService(TD_A, trustDir);
-const issuerC = witIssuer(TD_C, trustDir); // never configured in Cred
+const issuerC = witIssuer(TD_C, trustDir);
 
 const provider = await startMockProvider();
 const planner = issuerB.workload('/ns/agents/sa/planner');
-// Cred's own workload identity in domain B, for signed responses (http-signature-08 §3.5).
 const credSelf = issuerB.workload('/cred/final-hop');
 const stranger = issuerB.workload('/ns/agents/sa/no-delegation');
 
@@ -65,9 +51,7 @@ const config = {
   user: 'alice',
   connectionScopes: ['calendar.readonly', 'calendar.events'],
   agents: [
-    // A read-only grant: the Permission allows calendar.readonly only.
     { name: 'planner', workload: planner.subject, allowedScopes: ['calendar.readonly'] },
-    // Mapped and authenticated, but holds no delegation.
     { name: 'no-delegation', workload: stranger.subject },
   ],
 };
@@ -97,7 +81,6 @@ async function check(name, fn) {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}\n      ${detail}${providerCalls ? `  [provider called ${providerCalls}x]` : ''}`);
 }
 const refused = (r, status, noProvider = true) => ({ ok: r.status === status, detail: `HTTP ${r.status} ${typeof r.body === 'object' ? (r.body?.error ?? r.body?.type ?? '') : ''}`.trim(), noProvider });
-// A refusal must never reach the provider.
 async function refusal(name, fn) {
   await check(name, async () => {
     const before = provider.received.length;
@@ -111,7 +94,6 @@ console.log(`\nCred ${cred.baseUrl}  trust domain ${TD_B}  transaction ${TXN}`);
 console.log(`Trust bundle (out of band): ${issuerB.bundlePath}`);
 console.log(`Txn-Token keys (out of band): ${ttsB.jwksPath}\n`);
 
-// ── 1. The normal delegated read ────────────────────────────────────────────
 let token;
 await check('WIT + WPT with a bound Txn-Token obtains a delegation (read, user alice)', async () => {
   const r = await plannerClient.delegateWithWpt({ user_id: 'alice', scopes: ['calendar.readonly'] }, txn());
@@ -125,7 +107,6 @@ await check('WIT + HTTP signature with a bound Txn-Token makes the delegated rea
   return { ok: r.status === 200 && r.body?.status === 200, detail: `HTTP ${r.status}, provider ${r.body?.status}: ${JSON.stringify(r.body?.body?.items ?? [])}` };
 });
 
-// ── 2. Refusals ─────────────────────────────────────────────────────────────
 await refusal('Refused: WIT without proof of possession', async () => refused(await plannerClient.witOnly('/api/v1/connections?user_id=alice'), 401));
 await refusal('Refused: replayed request (same signed request sent again)', async () => refused(await plannerClient.sendUse(readRequest), 400));
 await refusal('Refused: wrong audience (wimse-aud for another server)', async () => {
@@ -166,7 +147,6 @@ await refusal('Refused: revocation between authorization and use', async () => {
   return { ok: fresh.status === 200 && revoke.status === 200 && r.status === 401, detail: `delegated ${fresh.status}, revoked ${revoke.status}, then use: HTTP ${r.status} ${r.body?.error ?? ''}` };
 });
 
-// ── Signed response: the client asks for one and verifies it ─────────────────
 await check('A request asking for a signed response gets one, signed with Cred\'s own WIT and bound to the request nonce', async () => {
   const p = '/api/v1/connections';
   const headers = cred.cred.signWimseRequest({
@@ -184,14 +164,12 @@ await check('A request asking for a signed response gets one, signed with Cred\'
   return { ok: res.status === 200 && verified?.wit.subject === credSelf.subject, detail: `HTTP ${res.status}, response signed by ${verified?.wit.subject ?? '-'}, wimse-req-nonce matches` };
 });
 
-// ── 3. What the provider saw ────────────────────────────────────────────────
 await check('The provider never received a WIMSE or Txn-Token header', async () => {
   const leaked = provider.received.flatMap((c) => Object.keys(c.headers).filter((h) => WIMSE_HEADERS.includes(h)));
   const names = [...new Set(provider.received.flatMap((c) => Object.keys(c.headers)))].sort();
   return { ok: provider.received.length > 0 && leaked.length === 0, detail: `${provider.received.length} provider call(s); headers received: ${names.join(', ')}` };
 });
 
-// ── 4. One audit trail, one transaction id ──────────────────────────────────
 const audit = await cred.admin('GET', '/admin/audit?limit=200');
 const entries = (audit.body?.entries ?? []).slice().reverse();
 const withTxn = entries.filter((e) => e.metadata?.details?.txn === TXN);

@@ -99,8 +99,6 @@ async function popupResultPage(
   return { client, page, requestUri, browser };
 }
 
-// ── A stubbed window running the real page script ────────────────────────────
-
 interface FakeStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
@@ -195,8 +193,6 @@ function messagesOf(w: PeerWindow): Array<[Record<string, unknown>, string]> {
   return w.postMessage.mock.calls as Array<[Record<string, unknown>, string]>;
 }
 
-// ── Served HTML, headers, config ─────────────────────────────────────────────
-
 describe('popup result page (served)', () => {
   it('carries a fallback URL to the registered redirect_uri with exactly one cred_link_via=popup and one cred_link_flow, for success, error and exit', async () => {
     const hx = await harness();
@@ -217,7 +213,6 @@ describe('popup result page (served)', () => {
       expect(parseLinkRedirectResult(url.search)).toEqual(result);
       if (outcome === 'exit') expect(cfg.memory_provider).toBeUndefined();
       else expect(cfg.memory_provider).toBe('google');
-      // No COOP on Link pages; no fetch from the result page.
       expect(page.headers['cross-origin-opener-policy']).toBeUndefined();
       expect(csp(page)).toContain("connect-src 'none'");
       expect(page.text).toContain(LINK_PAGE_SCRIPT);
@@ -242,7 +237,6 @@ describe('popup result page (served)', () => {
     expect(pageConfig(embedded.text).handoff).toBeUndefined();
     expect(pageConfig(embedded.text).context).toBe('iframe');
 
-    // The popup's confirm page does not get it either.
     const b = new Browser();
     const confirmPage = await callback(hx.app, b, await toProvider(hx.app, b, await par(hx.app, client), { mode: 'popup' }));
     expect(csp(confirmPage)).toContain("connect-src 'none'");
@@ -263,12 +257,9 @@ describe('popup result page (served)', () => {
     expect(topCfg.context).toBe('top');
     expect(topCfg.target).toBe(SELF_ORIGIN);
     expectFallbackBinding(new URL(topCfg.fallback_url), top.requestUri);
-    // The window the iframe opened always starts with an opener.
     expect(topCfg.memory_provider).toBe('google');
   });
 });
-
-// ── The page script, executed ────────────────────────────────────────────────
 
 describe('result page script', () => {
   it('without an opener (lost after starting with one) replaces the location with the fallback URL at once and remembers the provider', async () => {
@@ -334,7 +325,6 @@ describe('result page script', () => {
     expect(p.close).not.toHaveBeenCalled();
     p.fireTimers(LINK_POPUP_ACK_TIMEOUT_MS);
     expect(p.replace).toHaveBeenCalledTimes(1);
-    // A late ack after the fallback does nothing.
     p.message({ origin: APP_ORIGIN, source: opener, data: ACK });
     expect(p.close).not.toHaveBeenCalled();
   });
@@ -371,7 +361,6 @@ describe('embedded iframe relay', () => {
     parent.postMessage.mockClear();
     const popupWin = peer();
 
-    // An ack before any result has nowhere to go.
     p.message({ origin: APP_ORIGIN, source: parent, data: ACK });
     expect(popupWin.postMessage).not.toHaveBeenCalled();
 
@@ -381,7 +370,6 @@ describe('embedded iframe relay', () => {
     p.message({ origin: SELF_ORIGIN, source: popupWin, data: result });
     expect(messagesOf(parent)).toEqual([[result, APP_ORIGIN]]);
 
-    // Wrong origin or not from the parent: not forwarded.
     p.message({ origin: 'https://evil.example', source: parent, data: ACK });
     p.message({ origin: APP_ORIGIN, source: peer(), data: ACK });
     expect(popupWin.postMessage).not.toHaveBeenCalled();
@@ -440,7 +428,6 @@ describe('popup picker redirect-only handoff', () => {
       const ev = submitGoogle(p);
       await flush();
       expect({ name, prevented: ev.defaultPrevented, fetched: fetchImpl.mock.calls.length }).toEqual({ name, prevented: false, fetched: 0 });
-      // The native submission reports whether this window had an opener.
       const field = p.dom.window.document.querySelector('form[data-cred-provider="google"] input[name="opener"]') as HTMLInputElement;
       expect({ name, opener: field.value }).toEqual({ name, opener: opts.opener ? '1' : '0' });
       if (opts.opener) {
@@ -502,7 +489,6 @@ describe('redirect-only memory guard', () => {
     expect(maxAge).toBeGreaterThan(0);
     expect(maxAge).toBeLessThanOrEqual(600);
 
-    // A cookie from another transaction does not enable it.
     const other = new Browser();
     const otherUri = await par(hx.app, client);
     const providerUrl = await toProvider(hx.app, other, otherUri, { mode: 'popup', opener: '0' });
@@ -511,7 +497,6 @@ describe('redirect-only memory guard', () => {
     const otherResult = await confirm(hx.app, other, otherConfirm.text, ['calendar.readonly', 'gmail.send']);
     expect(pageConfig(otherResult.text).memory_provider).toBeUndefined();
 
-    // The matching transaction's result page enables it and clears the cookie.
     const confirmPage = await callback(hx.app, browser, new URL(res.headers.location));
     const result = await confirm(hx.app, browser, confirmPage.text, ['calendar.readonly']);
     expect(pageConfig(result.text).memory_provider).toBe('google');
@@ -553,8 +538,6 @@ describe('reconnect diff toggles', () => {
   });
 });
 
-// ── End to end: the app consumes the result from the fallback URL ────────────
-
 describe('popup fallback end to end', () => {
   it('the app activates with the result read from the fallback URL', async () => {
     const hx = await harness();
@@ -572,16 +555,11 @@ describe('popup fallback end to end', () => {
   it('after a handoff the top window re-enters with mode=redirect, finishes and falls back to redirect delivery', async () => {
     const hx = await harness();
     const { client, requestUri, browser, picker } = await popupPicker(hx);
-    // What the popup's fetch did: advance the picker (sets the binding cookie).
     const advanced = await browser.post(hx.app, '/link/v1/picker', [
       ['e', envelopeOf(picker.text)], ['action', 'continue'], ['provider', 'google'], ['opener', 'handoff'], ['scope', 'calendar.readonly'], ['scope', 'gmail.send'],
     ]);
     expect(advanced.status).toBe(303);
-    // A handoff never records "started with an opener".
     expect(browser.jar.has(OPENER_COOKIE)).toBe(false);
-    // The widget navigates the top window to authorize with mode=redirect.
-    // The stored mode stays popup (the store does not change it on
-    // re-entry); the current step (provider) is re-rendered.
     const reentry = await browser.get(hx.app, authorizePath(requestUri, 'redirect'));
     expect(reentry.status).toBe(303);
     const providerUrl = new URL(reentry.headers.location);
@@ -589,8 +567,6 @@ describe('popup fallback end to end', () => {
     const confirmPage = await callback(hx.app, browser, providerUrl);
     const resultPage = await confirm(hx.app, browser, confirmPage.text, ['calendar.readonly', 'gmail.send']);
     expect(resultPage.status).toBe(200);
-    // The top window has no opener: immediate fallback. It completes a
-    // handoff, so it does not write (or refresh) the redirect-only memory.
     expect(pageConfig(resultPage.text).memory_provider).toBeUndefined();
     const storage = memoryStorage();
     const p = runPage(resultPage.text, { opener: null, storage });

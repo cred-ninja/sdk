@@ -93,8 +93,6 @@ def toolkit(mock_cred):
     return tk
 
 
-# ── CredToolkit ───────────────────────────────────────────────────────────────
-
 class TestCredToolkit:
     def test_get_tools_returns_three_tools(self, toolkit):
         tools = toolkit.get_tools()
@@ -127,8 +125,6 @@ class TestCredToolkit:
         for tool in tools:
             assert tool._cred is mock_cred
 
-
-# ── CredDelegateTool ──────────────────────────────────────────────────────────
 
 class TestCredDelegateTool:
     def test_returns_json_with_access_token(self, toolkit, mock_cred):
@@ -340,8 +336,6 @@ class TestCredDelegateTool:
         assert request_mock.called
 
 
-# ── CredStatusTool ────────────────────────────────────────────────────────────
-
 class TestCredStatusTool:
     def test_returns_json_list_of_connections(self, toolkit, mock_cred):
         mock_cred.get_user_connections.return_value = [
@@ -376,8 +370,6 @@ class TestCredStatusTool:
         result = status._run()
         assert json.loads(result) == []
 
-
-# ── CredRevokeTool ────────────────────────────────────────────────────────────
 
 class TestCredRevokeTool:
     def test_returns_json_revoked_true(self, toolkit, mock_cred):
@@ -440,8 +432,6 @@ class TestSecretFromCred:
         assert secret.get_secret_value() == "ya29.secret"
 
 
-# ── DPoP: agent_identity reaches delegate_handle() and use() ─────────────────
-
 import base64 as _b64
 import hashlib as _hashlib
 
@@ -486,7 +476,6 @@ def _assert_dpop_bound(calls: list, identity, outputs: list) -> None:
     assert use_claims["htu"] == f"{BASE_URL}/api/v1/use"
     expected_ath = _b64.urlsafe_b64encode(_hashlib.sha256(HANDLE_TOKEN.encode()).digest()).rstrip(b"=").decode()
     assert use_claims["ath"] == expected_ath
-    # cred_req: the proof commits to the exact /api/v1/use body sent.
     expected_req = _b64.urlsafe_b64encode(
         _hashlib.sha256(canonical_json(use_call["body"]).encode("utf-8")).digest(),
     ).rstrip(b"=").decode()
@@ -494,7 +483,6 @@ def _assert_dpop_bound(calls: list, identity, outputs: list) -> None:
     assert use_call["headers"]["Authorization"] == f"DPoP {HANDLE_TOKEN}"
     assert "delegation_id" not in use_call["body"]
 
-    # The key never reaches what the model sees.
     for output in outputs:
         assert identity.private_key.hex() not in output
         assert HANDLE_TOKEN not in output

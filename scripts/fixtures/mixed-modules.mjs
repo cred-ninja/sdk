@@ -8,15 +8,13 @@ const vaultCjs = require('@credninja/vault');
 const aiEsm = await import('@credninja/ai');
 const aiCjs = require('@credninja/ai');
 
-// Every named value must remain available to ESM consumers of the common
-// implementation, including values re-exported from other packages.
 for (const [esm, cjs] of [[vaultEsm, vaultCjs], [aiEsm, aiCjs]]) {
   for (const name of Object.keys(cjs)) assert.equal(esm[name], cjs[name], name);
 }
 
 for (const [maker, consumer] of [[vaultEsm, vaultCjs], [vaultCjs, vaultEsm]]) {
   const vault = new maker.CredVault({ passphrase: 'mixed-module-fixture', storage: 'file', path: 'unused-fixture.json' });
-  const store = {}; // Constructor-only check: no storage calls are made.
+  const store = {};
   assert.doesNotThrow(() => new consumer.VaultLinkSecretStore({ vault, store }));
   for (const forged of [Object.create(maker.CredVault.prototype), new Proxy(vault, {})]) {
     assert.throws(() => new consumer.VaultLinkSecretStore({ vault: forged, store }), /genuine CredVault/);

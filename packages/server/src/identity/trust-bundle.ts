@@ -90,8 +90,6 @@ export function loadTrustBundle(input: TrustBundleInput, opts: TrustBundleOption
     if (!isPlainObject(raw) || typeof raw.kty !== 'string') {
       throw new TrustBundleError(`key ${i} is not a JWK object with a "kty"`);
     }
-    // Checked for every entry, kept or not: a bundle that carries private or
-    // symmetric material is mis-provisioned as a whole.
     for (const m of PRIVATE_MEMBERS) {
       if (m in raw) throw new TrustBundleError(`key ${i} carries private or symmetric member "${m}"`);
     }

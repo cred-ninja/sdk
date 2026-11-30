@@ -154,10 +154,8 @@ export function handleRedirect(options: HandleRedirectOptions = {}): LinkResult 
   if (!hasOutcomeParam(query)) return null;
 
   const result = parseLinkRedirectResult(linkPartsOf(query));
-  // Never clean away a result that is not delivered: a malformed result is left in place for the developer to inspect.
   if (!result) return null;
 
-  // Clean before calling back, so a throwing callback still leaves a clean URL.
   const remaining = stripLinkParams(query);
   const cleaned = `${win.location.pathname}${remaining === '' ? '' : `?${remaining}`}${win.location.hash}`;
   try {
@@ -166,7 +164,6 @@ export function handleRedirect(options: HandleRedirectOptions = {}): LinkResult 
     // Ignore: some sandboxed documents refuse history changes; the result is still delivered once.
   }
 
-  // Relay only for a popup fallback that names its flow; a via marker without a flow id is delivered here.
   const flowId = parseLinkRedirectFlowId(linkPartsOf(query));
   if (flowId !== null && options.relay !== false) {
     relayOrDeliver(win, result, flowId, options);
@@ -223,8 +220,6 @@ function relayOrDeliver(win: Window, result: LinkResult, flowId: string, options
       claimId = message.claim_id;
       if (timer !== null) clearTimeout(timer);
       timer = setTimeout(() => {
-        // Do not deliver yet: a receipt may already be queued behind this timer if the page was busy.
-        // One more short timer lets queued messages run first; a receipt then still takes the handover branch.
         timer = setTimeout(deliverHere, LINK_RELAY_RECEIPT_GRACE_MS);
       }, LINK_RELAY_RECEIPT_TIMEOUT_MS);
       try {

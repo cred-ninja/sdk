@@ -24,7 +24,6 @@ for (const [path, lineNumber] of [['packages/sdk-python/tests/test_dpop.py', 23]
       if (existsSync(join(configRoot, '.gitleaksignore'))) copyFileSync(join(configRoot, '.gitleaksignore'), join(dir, '.gitleaksignore'));
       for (const [line, status] of [[original, 0], [original.replace(/([A-Za-z0-9]{8})"$/, (s) => s.slice(0, 8).split('').reverse().join('') + '"'), 1]]) {
         writeFileSync(join(dir, path), '\n'.repeat(lineNumber - 1) + line + '\n');
-        // Capture/redact scanner output without ever printing candidate values.
         const scan = run(binary, ['dir', '.', '--redact=100', '--no-banner'], dir);
         assert.equal(scan.status, status, `Unexpected scanner result at ${path}; values withheld; ${scan.stderr}`);
       }

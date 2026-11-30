@@ -1,19 +1,3 @@
-// Demonstrates: Cred delegation with VestAuth-managed transport signing.
-//
-// Verified VestAuth commands as of March 23, 2026:
-//   vestauth agent init
-//   vestauth agent curl <url>
-//
-// Prerequisites:
-//   1. Install and initialize VestAuth:
-//      curl -sSf https://vestauth.sh | sh
-//      vestauth agent init
-//   2. Set CRED_BASE_URL, CRED_AGENT_TOKEN, and CRED_APP_CLIENT_ID
-//   3. A Google connection already established in Cred
-//
-// Run:
-//   npx tsx examples/vestauth-interop/cred-with-vestauth.ts
-
 import { spawnSync } from 'node:child_process';
 import { Cred } from '@credninja/sdk';
 

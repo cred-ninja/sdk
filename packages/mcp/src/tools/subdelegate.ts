@@ -126,8 +126,6 @@ export async function handleSubdelegate(
             parentDelegationId: result.parentDelegationId,
             ...(guard ? { guard } : {}),
             note: context.useServerBroker && input.agent_did !== context.delegatorIdentity?.did
-              // The child's token is bound to the receiving agent's key, so
-              // only that agent can exercise it; hand it the receipt.
               ? `The child delegation is bound to ${input.agent_did}; only that agent can use it. Give it the receipt.`
               : 'Pass delegationId to cred_use to make authenticated API calls.',
           }),

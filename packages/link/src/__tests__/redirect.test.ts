@@ -74,7 +74,6 @@ describe('redirect mode open()', () => {
     expect((error as CredLinkError).message).toContain('SecurityError');
     expect(href).toBe('https://app.example.com/settings');
 
-    // Not stuck: a later open() tries again.
     blocked = false;
     handle.open();
     expect(href).toMatch(/^https:\/\/link\.cred\.ninja\/link\/v1\/authorize\?/);

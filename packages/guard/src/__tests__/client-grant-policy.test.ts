@@ -9,8 +9,6 @@ import { clientGrantPolicy, CLIENT_GRANT_POLICY_NAME } from '../link/client-gran
 import type { CredPolicy, GuardContext, GuardLinkContext } from '../types.js';
 import * as root from '../index.js';
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
-
 function baseCtx(overrides: Partial<GuardContext> = {}): GuardContext {
   return {
     provider: 'google',
@@ -81,8 +79,6 @@ function codedDenyPolicy(code = 'grant_revoked'): CredPolicy {
     evaluate: () => ({ decision: 'DENY', policy: 'coded-deny', reason: 'nope', code }),
   };
 }
-
-// ── clientGrantPolicy ────────────────────────────────────────────────────────
 
 describe('clientGrantPolicy', () => {
   it('SKIPs when the context is not a Link call, without calling checkLinkAccess', async () => {
@@ -183,9 +179,6 @@ describe('clientGrantPolicy', () => {
     expect(decision.deniedBy?.code).toBe('permission_required');
   });
 
-  // Regression (review): an ok:true result missing its fields used to throw
-  // out of evaluate, and a Guard with onError 'allow' turned that into ALLOW
-  // with the request's own scopes.
   it('DENYs (not ALLOW) an ok:true result with missing fields, even with onError: allow', async () => {
     const hooks = { checkLinkAccess: async () => ({ ok: true }) } as unknown as Pick<LinkHooks, 'checkLinkAccess'>;
     const guard = new CredGuard({ policies: [clientGrantPolicy({ hooks })], onError: 'allow' });
@@ -236,8 +229,6 @@ describe('clientGrantPolicy', () => {
     expect(typeof root.createLinkHooks).toBe('function');
   });
 });
-
-// ── PolicyResult.code through CredGuard and the audit event ──────────────────
 
 describe('PolicyResult.code propagation', () => {
   it('CredGuard.deniedBy carries the code', async () => {
@@ -291,8 +282,6 @@ describe('PolicyResult.code propagation', () => {
     expect('code' in event.policies[0]).toBe(false);
   });
 });
-
-// ── Express middleware ───────────────────────────────────────────────────────
 
 describe('Express middleware with Link context and codes', () => {
   it('default deny response includes the code; existing fields keep their names', async () => {
@@ -376,8 +365,6 @@ describe('Express middleware with Link context and codes', () => {
     expect(res._status).toBe(500);
   });
 });
-
-// ── MCP wrapper ──────────────────────────────────────────────────────────────
 
 describe('MCP wrapper with Link context and codes', () => {
   const handler = vi.fn(async () => ({ content: [{ type: 'text', text: 'ok' }] }));
