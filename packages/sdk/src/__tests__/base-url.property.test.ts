@@ -133,6 +133,8 @@ describe('Cred base URL acceptance', () => {
           ['http://localhost@evil.com'],
           ['http://localhost.evil.com'],
           ['http://notlocalhost:3456'],
+          ['http://[::11]'],
+          ['http://localhostx/'],
           ['http://127.0.0.1.evil.com:3456/'],
           ['http://evil.com#@localhost'],
           ['http://evil.com\\@localhost'],
