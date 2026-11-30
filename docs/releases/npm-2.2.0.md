@@ -140,8 +140,9 @@ external provider's CIBA `id_token` is not verified. Token exchange takes no DPo
 
 No part of this release has been exercised against a live provider. The IETF 127 hackathon
 results for Cred are self-attested; the interop runs against other WIMSE and Transaction
-Token implementations are recorded with their scripts in `conformance/interop`, and the
-http-signature vectors in `conformance/wimse-419`.
+Token implementations are recorded in `conformance/interop` (their scripts are in the
+repository history at `ab86141`), and the http-signature vectors in
+`conformance/wimse-419`.
 
 ## Release order
 
