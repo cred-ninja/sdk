@@ -216,11 +216,9 @@ class TestClientSendsDpop:
         _, claims, _ = decode_proof(request.headers["DPoP"])
         assert claims["htu"] == f"{BASE_URL}/api/v1/use"
         assert claims["ath"] == expected_ath(DELEGATION_TOKEN)
-        # cred_req commits to the body actually sent.
         sent = json.loads(request.read())
         assert claims["cred_req"] == expected_cred_req(sent)
         assert "delegation_id" not in sent
-        # The per-request DPoP Authorization overrides the client's default Bearer.
         assert request.headers["Authorization"] == f"DPoP {DELEGATION_TOKEN}"
         assert expected_ath(DELEGATION_TOKEN) == base64.urlsafe_b64encode(
             hashlib.sha256(DELEGATION_TOKEN.encode("ascii")).digest()

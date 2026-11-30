@@ -40,7 +40,6 @@ export class OAuthClient {
    * Store `state` and `codeVerifier` (if present) in session for use in the callback.
    */
   async getAuthorizationUrl(options: GetAuthorizationUrlOptions): Promise<GetAuthorizationUrlResult> {
-    // Cryptographically random state — never Math.random
     const state = randomBytes(32).toString('hex');
 
     let codeVerifier: string | undefined;

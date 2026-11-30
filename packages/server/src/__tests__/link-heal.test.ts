@@ -138,7 +138,6 @@ describe('startup heal of unfinished activations', () => {
     expect(await ctx.secrets.getStaged(tid as never)).toBeNull();
     expect(await ctx.secrets.get(pending.connection_id as never)).toBeNull();
     expect(await ctx.store.listUnsettledActivations()).toEqual([]);
-    // The staged tokens belonged to nothing else on the account: revoked.
     expect(hx.fake.revocations.length).toBe(revocationsBefore + 1);
     expect(healAudits(hx).map((e) => (e.metadata as { reason?: string }).reason)).toEqual(['reauth_required']);
 
@@ -166,8 +165,6 @@ describe('startup heal of unfinished activations', () => {
     expect(await ctx.secrets.get(conn as never)).toEqual(oldTokens);
     expect(await ctx.store.getConnection(conn)).toMatchObject({ status: 'needs_reauth', status_reason: 'reauth_required' });
     expect(await ctx.secrets.getStaged(tid as never)).toBeNull();
-    // The connection still holds its old tokens, so it is not excluded from
-    // the account check: no provider revocation.
     expect(hx.fake.revocations.length).toBe(revocationsBefore);
   });
 
@@ -199,8 +196,6 @@ describe('startup heal of unfinished activations', () => {
     expect(await ctx.secrets.getStaged(tid as never)).toBeNull();
     expect(await ctx.secrets.get(pending.connection_id as never)).toEqual(staged);
     expect(await ctx.store.listUnsettledActivations()).toEqual([]);
-    // Activation's onActivate hook never ran, so the requesting agent has no
-    // permission yet: that fails closed until the app grants one.
     const before = await delegate(hx.app, { connection_id: pending.connection_id });
     expect(before.status).toBe(403);
     const perm = await request(hx.app).post(`/link/v1/connections/${pending.connection_id}/permissions`).set('Authorization', client.auth)
@@ -257,8 +252,6 @@ describe('startup heal of unfinished activations', () => {
     const next = await hx.restart();
     const report = await next.link!.ready;
     expect(report.outcomes).toEqual([{ tid, outcome: 'reverted' }]);
-    // The gate is open: Link answers with the healed state while the
-    // revocation is still in flight and the transaction still unsettled.
     const res = await request(next.app).get(`/link/v1/connections/${pending.connection_id}`).query({ subject: 'user-a' }).set('Authorization', client.auth);
     expect(res.status).toBe(200);
     expect(res.body.status).toBe('needs_reauth');
@@ -274,7 +267,6 @@ describe('startup heal of unfinished activations', () => {
     const client = await registerClient(hx.app);
     const pending = await newConnection(hx, client);
     const tid = await crashActivation(hx, client, pending, 'before-move');
-    // Phase 1 runs; phase 2 never gets to delete (the "process" dies).
     const spy = vi.spyOn(VaultLinkSecretStore.prototype, 'deleteStaged').mockRejectedValue(new Error('killed'));
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const first = await restartAndHeal(hx);
@@ -284,8 +276,6 @@ describe('startup heal of unfinished activations', () => {
     spy.mockRestore();
     const revocations = hx.fake.revocations.length;
 
-    // The next start finds it; the connection moved (phase 1 set it to
-    // needs_reauth), so it is stale: deleted locally, never revoked again.
     const second = await restartAndHeal(hx);
     expect(second.report.outcomes).toEqual([{ tid, outcome: 'stale' }]);
     expect(second.followUps).toEqual([{ tid, outcome: 'skipped_stale' }]);
@@ -298,15 +288,12 @@ describe('startup heal of unfinished activations', () => {
   it('a reauth that lands between the two phases makes the background phase skip the revocation', async () => {
     const hx = await harness();
     const client = await registerClient(hx.app);
-    // Two crashed activations on two different provider accounts.
     const first = await newConnection(hx, client, 'user-a');
     const tid1 = await crashActivation(hx, client, first, 'before-move');
     hx.fake.googleSub = 'google-sub-bob';
     const second = await newConnection(hx, client, 'user-b');
     const tid2 = await crashActivation(hx, client, second, 'before-move');
 
-    // Phase 2 handles tid1 first; its provider revocation is slow, so the
-    // app reconnects the second account in the meantime.
     hx.fake.revokeDelayMs = 300;
     const next = await hx.restart();
     expect((await next.link!.ready).outcomes).toEqual([{ tid: tid1, outcome: 'reverted' }, { tid: tid2, outcome: 'reverted' }]);
@@ -357,7 +344,6 @@ describe('startup heal of unfinished activations', () => {
     const [linkRes, delegateRes] = await Promise.all([linkReq, delegateReq]);
     expect(order[0]).toBe('health');
     expect(healed).toBe(true);
-    // Both saw the healed state, not the half-active one.
     expect(linkRes.status).toBe(200);
     expect(linkRes.body.status).toBe('needs_reauth');
     expect(delegateRes.body.error).toBe('reauth_required');
@@ -397,7 +383,6 @@ describe('startup heal of unfinished activations', () => {
     const tid = await crashActivation(hx, client, pending, 'before-move');
     const disabled = await hx.restart({ linkEnabled: false });
     expect(disabled.link ?? null).toBeNull();
-    // Back on: the transaction is still there to heal, untouched meanwhile.
     const { report } = await restartAndHeal(hx);
     expect(report.outcomes).toEqual([{ tid, outcome: 'reverted' }]);
   });
@@ -438,7 +423,6 @@ describe('startup heal after an upgrade from a version 1 database', () => {
     expect(await ctx.store.listUnsettledActivations()).toEqual([]);
     expect(healAudits(hx)).toEqual([]);
     expect((await delegate(hx.app, { connection_id: conn })).status).toBe(200);
-    // Once only.
     expect((await restartAndHeal(hx)).report.outcomes).toEqual([]);
   });
 
@@ -461,10 +445,8 @@ describe('startup heal after an upgrade from a version 1 database', () => {
   it('a version 1 activation that crashed before the token move ends needs_reauth (new connection and update)', async () => {
     const hx = await harness();
     const client = await registerClient(hx.app);
-    // New connection: no tokens at all.
     const fresh = await newConnection(hx, client, 'user-a');
     const tid1 = await crashActivation(hx, client, fresh, 'before-move');
-    // Update on another account: keeps its old tokens.
     hx.fake.googleSub = 'google-sub-bob';
     const live = await connectAndActivate(hx.app, client, { parOverrides: { subject: 'user-b' } });
     const oldTokens = await hx.server.link!.context.secrets.get(live as never);
@@ -477,7 +459,6 @@ describe('startup heal after an upgrade from a version 1 database', () => {
     const byTid = Object.fromEntries(report.outcomes.map((o) => [o.tid, o.outcome]));
     expect(byTid[tid1]).toBe('reverted');
     expect(byTid[tid2]).toBe('reverted');
-    // The healthy initial activation of the second account is just settled.
     expect(report.outcomes.filter((o) => o.tid !== tid1 && o.tid !== tid2).map((o) => o.outcome)).toEqual(['settled']);
     expect(followUps.map((f) => f.tid).sort()).toEqual([tid1, tid2].sort());
     expect(await ctx.store.getConnection(fresh.connection_id)).toMatchObject({ status: 'needs_reauth', status_reason: 'reauth_required' });
@@ -493,14 +474,11 @@ describe('startup heal after an upgrade from a version 1 database', () => {
     const client = await registerClient(hx.app);
     const conns: string[] = [];
     for (let i = 0; i < 12; i++) conns.push(await connectAndActivate(hx.app, client, { parOverrides: { subject: `user-${i}` } }));
-    // The crashed one is on its own provider account, so its staged tokens
-    // are revoked (slowly) in phase 2.
     hx.fake.googleSub = 'google-sub-crash';
     const crashed = await newConnection(hx, client, 'user-crash');
     const crashTid = await crashActivation(hx, client, crashed, 'before-move');
     downgradeToVersion1(hx);
 
-    // Every provider call made before the gate opens would be a bug.
     hx.fake.revokeDelayMs = 300;
     const callsBefore = hx.fake.spy!.mock.calls.length;
     const next = await hx.restart();
@@ -509,7 +487,6 @@ describe('startup heal after an upgrade from a version 1 database', () => {
     expect(report.outcomes).toHaveLength(13);
     expect(report.outcomes.filter((o) => o.outcome === 'settled')).toHaveLength(12);
     expect(report.outcomes.find((o) => o.tid === crashTid)!.outcome).toBe('reverted');
-    // The gate is open while the one revocation is still in flight.
     const res = await request(next.app).get(`/link/v1/connections/${conns[0]}`).query({ subject: 'user-0' }).set('Authorization', client.auth);
     expect(res.status).toBe(200);
     expect(res.body.status).toBe('active');
@@ -526,8 +503,6 @@ describe('startup heal: a finished move whose tokens were refreshed since', () =
     const client = await registerClient(hx.app);
     const pending = await newConnection(hx, client);
     const { tid, staged } = await crashActivationWithTokens(hx, client, pending, 'after-vault-write');
-    // The version 1 build kept serving: a refresh rotated the access token
-    // (the refresh path writes only the secret, never the connection row).
     const rotated = { ...staged, access_token: 'rotated-access-token' };
     await hx.server.link!.context.secrets.put(pending.connection_id as never, rotated);
     downgradeToVersion1(hx);
@@ -552,10 +527,8 @@ describe('startup heal: a finished move whose tokens were refreshed since', () =
     const first = await restartAndHeal(hx);
     expect(first.report.outcomes).toEqual([{ tid, outcome: 'cleaned' }]);
     expect(first.followUps).toEqual([{ tid, outcome: 'failed' }]);
-    // Settled although the leftover copy could not be deleted (an orphan).
     expect(await first.ctx.store.listUnsettledActivations()).toEqual([]);
     spy.mockRestore();
-    // Served normally: a refresh rotated the access token.
     await first.ctx.secrets.put(pending.connection_id as never, { ...staged, access_token: 'rotated-access-token' });
 
     const second = await restartAndHeal(hx);
@@ -584,7 +557,6 @@ describe('startup heal: a finished move whose tokens were refreshed since', () =
     expect(Date.parse(stored.expires_at!)).toBeLessThanOrEqual(Date.now());
     expect(await ctx.store.listUnsettledActivations()).toEqual([]);
 
-    // The next use refreshes with that refresh token before any call.
     const refreshesBefore = hx.fake.refreshCalls;
     const handle = await delegate(hx.app, { connection_id: conn, token_format: 'handle' });
     expect(handle.status).toBe(200);
@@ -617,8 +589,6 @@ describe('startup heal: a finished move whose tokens were refreshed since', () =
     const ctx0 = hx.server.link!.context;
     const oldTokens = (await ctx0.secrets.get(conn as never))!;
     expect(oldTokens.refresh_token).toBeDefined();
-    // Widening update; the provider answers with a new access token and
-    // the SAME refresh token string. Crash after the database commit.
     const pending = await updateFlow(hx, client, conn, ['calendar.readonly', 'gmail.send']);
     const now = new Date().toISOString();
     const claim = await ctx0.store.claimActivation({
@@ -642,16 +612,12 @@ describe('startup heal: a finished move whose tokens were refreshed since', () =
     expect(stored.access_token).not.toBe(oldTokens.access_token);
     expect(stored.access_token).toBe(staged.access_token);
     expect(Date.parse(stored.expires_at!)).toBeLessThanOrEqual(Date.now());
-    // Next use refreshes before any upstream call.
     const refreshesBefore = hx.fake.refreshCalls;
     expect((await delegate(hx.app, { connection_id: conn })).status).toBe(200);
     expect(hx.fake.refreshCalls).toBe(refreshesBefore + 1);
   });
 
   it('known limit: an update on a provider that rotates refresh tokens, refreshed after a crash inside the move, ends needs_reauth', async () => {
-    // Fails closed (documented in heal.ts and the README): the stored tokens
-    // match neither the staged set nor its refresh token, so the heal cannot
-    // tell them from the connection's old tokens.
     const hx = await harness();
     const client = await registerClient(hx.app);
     const conn = await connectAndActivate(hx.app, client);
@@ -662,7 +628,6 @@ describe('startup heal: a finished move whose tokens were refreshed since', () =
 
     const { report, followUps, ctx } = await restartAndHeal(hx);
     expect(report.outcomes).toEqual([{ tid, outcome: 'reverted' }]);
-    // The connection holds tokens, so nothing is revoked at the provider.
     expect(followUps).toEqual([{ tid, outcome: 'not_revoked' }]);
     expect(hx.fake.revocations).toEqual([]);
     expect(await ctx.store.getConnection(conn)).toMatchObject({ status: 'needs_reauth', status_reason: 'reauth_required' });
@@ -775,13 +740,11 @@ describe('startup heal: the permission intersect runs in every branch', () => {
     expect((await ctx.store.getGrantForConnection(conn))!.scopes).toEqual(CAL);
     expect((await ctx.permissions.get('server-agent', conn))!.allowedScopes).toEqual(CAL);
 
-    // Reauth with no agent (as mintAgentReauthUrl does) for the grant's scopes.
     const re = await request(hx.app).post(`/link/v1/connections/${conn}/reauth`).set('Authorization', client.auth).send({ subject: 'user-a' });
     expect(re.status).toBe(201);
     const reauth = await finishFlow(hx, re.body.request_uri, CAL, CAL);
     expect((await activate(hx.app, client, reauth.connection_id, reauth.code)).body.status).toBe('active');
 
-    // The backend widens the grant again for a different agent.
     const uri = await par(hx.app, client, { intent: 'update', connection_id: conn, scopes: { google: BOTH }, required_scopes: {}, agent_id: 'other-agent' });
     const widening = await finishFlow(hx, uri, BOTH);
     expect((await activate(hx.app, client, widening.connection_id, widening.code)).status).toBe(200);
@@ -844,7 +807,6 @@ describe('startup heal: the intersect uses the activation\'s previous scopes', (
     const ctx0 = hx.server.link!.context;
     expect((await ctx0.permissions.get('server-agent', conn))!.allowedScopes).toEqual(BOTH);
 
-    // Miss 1: the narrowing intersect fails.
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const hook = vi.spyOn(ctx0.hooks, 'onGrantUpdated').mockRejectedValueOnce(new Error('permission store down'));
     const narrowed = await request(hx.app).post(`/link/v1/connections/${conn}/narrow`).set('Authorization', client.auth)
@@ -853,7 +815,6 @@ describe('startup heal: the intersect uses the activation\'s previous scopes', (
     expect((await ctx0.permissions.get('server-agent', conn))!.allowedScopes).toEqual(BOTH);
     hook.mockRestore();
 
-    // A widening for another agent; its intersect does not take effect.
     const uri = await par(hx.app, client, { intent: 'update', connection_id: conn, scopes: { google: BOTH }, required_scopes: {}, agent_id: 'other-agent' });
     const widening = await finishFlow(hx, uri, BOTH, BOTH);
     vi.spyOn(ctx0.hooks, 'onGrantUpdated').mockRejectedValueOnce(new Error('process died here'));

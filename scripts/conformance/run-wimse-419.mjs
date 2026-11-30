@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Runs the #419 http-signature-08 vectors against Cred's verifier and writes
-// conformance/wimse-419/results-<date>.json. Usage: node scripts/conformance/run-wimse-419.mjs
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';

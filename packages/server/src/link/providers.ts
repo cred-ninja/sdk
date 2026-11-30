@@ -81,7 +81,6 @@ async function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
     return await Promise.race([work, timeout]);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
-    // A late rejection of the abandoned call must not surface as unhandled.
     work.catch(() => undefined);
   }
 }
@@ -245,7 +244,6 @@ export class LinkProviderRuntime {
       ...(input.pkceVerifier && adapter.supportsPkce ? { codeChallenge: computeChallenge(input.pkceVerifier) } : {}),
     });
     if (provider === 'notion') {
-      // Notion's authorize endpoint requires owner=user.
       const parsed = new URL(url);
       parsed.searchParams.set('owner', 'user');
       return parsed.toString();

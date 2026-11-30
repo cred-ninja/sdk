@@ -25,10 +25,9 @@ export class SlackAdapter extends BaseServiceAdapter {
 
   readonly scopeSeparator = ',';
   readonly supportsPkce = false;
-  readonly supportsRefresh = false; // Slack tokens don't expire
+  readonly supportsRefresh = false;
 
   protected normalizeTokenResponse(data: Record<string, unknown>): TokenResponse {
-    // User token response: { authed_user: { access_token, scope, ... } }
     const authedUser = data.authed_user as Record<string, unknown> | undefined;
 
     if (authedUser?.access_token) {
@@ -41,7 +40,6 @@ export class SlackAdapter extends BaseServiceAdapter {
       };
     }
 
-    // Bot token response: { access_token, scope, ... }
     return {
       access_token: String(data.access_token ?? ''),
       refresh_token: undefined,
@@ -56,7 +54,6 @@ export class SlackAdapter extends BaseServiceAdapter {
   }
 
   async revokeToken(params: RevokeTokenParams): Promise<void> {
-    // Slack revocation uses Bearer auth with the token itself
     const response = await fetch(this.revocationUrl, {
       method: 'POST',
       headers: {
@@ -72,7 +69,6 @@ export class SlackAdapter extends BaseServiceAdapter {
     const data = await response.json() as Record<string, unknown>;
 
     if (!data.ok) {
-      // Already-revoked tokens are treated as success
       if (data.error !== 'token_revoked') {
         throw new Error(`Slack revocation failed: ${String(data.error ?? 'unknown')}`);
       }

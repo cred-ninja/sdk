@@ -39,7 +39,6 @@ export class LinearAdapter extends BaseServiceAdapter {
     const url = super.buildAuthorizationUrl(params);
     const parsed = new URL(url);
 
-    // Linear uses actor param for agent-specific auth
     if (this.actor === 'app') {
       parsed.searchParams.set('actor', 'app');
     }

@@ -22,7 +22,7 @@ import { toolErrorResult } from '../tool-errors.js';
 
 export const USE_TOOL_NAME = 'cred_use';
 
-const MAX_RESPONSE_BYTES = 32_768; // 32KB — keeps responses LLM-friendly
+const MAX_RESPONSE_BYTES = 32_768;
 
 const BLOCKED_EXTRA_HEADERS = new Set([
   'authorization',
@@ -117,7 +117,6 @@ export async function handleUse(
   input: UseToolInput,
   context: UseToolContext,
 ): Promise<CallToolResult> {
-  // ── 1. Look up delegation handle ──────────────────────────────────────────
   const entry = context.tokenCache.get(input.delegation_id);
   if (!entry) {
     return {
@@ -128,8 +127,6 @@ export async function handleUse(
 
   if (!entry.brokered && entry.constraints !== undefined) {
     try {
-      // Vault is an optional peer: cloud handles rely on the server's
-      // authoritative constraint list. Never ignore a local list.
       const { parseConstraints, unknownConstraints } = await import('@credninja/vault');
       const parsed = parseConstraints(entry.constraints);
       if (!parsed.ok) throw new CredError(parsed.message, 'invalid_constraints', 400);
@@ -204,13 +201,11 @@ export async function handleUse(
     return { content: [{ type: 'text', text }], isError: true };
   };
 
-  // Canonicalize once: what is checked below is exactly what is forwarded.
   const targetUrl = classify ? canonicalBrokerUrl(input.url) : input.url;
   if (targetUrl === null) {
     return refuse('url_refused', `Error: URL is not a valid ${entry.service} API endpoint.`, { method: input.method });
   }
 
-  // ── 2. Validate target URL (SSRF protection) ───────────────────────────────
   if (!context.tokenCache.isAllowedUrl(entry.service, targetUrl, entry.scopes)) {
     return {
       content: [{
@@ -222,7 +217,6 @@ export async function handleUse(
     };
   }
 
-  // ── 3. Validate method vs body ─────────────────────────────────────────────
   const hasBody = input.body !== undefined;
   if (hasBody && input.method === 'GET') {
     return {
@@ -231,7 +225,6 @@ export async function handleUse(
     };
   }
 
-  // ── 3b. Classify the exact call: the same refusal the server broker gives ──
   if (classify) {
     if (methodOverrideChannel({ url: targetUrl, ...(input.extra_headers ? { headers: input.extra_headers } : {}), body: input.body })) {
       return refuse('method_override_refused', 'Error: invalid_request: a method override is not allowed. The call runs the method it names.', { method: input.method });
@@ -240,8 +233,6 @@ export async function handleUse(
       ? { outcome: 'not_mapped' as const, reason: 'content_type' }
       : evaluateOperation(
           { service: entry.service, method: input.method, url: targetUrl, body: input.body },
-          // Only an unnarrowed delegation is the whole stored connection: a list
-          // narrowed to nothing covers nothing.
           entry.unnarrowed ? withStoredDerivedScopes(entry.service, entry.scopes ?? []) : withDerivedScopes(entry.service, entry.scopes ?? []),
         );
     if (verdict.outcome === 'not_mapped') {
@@ -252,16 +243,10 @@ export async function handleUse(
     }
   }
 
-  // The check against the stored Salesforce instance is in authorizeLocalUse:
-  // with nothing to run it, no host can be trusted with the token.
   if (entry.service === 'salesforce' && !(context.cred && context.useServerBroker === false)) {
     return refuse('salesforce_instance_unknown', 'Error: salesforce_instance_unknown: this call cannot be checked against the connection\'s Salesforce instance.', { method: input.method });
   }
 
-  // ── 4. Local mode: re-check the connection and audit the exercise ─────────
-  // The cached token outlives a revocation made by another process sharing
-  // the vault, so the connection is checked on every call, not only at
-  // cred_delegate time.
   if (context.cred && context.useServerBroker === false) {
     try {
       await context.cred.authorizeLocalUse({
@@ -274,37 +259,25 @@ export async function handleUse(
         ...(classify ? {} : { auditMetadata: { enforcementOptOuts: ['unclassified_broker_calls'] } }),
       });
     } catch (err) {
-      // A wrong host says nothing about the handle: only a revoked connection ends it.
       if (!(err instanceof CredError && err.code.startsWith('salesforce_instance_'))) context.tokenCache.delete(input.delegation_id);
       return toolErrorResult(err, 'Local use was refused');
     }
   }
 
-  // ── 5. Build and execute the upstream request ──────────────────────────────
   const headers: Record<string, string> = {
     'Authorization': `Bearer ${entry.accessToken}`,
     'Accept': 'application/json',
     'User-Agent': 'Cred-MCP/1.0',
     ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
-    // Sanitize extra_headers — strip Authorization and Web Bot Auth signature
-    // fields to prevent caller-controlled spoofing or override.
     ...(input.extra_headers
       ? Object.fromEntries(
           Object.entries(input.extra_headers).filter(
-            // Content-Type was checked above and is always JSON: set here, not by the caller.
             ([key, value]) => isForwardableExtraHeader(key, value) && !(classify && key.trim().toLowerCase() === 'content-type'),
           ),
         )
       : {}),
   };
 
-  // Execute with manual redirect handling. fetch() follows redirects by
-  // default, which would forward the Authorization: Bearer token to whatever
-  // Location a (possibly compromised or DNS-hijacked) allowed host returns —
-  // exfiltrating the token to an arbitrary URL. A redirect is not followed: its
-  // target would be a call nobody classified, so the agent gets the 3xx. Only
-  // the deprecated opt-out follows, re-validating every hop against the
-  // per-service allowlist.
   const MAX_REDIRECTS = 5;
   let response: Response;
   let currentUrl = targetUrl;
@@ -341,7 +314,6 @@ export async function handleUse(
       const nextUrl = new URL(response.headers.get('location')!, currentUrl).toString();
       const leavesInstance = entry.service === 'salesforce' && new URL(nextUrl).origin !== new URL(targetUrl).origin;
       if (leavesInstance || !context.tokenCache.isAllowedUrl(entry.service, nextUrl, entry.scopes)) {
-        // Refuse to forward the token to a redirect target outside the allowlist.
         return {
           content: [{
             type: 'text',
@@ -353,8 +325,6 @@ export async function handleUse(
       currentUrl = nextUrl;
     }
   } catch (err) {
-    // Network error — don't include the URL in the message to avoid reflecting
-    // any injected URL back into LLM context
     const message = err instanceof Error ? err.message : 'Network error';
     return {
       content: [{ type: 'text', text: `Error: upstream request failed — ${message}` }],
@@ -362,13 +332,11 @@ export async function handleUse(
     };
   }
 
-  // ── 6. Read and truncate response ──────────────────────────────────────────
   const contentType = response.headers.get('content-type') ?? '';
   const raw = await response.text();
   const truncated = raw.length > MAX_RESPONSE_BYTES;
   const body = truncated ? raw.slice(0, MAX_RESPONSE_BYTES) : raw;
 
-  // Try to parse as JSON for cleaner LLM output
   let parsedBody: unknown;
   try {
     parsedBody = JSON.parse(body);

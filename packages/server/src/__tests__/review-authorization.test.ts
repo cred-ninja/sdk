@@ -1,4 +1,3 @@
-// Authorization regressions: what a scope list means on each grant path.
 import { describe, it, expect, vi, afterAll, afterEach } from 'vitest';
 import fs from 'fs';
 import os from 'os';

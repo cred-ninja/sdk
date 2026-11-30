@@ -92,7 +92,6 @@ describe('Cred Link permission storage (SQLite)', () => {
 
       expect(changed.map((p) => p.agentId)).toEqual(['agt_1']);
       expect(changed[0].allowedScopes).toEqual(['calendar.readonly']);
-      // Unchanged as a set, so left as stored.
       expect((await store.get('agt_2', 'conn_a1'))?.allowedScopes).toEqual([`${G}calendar.readonly`]);
     });
 
@@ -130,8 +129,6 @@ describe('Cred Link permission storage (SQLite)', () => {
     });
 
     it('is atomic: a failing write rolls back every row', async () => {
-      // Rows are processed newest first, so agt_2 is rewritten before the
-      // trigger aborts on agt_1; the rollback must undo agt_2's write.
       await store.create(input({ agentId: 'agt_1' }));
       await new Promise((r) => setTimeout(r, 5));
       await store.create(input({ agentId: 'agt_2' }));

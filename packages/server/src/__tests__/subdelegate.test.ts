@@ -9,10 +9,6 @@ import { createServer } from '../server.js';
 import { newAgent, exerciseAs, type AgentIdentity } from './token-helpers.js';
 import type { ServerConfig } from '../config.js';
 
-// ── Test fixtures ────────────────────────────────────────────────────────────
-
-// Real did:key identities: a Delegation Token is bound to the receiving agent's
-// key, and /subdelegate needs the delegating agent's actor_token.
 const PARENT = await newAgent();
 const CHILD = await newAgent();
 const GRANDPARENT = await newAgent();
@@ -28,8 +24,6 @@ const BASE = 'http://localhost:3456';
 function actorFor(receipt: unknown, path = '/api/v1/subdelegate'): string | undefined {
   if (typeof receipt !== 'string') return undefined;
   try {
-    // Server-minted receipts name the acting agent in client_id (sub is the
-    // principal); hand-forged legacy ones carry the agent in sub.
     const claims = JSON.parse(Buffer.from(receipt.split('.')[1]!, 'base64url').toString('utf8'));
     const identity = IDENTITIES.get(claims.client_id ?? claims.sub);
     return identity ? createActorToken(identity, `${BASE}${path}`) : undefined;
@@ -69,8 +63,6 @@ function makeTestConfig(overrides?: Partial<ServerConfig>): ServerConfig {
   };
 }
 
-// ── Receipt helpers (mirror the server/SDK key derivation) ───────────────────
-
 function getTestSigningKey() {
   const seed = crypto.scryptSync(TEST_PASSPHRASE, 'cred:local-receipt:v1', 32);
   return createPrivateKey({
@@ -96,7 +88,6 @@ function createTestReceipt(payload: Record<string, unknown>): string {
 }
 
 function createBadSignatureReceipt(payload: Record<string, unknown>): string {
-  // Sign with a different key to produce invalid signature
   const badSeed = crypto.scryptSync('wrong-key', 'cred:local-receipt:v1', 32);
   const badKey = createPrivateKey({
     key: Buffer.concat([
@@ -117,8 +108,6 @@ function createBadSignatureReceipt(payload: Record<string, unknown>): string {
   return `${header}.${payloadB64}.${signature}`;
 }
 
-// ── Tests ────────────────────────────────────────────────────────────────────
-
 describe('POST /api/v1/subdelegate', () => {
   afterAll(() => {
     for (const base of [TEST_VAULT_PATH, TEST_TOFU_PATH]) {
@@ -133,7 +122,6 @@ describe('POST /api/v1/subdelegate', () => {
     const { app, vault } = createServer(makeTestConfig(config));
     await vault.init();
 
-    // Store a token for google
     await vault.store({
       provider: 'google',
       userId: 'default',
@@ -141,7 +129,6 @@ describe('POST /api/v1/subdelegate', () => {
       scopes: ['openid', 'email', 'profile', 'calendar.readonly'],
     });
 
-    // Register parent and child agents
     const now = new Date().toISOString();
     if (vault.registerAgent) {
       await vault.registerAgent({
@@ -168,7 +155,6 @@ describe('POST /api/v1/subdelegate', () => {
       });
     }
 
-    // Create permissions for child agent
     if (vault.createPermission) {
       await vault.createPermission({
         agentId: 'agt_child',
@@ -309,7 +295,7 @@ describe('POST /api/v1/subdelegate', () => {
       .send({
         parent_receipt: parentReceipt, actor_token: actorFor(parentReceipt),
         agent_did: CHILD.did,
-        service: 'google',  // mismatch!
+        service: 'google',
         user_id: 'default',
       });
 
@@ -338,7 +324,7 @@ describe('POST /api/v1/subdelegate', () => {
         parent_receipt: parentReceipt, actor_token: actorFor(parentReceipt),
         agent_did: CHILD.did,
         service: 'google',
-        user_id: 'default',  // mismatch!
+        user_id: 'default',
       });
 
     expect(res.status).toBe(403);
@@ -349,7 +335,6 @@ describe('POST /api/v1/subdelegate', () => {
     const { app, vault } = createServer(makeTestConfig());
     await vault.init();
 
-    // Create a permission so validation passes, but don't store any token
     if (vault.createPermission) {
       await vault.createPermission({
         agentId: CHILD.did,
@@ -424,8 +409,6 @@ describe('POST /api/v1/subdelegate', () => {
       });
 
     expect(res.status).toBe(200);
-    // Sub-delegation always returns the child's DPoP-bound Delegation Token,
-    // never the raw provider token — see the "sub-delegation is always brokered" tests.
     expect(res.body.access_token).not.toBe('ya29.test-access-token');
     expect(JSON.parse(Buffer.from(res.body.access_token.split('.')[0], 'base64url').toString('utf8')).typ).toBe('dt+jwt');
     expect(res.body.token_type).toBe('DPoP');
@@ -479,7 +462,6 @@ describe('POST /api/v1/subdelegate', () => {
     expect(after.status).toBe(403);
     expect(JSON.stringify(after.body)).toMatch(/not issued by this Delegation Server/);
 
-    // iat: undefined drops the claim from the serialized payload.
     const undated = await send(createTestReceipt({ ...claims, delegationId: 'del_legacy_undated', iat: undefined }));
     expect(undated.status).toBe(403);
   });
@@ -487,7 +469,6 @@ describe('POST /api/v1/subdelegate', () => {
   it('attenuates scopes to the intersection of parent and permission', async () => {
     const { app } = await setupVaultWithTokenAndPermissions();
 
-    // Parent has wide scopes, child permission only allows openid + email
     const parentReceipt = createTestReceipt({
       sub: PARENT.did,
       service: 'google',
@@ -507,11 +488,9 @@ describe('POST /api/v1/subdelegate', () => {
         service: 'google',
         user_id: 'default',
         appClientId: 'local',
-        // Don't specify scopes — should get intersection of parent + permission
       });
 
     expect(res.status).toBe(200);
-    // Permission allows ['openid', 'email'], parent has all 4 — intersection is ['openid', 'email']
     expect(res.body.scopes).toEqual(expect.arrayContaining(['openid', 'email']));
     expect(res.body.scopes).not.toContain('profile');
     expect(res.body.scopes).not.toContain('calendar.readonly');
@@ -539,7 +518,7 @@ describe('POST /api/v1/subdelegate', () => {
         service: 'google',
         user_id: 'default',
         appClientId: 'local',
-        scopes: ['openid', 'email'],  // email not in parent!
+        scopes: ['openid', 'email'],
       });
 
     expect(res.status).toBe(403);
@@ -549,7 +528,6 @@ describe('POST /api/v1/subdelegate', () => {
   it('rejects when max delegation depth is exceeded', async () => {
     const { app } = await setupVaultWithTokenAndPermissions();
 
-    // maxDelegationDepth is 3, parent is already at depth 3
     const parentReceipt = createTestReceipt({
       sub: PARENT.did,
       service: 'google',
@@ -620,8 +598,6 @@ describe('POST /api/v1/subdelegate', () => {
       .send({
         parent_receipt: 'irrelevant.receipt.value',
         agent_did: CHILD.did,
-        // Linear and HubSpot now have brokered-use paths (SERVICE_ALLOWLIST);
-        // Stripe still has none.
         service: 'stripe',
         user_id: 'default',
       });
@@ -730,12 +706,6 @@ describe('POST /api/v1/subdelegate', () => {
   });
 
   it('denies a two-hop-removed sub-delegation when a revoked grandparent is still in the chain', async () => {
-    // Regression test for the full-lineage ancestor check: a revoked
-    // grandparent must block new descendants even when the immediate
-    // parent presenting the receipt is still active. This exercises the
-    // real POST /api/v1/subdelegate route end-to-end for both hops so the
-    // `lineage` claim is populated exactly as it would be in production
-    // (not hand-forged in the test).
     const { app, vault } = createServer(makeTestConfig());
     await vault.init();
 
@@ -799,7 +769,6 @@ describe('POST /api/v1/subdelegate', () => {
       createdBy: 'admin',
     });
 
-    // Root receipt, signed by the grandparent (chainDepth 0, no ancestors).
     const grandparentReceipt = createTestReceipt({
       sub: GRANDPARENT.did,
       service: 'google',
@@ -810,8 +779,6 @@ describe('POST /api/v1/subdelegate', () => {
       chainDepth: 0,
     });
 
-    // Hop 1: grandparent -> parent. Minted for real by the server, so its
-    // `lineage` claim is exactly what production would produce.
     const hop1 = await request(app)
       .post('/api/v1/subdelegate')
       .set('Authorization', `Bearer ${TEST_TOKEN}`)
@@ -827,17 +794,11 @@ describe('POST /api/v1/subdelegate', () => {
     expect(hop1.body.chain_depth).toBe(1);
     const parentReceipt = hop1.body.receipt as string;
 
-    // Sanity check: the parent's own receipt now carries the grandparent in
-    // its lineage claim.
     const parentPayload = JSON.parse(Buffer.from(parentReceipt.split('.')[1], 'base64url').toString('utf8'));
     expect(parentPayload.lineage).toEqual([GRANDPARENT.did]);
 
-    // The grandparent is revoked *after* the parent receipt was minted —
-    // the parent agent itself remains active throughout.
     await vault.revokeAgent('agt_grandparent');
 
-    // Hop 2: parent (still active) attempts to sub-delegate to a fresh
-    // child two hops down from the now-revoked grandparent.
     const hop2 = await request(app)
       .post('/api/v1/subdelegate')
       .set('Authorization', `Bearer ${TEST_TOKEN}`)
@@ -896,7 +857,7 @@ describe('POST /api/v1/subdelegate', () => {
       appClientId: 'local',
       delegationId: 'del_parent_legacy',
       chainDepth: 0,
-      iat: Math.floor(Date.now() / 1000) - 60, // no exp field, well past the 5s TTL
+      iat: Math.floor(Date.now() / 1000) - 60,
     });
 
     const res = await request(app)
@@ -944,12 +905,6 @@ describe('POST /api/v1/subdelegate', () => {
     expect(res.status).toBe(200);
   });
 
-  // ── Monotonic expiry ────────────────────────────────────────────────────
-  // A child receipt never outlives its parent. Mirrors
-  // attenu-guard tests/vectors/reject_nonmonotonic_exp.json.
-
-  // Server-minted receipts always carry numeric exp and iat; the cast keeps
-  // the assertions below type-sound without an `any`.
   function decodeReceiptPayload(receipt: string): { exp: number; iat: number } & Record<string, unknown> {
     return JSON.parse(
       Buffer.from(receipt.split('.')[1], 'base64url').toString('utf8'),
@@ -959,7 +914,7 @@ describe('POST /api/v1/subdelegate', () => {
   it('bounds the child receipt exp by the parent exp', async () => {
     const { app } = await setupVaultWithTokenAndPermissions();
     const nowSeconds = Math.floor(Date.now() / 1000);
-    const parentExp = nowSeconds + 120; // well under the default receipt TTL
+    const parentExp = nowSeconds + 120;
 
     const parentReceipt = createTestReceipt({
       sub: PARENT.did,
@@ -1025,7 +980,7 @@ describe('POST /api/v1/subdelegate', () => {
   it('bounds a child by iat plus TTL when the parent is a legacy receipt without exp', async () => {
     const { app } = await setupVaultWithTokenAndPermissions({ receiptTtlSeconds: 600 });
     const nowSeconds = Math.floor(Date.now() / 1000);
-    const parentIat = nowSeconds - 500; // 100 seconds of life left under a 600 second TTL
+    const parentIat = nowSeconds - 500;
 
     const parentReceipt = createTestReceipt({
       sub: PARENT.did,
@@ -1067,7 +1022,7 @@ describe('POST /api/v1/subdelegate', () => {
       appClientId: 'local',
       delegationId: 'del_parent_expiring',
       chainDepth: 0,
-      exp: nowSeconds - 10, // past exp, inside the 60 second skew allowance
+      exp: nowSeconds - 10,
     });
 
     const res = await request(app)
@@ -1085,9 +1040,6 @@ describe('POST /api/v1/subdelegate', () => {
     expect(res.status).toBe(403);
     expect(res.body.error).toBe('parent_expiring');
   });
-
-  // ── ancestor_receipts: offline chain verification at the route ──────────
-  // Mirrors attenu-guard tests/vectors/reject_spliced_parent.json.
 
   function sha256Hex(receipt: string): string {
     return crypto.createHash('sha256').update(receipt).digest('hex');
@@ -1249,14 +1201,11 @@ describe('POST /api/v1/subdelegate', () => {
 
     expect(res.status).toBe(200);
 
-    // Decode the child receipt
     const childReceipt = res.body.receipt;
     const parts = childReceipt.split('.');
     expect(parts).toHaveLength(3);
 
     const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
-    // draft-02 layout: principal in sub, current agent in client_id and
-    // act.sub, the delegating agent in nested act.
     expect(payload.sub).toBe('default');
     expect(payload.client_id).toBe(CHILD.did);
     expect(payload.act).toEqual({ sub: CHILD.did, act: { sub: PARENT.did } });
@@ -1265,17 +1214,14 @@ describe('POST /api/v1/subdelegate', () => {
     expect(payload.chainDepth).toBe(1);
     expect(payload.parentDelegationId).toBe('del_verify_parent');
     expect(payload.parentReceiptHash).toBeDefined();
-    expect(payload.parentReceiptHash).toHaveLength(64); // SHA-256 hex
+    expect(payload.parentReceiptHash).toHaveLength(64);
 
-    // Verify the receipt signature using the same key
     const sigInput = Buffer.from(`${parts[0]}.${parts[1]}`, 'utf8');
     const pubKey = createPublicKey(getTestSigningKey());
     const { verify: cryptoVerify } = await import('node:crypto');
     const valid = cryptoVerify(null, sigInput, pubKey, Buffer.from(parts[2], 'base64url'));
     expect(valid).toBe(true);
   });
-
-  // ── Constraint ceilings (asor-01 sections 4.2/4.3) ──────────────────────
 
   function constrainedParent(constraints: unknown, delegationId = 'del_constrained_parent') {
     return createTestReceipt({
@@ -1415,8 +1361,6 @@ describe('POST /api/v1/subdelegate', () => {
     expect(String(res.body.error)).toContain('constraints');
   });
 
-  // ── draft-asor-wimse-agent-delegation-chain-02 (non-breaking subset) ────
-
   it('mints -02 constraints: rank with order, a min/max range, cumulative bounds', async () => {
     const order = ['none', 'internal', 'any'];
     const parentConstraints = [
@@ -1528,8 +1472,6 @@ describe('POST /api/v1/subdelegate', () => {
     const useRes = await exerciseAs(app, CHILD, res.body.access_token, {
       url: 'https://www.googleapis.com/oauth2/v3/userinfo', method: 'GET',
     });
-    // The parent receipt was minted outside this server process, so its
-    // subtree total is unknown here: refused, never reset.
     expect(useRes.status).toBe(403);
     expect(useRes.body.error).toBe('cumulative_constraint_unenforceable');
     expect(fetchSpy).not.toHaveBeenCalled();

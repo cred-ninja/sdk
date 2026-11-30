@@ -1,5 +1,3 @@
-// The Google URL families sit in front of the operation tables. A scope the tables
-// accept but the families do not name can never make the call, however the tables read.
 import { describe, expect, it } from 'vitest';
 import { listOperationRows } from '@credninja/guard';
 import { isAllowedGoogleScopeEndpoint } from '../google-scopes.js';

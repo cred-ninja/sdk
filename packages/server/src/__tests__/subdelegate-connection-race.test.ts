@@ -213,8 +213,6 @@ function pauseAfterStoredRead(vault: Vault) {
 }
 
 async function hop(app: App, receipt: string, grantor: AgentIdentity, recipient: AgentIdentity, service: string, scopes: string[]) {
-  // Awaited here so the request is in flight when the returned promise is
-  // raced against the barrier, not only when the caller awaits it.
   return await request(app).post('/api/v1/subdelegate')
     .set('Authorization', `Bearer ${BEARER}`)
     .send({
@@ -369,10 +367,7 @@ describe('a connection replaced between the decision and the credential', () => 
       const network = noNetwork();
       const { response, watcher, snapshotScopes } = await hopAcrossReplacement(world, shape.requested, { scopes: shape.replacementScopes });
 
-      // The barrier saw the narrow row — this is the snapshot the decision used.
       expect(snapshotScopes).toEqual(shape.storedScopes);
-      // The decision was taken once, and no second read chose the credential:
-      // the entry the decision saw is the entry the hop issued against.
       expect(watcher.storedReads, 'stored reads on the hop').toBe(1);
       expect(watcher.storedTokens).toEqual([ORIGINAL]);
       expect(watcher.credentialReads, 'credential reads on the hop').toBe(0);
@@ -386,11 +381,8 @@ describe('a connection replaced between the decision and the credential', () => 
       expect(child?.status).toBe('active');
       expect(child?.grant?.scopes).toEqual(shape.requested);
       expect(watcher.delegationsRecorded).toBe(1);
-      // No provider call: neither the replacement nor the decision refreshed.
       expect(network).not.toHaveBeenCalled();
 
-      // Which credential the handle really carries, checked at the only place it
-      // leaves the server. The wide replacement must never be the one sent.
       const upstream = await upstreamCredential(world, response.body.access_token, shape.url);
       expect(upstream.response.status, JSON.stringify(upstream.response.body)).toBe(200);
       expect(upstream.credentials.length).toBe(1);
@@ -432,10 +424,6 @@ describe('a connection replaced between the decision and the credential', () => 
   }
 
   it('fails closed when the pinned row has expired and the re-read is wider', async () => {
-    // The one case the stored read cannot serve as the credential: an expired
-    // row is re-read through get(), the accessor that may refresh it. That
-    // result is compared against the decision, and a wider one is refused
-    // rather than issued against.
     const world = await setup({
       service: 'github',
       storedScopes: ['public_repo'],
@@ -443,8 +431,6 @@ describe('a connection replaced between the decision and the credential', () => 
       child: { ...PERMISSIVE, allowedScopes: ['github.read'] },
       rootScopes: ['github.read'],
     });
-    // The receipt is minted while the connection is live; the connection then
-    // expires, which is the state in which the hop must re-read to refresh.
     await world.vault.store({
       provider: 'github', userId: 'alice', accessToken: ORIGINAL, scopes: ['public_repo'], expiresAt: new Date(Date.now() - 60_000),
     });
@@ -453,8 +439,6 @@ describe('a connection replaced between the decision and the credential', () => 
 
     expect(snapshotScopes).toEqual(['public_repo']);
     expect(watcher.storedReads).toBe(1);
-    // The expired entry cannot be the credential, so exactly one re-read is
-    // allowed — and its wider result must not become the issued credential.
     expect(watcher.credentialReads).toBe(1);
     expect(watcher.credentialTokens).toEqual([REPLACEMENT]);
 
@@ -482,8 +466,6 @@ describe('a connection replaced between the decision and the credential', () => 
     });
     const network = noNetwork();
     const { response, watcher } = await hopAcrossReplacement(world, ['github.read'], null);
-    // Unchanged behaviour: an expired token that cannot be refreshed is no
-    // credential, and the hop refuses without recording a child.
     expect(response.status, JSON.stringify(response.body)).toBe(404);
     expect(response.body.access_token).toBeUndefined();
     expect(watcher.delegationsRecorded).toBe(0);
@@ -567,8 +549,6 @@ describe('the direct-delegate route decides on the entry it read once', () => {
       return entry;
     }) as Vault['get'];
 
-    // Started now, not when awaited: the barrier below has to be reached while
-    // this call is in flight.
     const inFlight = (async () => await delegateAs(
       app, agent, { service: 'github', user_id: 'alice', appClientId: 'local', scopes: ['github.read'] }, { bearer: BEARER, base: BASE },
     ))();
@@ -584,15 +564,11 @@ describe('the direct-delegate route decides on the entry it read once', () => {
 
     const response = await inFlight;
     expect(response.status, JSON.stringify(response.body)).toBe(200);
-    // The entry already in hand is what the grant and the handle were built
-    // from: one credential read, no second one after the replacement.
     expect(entryRead).toBe(ORIGINAL);
     expect(watcher.credentialReads).toBe(1);
     expect(watcher.credentialTokens).toEqual([ORIGINAL]);
     expect(response.body.scopes).toEqual(['github.read']);
     expect(claimsOf(response.body.receipt).scopes).toEqual(['github.read']);
-    // The only credential this request ever obtained is the narrow one, so the
-    // handle it minted can only carry that token.
     expect(watcher.credentialTokens).toEqual([ORIGINAL]);
     expect(JSON.stringify(response.body)).not.toContain(REPLACEMENT);
     vi.restoreAllMocks();
@@ -617,7 +593,6 @@ describe('/api/v1/use decides a restored handle over the row it loaded its token
     expect(issued.status, JSON.stringify(issued.body)).toBe(200);
     expect(claimedScopes(issued)).toEqual(['github.read']);
 
-    // A restarted server holds no handle for this token and loads it back.
     const restarted = createServer(config(world.dir, 'github'));
     await restarted.vault.init();
     const watcher = watch(restarted.vault);
@@ -642,8 +617,6 @@ describe('/api/v1/use decides a restored handle over the row it loaded its token
       void reached.then(() => resolve('reached'));
       setTimeout(() => resolve('timeout'), 5000);
     }), 'the restore reached its credential read').toBe('reached');
-    // The connection is widened while the restored handle is paused inside the
-    // read its token comes from.
     await restarted.vault.store({
       provider: 'github', userId: 'alice', accessToken: REPLACEMENT, scopes: ['repo'], expiresAt: new Date(Date.now() + 3_600_000),
     });
@@ -677,7 +650,6 @@ describe('/api/v1/use sends the token its handle holds', () => {
     });
     const after = await upstreamCredential(world, issued.body.access_token);
     expect(after.response.status, JSON.stringify(after.response.body)).toBe(200);
-    // The handle carries the token minted for it; a reconnect cannot widen it.
     expect(after.credentials[0]).toBe(digest(`Bearer ${ORIGINAL}`));
     expect(after.credentials[0]).not.toBe(digest(`Bearer ${REPLACEMENT}`));
     vi.restoreAllMocks();

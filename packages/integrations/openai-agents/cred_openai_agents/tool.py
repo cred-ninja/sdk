@@ -46,12 +46,6 @@ def _identity_kwargs(agent_identity: Any) -> dict[str, Any]:
     return {"agent_identity": agent_identity} if agent_identity is not None else {}
 
 
-# ── Delegation token store ────────────────────────────────────────────────────
-#
-# The model only ever sees ``delegation_id``. The Delegation Token that
-# ``cred_use`` needs stays in this in-process mapping (delegation_id ->
-# (token, expiry)), populated by the delegate tool and read by the use tool.
-
 _DELEGATION_TOKENS: dict[str, tuple[str, float, str, str, Optional[str]]] = {}
 
 
@@ -111,7 +105,6 @@ def _expiry_epoch(result: Any) -> float:
     return time.time() + (expires_in if isinstance(expires_in, (int, float)) else 0)
 from cred.exceptions import ConsentRequiredError
 
-# JSON schema for the tool's input parameters
 _PARAMS_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -199,7 +192,6 @@ def cred_delegate_tool(
         service: str = args["service"]
         scopes: Optional[list[str]] = args.get("scopes") or None
 
-        # Cred SDK is sync — run in thread pool to avoid blocking event loop
         if token_format == "handle":
             result = await asyncio.to_thread(
                 cred.delegate_handle,
@@ -256,7 +248,7 @@ def cred_delegate_tool(
         description=description,
         params_json_schema=_PARAMS_SCHEMA,
         on_invoke_tool=on_invoke_tool,
-        strict_json_schema=False,  # allow scopes to be omitted at agent discretion
+        strict_json_schema=False,
     )
 
 

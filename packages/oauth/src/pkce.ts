@@ -16,8 +16,6 @@ export function generateVerifier(length: number = 64): string {
     throw new RangeError(`PKCE verifier length must be between 43 and 128, got ${length}`);
   }
 
-  // Generate enough random bytes then base64url encode
-  // base64url is ~4/3 of the byte count, so generate enough
   const byteLength = Math.ceil(length * 3 / 4) + 4;
   const raw = randomBytes(byteLength)
     .toString('base64')

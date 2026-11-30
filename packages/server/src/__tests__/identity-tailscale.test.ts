@@ -193,7 +193,6 @@ describe('tailscale listener: happy path', () => {
   it('creates the listener socket mode 0600 and replaces a stale Cred-owned socket', async () => {
     const dir = tmpDir();
     const p = path.join(dir, 'ts.sock');
-    // A process killed while listening leaves its socket file behind.
     spawnSync(process.execPath, [
       '-e',
       `require('net').createServer().listen(${JSON.stringify(p)}, () => process.kill(process.pid, 'SIGKILL'))`,
@@ -212,7 +211,6 @@ describe('tailscale listener: socket rule', () => {
     expect(bad.l.disabledReason).toMatch(/listener directory .* writable by others/);
     expect(await send(via(bad.cfg))).toEqual({ refusal: 'source_disabled' });
     expect(bad.api.seen).toHaveLength(0);
-    // Control: the same request through a passing socket succeeds.
     const good = await start({}, bad.api);
     expect((await send(via(good.cfg))).identity).toMatchObject({ subject: 'tailscale:node:nAbC123CNTRL' });
   });
@@ -270,7 +268,6 @@ describe('tailscale listener: socket rule', () => {
     expect(l.enabled).toBe(false);
     expect(l.disabledReason).toMatch(/LocalAPI directory .* writable by others/);
     expect((await send(via(cfg))).refusal).toBe('source_disabled');
-    // Control.
     fs.chmodSync(api.dir, 0o700);
     expect(checkLocalApiSocket(cfg)).toEqual({ ok: true });
   });
@@ -303,7 +300,6 @@ describe('tailscale listener: not this source', () => {
     const forged = { 'x-forwarded-for': PEER, 'tailscale-user-login': 'admin@example.com' };
     expect(await send({ port: (tcp.address() as AddressInfo).port }, forged)).toEqual({ none: true });
     expect(api.seen).toHaveLength(0);
-    // Control: the same headers on the listener socket resolve through WhoIs.
     expect((await send(via(cfg), forged)).identity).toBeDefined();
   });
 });

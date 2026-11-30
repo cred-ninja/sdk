@@ -178,7 +178,6 @@ function parseCompactJws(token: string, which: 'wit' | 'wpt'): ParsedJws {
   if (!isPlainObject(header) || !isPlainObject(claims)) {
     refuse(`malformed_${which}`, `${which} header or payload is not a JSON object`);
   }
-  // RFC 7515 §4.1.11: no extensions are understood, so any crit must be refused.
   if ('crit' in header) refuse(`${which}_crit`, `${which} header carries crit`);
   return { header, claims, signingInput: Buffer.from(`${h}.${p}`, 'ascii'), signature: Buffer.from(s, 'base64url') };
 }
@@ -228,7 +227,6 @@ export function verifySignature(alg: SigAlg, key: KeyObject, input: Buffer, sig:
   try {
     switch (alg) {
       case 'ES256':
-        // JOSE ECDSA signatures are raw r||s (RFC 7518 §3.4).
         return sig.length === 64 && verify('sha256', input, { key, dsaEncoding: 'ieee-p1363' }, sig);
       case 'ES384':
         return sig.length === 96 && verify('sha384', input, { key, dsaEncoding: 'ieee-p1363' }, sig);
@@ -245,7 +243,6 @@ export function verifySignature(alg: SigAlg, key: KeyObject, input: Buffer, sig:
 }
 
 function sha256Digest(value: string): Buffer {
-  // latin1 keeps the bytes Node decoded from the header; ASCII tokens hash identically.
   return createHash('sha256').update(value, 'latin1').digest();
 }
 
@@ -276,15 +273,11 @@ export function validateWorkloadIdentifier(uri: unknown): WorkloadIdentifier {
   if (typeof uri !== 'string' || uri.length === 0) bad('is not a non-empty string');
   const s = uri as string;
   if (Buffer.byteLength(s, 'utf8') > MAX_IDENTIFIER_BYTES) bad(`exceeds ${MAX_IDENTIFIER_BYTES} bytes`);
-  // RFC 3986 characters only, and every "%" starts a valid pct-encoding.
   if (!/^[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+$/.test(s)) bad('contains characters outside RFC 3986');
   if (/%(?![0-9A-Fa-f]{2})/.test(s)) bad('contains an invalid percent-encoding');
-  // §4.1: "MUST NOT contain a query component, a fragment component".
   if (s.includes('?')) bad('has a query component');
   if (s.includes('#')) bad('has a fragment component');
 
-  // §4.1: absolute URI with a non-empty authority.
-  // Split with string operations, not a backtracking regex (input is untrusted).
   const sep = s.indexOf('://');
   if (sep <= 0) bad('is not an absolute URI with an authority');
   const scheme = s.slice(0, sep);
@@ -294,7 +287,6 @@ export function validateWorkloadIdentifier(uri: unknown): WorkloadIdentifier {
   const authority = slash === -1 ? rest : rest.slice(0, slash);
   const path = slash === -1 ? '' : rest.slice(slash);
   if (authority.length === 0) bad('has an empty authority (trust domain)');
-  // §4.1: "MUST NOT contain ... user information, or a port component".
   if (authority.includes('@')) bad('has user information');
   let host: string;
   if (authority.startsWith('[')) {
@@ -302,14 +294,11 @@ export function validateWorkloadIdentifier(uri: unknown): WorkloadIdentifier {
     host = authority;
   } else {
     if (authority.includes(':')) bad('has a port component');
-    // §4.3: A-labels only; percent-encoded or other non-LDH hosts are refused.
     if (!/^[A-Za-z0-9.-]+$/.test(authority)) bad('has a trust domain that is not a DNS name or IP literal');
     host = authority;
   }
 
-  // §4.1: non-empty path.
   if (path.length <= 1) bad('has an empty path');
-  // §4.1: no "." or ".." segment, literally or after decoding percent-encoded unreserved characters.
   const segments = path.slice(1).split('/');
   for (const seg of segments) {
     const decoded = normalizePct(seg);
@@ -375,7 +364,6 @@ export function verifyWit(token: string, cfg: WimseVerifyConfig): VerifiedWit {
   const { header, claims, signingInput, signature } = parseCompactJws(token, 'wit');
 
   if (!typIs(header.typ, 'wit+jwt')) refuse('wit_type', 'wit typ is not wit+jwt');
-  // §5.1: asymmetric signature algorithm, never none; HS* refused explicitly.
   if (typeof header.alg !== 'string' || header.alg === 'none' || /^HS/i.test(header.alg)) {
     refuse('wit_alg', 'wit alg is none, symmetric, or missing');
   }
@@ -384,22 +372,17 @@ export function verifyWit(token: string, cfg: WimseVerifyConfig): VerifiedWit {
   for (const h of EMBEDDED_KEY_HEADERS) {
     if (h in header) refuse('wit_embedded_key', `wit header carries ${h}`);
   }
-  // §3: kid selects among the trust domain's keys; with no single-key policy here, kid is required.
   if (typeof header.kid !== 'string' || header.kid.length === 0) refuse('wit_kid', 'wit kid missing');
 
-  // §5.1.3: sub is one Workload Identifier; its trust domain selects the anchors.
   const id = validateWorkloadIdentifier(claims.sub);
   const anchors = c.trustDomains.get(id.trustDomain);
   if (!anchors) refuse('untrusted_trust_domain', 'wit sub trust domain is not configured');
-  // §3: "A credential MUST be validated only against the anchors bound to the
-  // trust domain named in its Workload Identifier."
   const anchor = (anchors as TrustAnchorKeys).get(header.kid as string);
   if (!anchor) refuse('unknown_kid', 'wit kid is not among the trust domain anchors');
   if (anchor!.alg !== undefined && sigAlg(anchor!.alg) !== alg) refuse('wit_alg', 'wit alg differs from anchor alg');
   if (!keyFitsAlg(anchor!.key, alg!)) refuse('wit_alg', 'wit alg does not fit the anchor key type');
   if (!verifySignature(alg!, anchor!.key, signingInput, signature)) refuse('wit_signature', 'wit signature invalid');
 
-  // Time checks (§5.1 exp; §9.3.1 lifetime).
   const exp = claims.exp;
   if (typeof exp !== 'number' || !Number.isFinite(exp)) refuse('wit_exp', 'wit exp missing');
   if ((exp as number) + c.clockSkewSec <= now) refuse('wit_expired', 'wit exp has passed');
@@ -439,23 +422,18 @@ export function verifyWpt(token: string, wit: VerifiedWit, req: IdentityRequest,
   const { header, claims, signingInput, signature } = parseCompactJws(token, 'wpt');
 
   if (!typIs(header.typ, 'wpt+jwt')) refuse('wpt_type', 'wpt typ is not wpt+jwt');
-  // §2: "The value MUST match the alg value of the jwk in the cnf claim of the WIT."
-  // "EdDSA" and "Ed25519" name the same algorithm for an Ed25519 key.
   const alg = sigAlg(header.alg);
   const cnfAlg = sigAlg(wit.cnfAlg);
   if (typeof header.alg !== 'string' || !alg || alg !== cnfAlg) refuse('wpt_alg_mismatch', 'wpt alg does not match cnf.jwk.alg');
   if (!keyFitsAlg(wit.cnfKey, alg!)) refuse('wpt_alg_mismatch', 'wpt alg does not fit the cnf key');
-  // §2: "The WPT signature is valid using the public key from the confirmation claim of the WIT."
   if (!verifySignature(alg!, wit.cnfKey, signingInput, signature)) refuse('wpt_signature', 'wpt signature invalid');
 
-  // §2 / §3.1.7: aud compared to the configured target URI, never to Host.
   const aud = Array.isArray(claims.aud) && claims.aud.length === 1 ? claims.aud[0] : claims.aud;
   if (typeof aud !== 'string' || aud !== req.targetUri) refuse('wpt_audience', 'wpt aud does not match the target URI');
 
   const exp = claims.exp;
   if (typeof exp !== 'number' || !Number.isFinite(exp)) refuse('wpt_exp', 'wpt exp missing');
   if ((exp as number) + c.clockSkewSec <= now) refuse('wpt_expired', 'wpt exp has passed');
-  // §2: "WPTs with an expiration time unreasonably far in the future SHOULD be rejected."
   if ((exp as number) - now > c.maxWptLifetimeSec + c.clockSkewSec) refuse('wpt_lifetime', 'wpt exp is too far in the future');
   const nbf = optionalTime(claims, 'nbf', 'wpt');
   if (nbf !== undefined && nbf > now + c.clockSkewSec) refuse('wpt_not_yet_valid', 'wpt nbf is in the future');
@@ -467,10 +445,8 @@ export function verifyWpt(token: string, wit: VerifiedWit, req: IdentityRequest,
     refuse('wpt_jti', `wpt jti missing or not ${MIN_JTI_LENGTH}..${MAX_JTI_LENGTH} characters`);
   }
 
-  // §2 wth: SHA-256 of the ASCII WIT value.
   if (!hashMatches(claims.wth, sha256Digest(wit.token))) refuse('wpt_wth', 'wpt wth does not match the wit');
 
-  // §2 tth: mandatory when a Txn-Token is in the request.
   const txn = singleHeader(req, 'txn-token');
   if (txn !== undefined) {
     if (claims.tth === undefined) refuse('wpt_tth_missing', 'txn-token present but wpt has no tth');
@@ -479,8 +455,6 @@ export function verifyWpt(token: string, wit: VerifiedWit, req: IdentityRequest,
     refuse('wpt_tth_unexpected', 'wpt tth present but request has no txn-token');
   }
 
-  // §2 oth: each key a lower-case header name present once in the request;
-  // value = hash of the trimmed header value. Any entry not understood fails.
   if (claims.oth !== undefined) {
     if (!isPlainObject(claims.oth)) refuse('wpt_oth', 'wpt oth is not an object');
     for (const [name, hash] of Object.entries(claims.oth as Record<string, unknown>)) {
@@ -505,7 +479,6 @@ export function createWimseIdentitySource(config: WimseSourceConfig): ExternalId
   for (const td of Object.keys(config.trustDomains)) {
     if (!/^([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])$/.test(td)) throw new Error(`wimse: invalid trust domain "${td}"`);
   }
-  // Validates numbers once at construction, so a bad config fails at startup.
   const resolved = resolveConfig(config);
   const verifyCfg: WimseVerifyConfig = { ...config, now: resolved.now };
 
@@ -519,15 +492,11 @@ export function createWimseIdentitySource(config: WimseSourceConfig): ExternalId
       }
 
       const auth = req.headers['authorization'];
-      // Node keeps only the first Authorization field; count the raw ones
-      // (wpt-02 §2.2: a sender MUST NOT generate more than one). On the
-      // HTTP-signature path a second field would escape signature coverage.
       let authFields = 0;
       if (req.rawHeaders) {
         for (let i = 0; i < req.rawHeaders.length; i += 2) if (req.rawHeaders[i].toLowerCase() === 'authorization') authFields++;
       }
       const wptScheme = typeof auth === 'string' && /^wpt +/i.test(auth.trim());
-      // Throws (proof 'http-sig') on a malformed or duplicated WIMSE signature.
       const tagged = selectWimseSignature(req.headers) !== null;
       if (wptScheme && tagged) refuse('proof_ambiguous', 'both a WPT and a WIMSE HTTP signature');
       if (tagged) {
@@ -537,8 +506,6 @@ export function createWimseIdentitySource(config: WimseSourceConfig): ExternalId
         return identity;
       }
 
-      // wpt-02 §2.2: exactly one Authorization field using the WPT scheme;
-      // a WIT alone, or with a Bearer token, is not accepted.
       if (Array.isArray(auth)) refuse('proof_required', 'more than one authorization header');
       if (authFields > 1) refuse('proof_required', 'more than one authorization header');
       if (typeof auth !== 'string') refuse('proof_required', 'no authorization header with the WPT scheme');
@@ -550,9 +517,6 @@ export function createWimseIdentitySource(config: WimseSourceConfig): ExternalId
       const wit = verifyWit(rawWit as string, verifyCfg);
       const wpt = verifyWpt(wptToken, wit, req, verifyCfg);
 
-      // Recorded only after both signatures and all claims pass, so a forged
-      // proof cannot burn a legitimate jti (wpt-02 §3.1.4). The entry lives
-      // until exp + skew: that is how long verifyWpt would still accept it.
       const replayUntil = wpt.exp + resolved.clockSkewSec;
       if (!config.replay.checkAndRecord(`wpt:${JSON.stringify([wit.trustDomain, wit.subject, wpt.jti])}`, replayUntil, resolved.now())) {
         refuse('replay', 'wpt jti already used');
@@ -573,9 +537,6 @@ export function createWimseIdentitySource(config: WimseSourceConfig): ExternalId
   /** The cross-instance replay check, after every local check has passed. Fails closed. */
   async function checkShared(key: string, until: number, proof: 'wpt' | 'http-sig'): Promise<void> {
     if (!config.sharedReplay) return;
-    // A relative lifetime, so the store's clock never decides it. One more
-    // skew of margin covers a replica whose clock lags this one's: it would
-    // still accept the value until then.
     const ttlSeconds = Math.max(1, until - resolved.now() + resolved.clockSkewSec);
     const timeoutMs = config.sharedReplayTimeoutMs ?? 1000;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -597,7 +558,6 @@ export function createWimseIdentitySource(config: WimseSourceConfig): ExternalId
     const fail = (code: string, detail: string): never => {
       throw new IdentityRefusal('wimse', code, detail, 'http-sig');
     };
-    // The digest is computed over the bytes as sent; a decoded body is not them.
     const encoding = req.headers['content-encoding'];
     if (encoding !== undefined && String(encoding).trim().toLowerCase() !== 'identity') fail('content_encoding', 'content-encoding is not supported with HTTP signatures');
     if (req.hasBody && req.body === undefined) fail('body_not_captured', 'request body was not available for Content-Digest');

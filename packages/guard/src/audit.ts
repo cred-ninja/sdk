@@ -11,8 +11,6 @@ import type { GuardContext, GuardDecision, GuardAuditEvent } from './types.js';
  * Compatible with the existing Ed25519 audit receipt chain.
  */
 export function buildAuditEvent(ctx: GuardContext, decision: GuardDecision): GuardAuditEvent {
-  // `code` and `link` are spread in only when present, so events for calls
-  // that involve neither keep exactly their previous shape.
   return {
     type: 'guard.decision',
     timestamp: ctx.timestamp,

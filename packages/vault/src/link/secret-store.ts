@@ -4,12 +4,6 @@ import { CredVault, isGenuineCredVault } from '../vault.js';
 import { linkStagedVaultUserId, linkVaultUserId } from './vault-ids.js';
 import { LINK_VAULT_ACCESS } from './vault-access.js';
 
-/*
- * CredVault's own methods, captured when this module loads. The secret store
- * always calls these on a genuine CredVault, so the LINK_VAULT_ACCESS symbol
- * is only ever handed to CredVault's code: never to a Proxy, a look-alike, a
- * subclass override, or a method replaced on the instance or prototype later.
- */
 const vaultGetStored = CredVault.prototype.getStored;
 const vaultStore = CredVault.prototype.store;
 const vaultDelete = CredVault.prototype.delete;
@@ -92,7 +86,6 @@ export class VaultLinkSecretStore implements LinkSecretStore {
     if (!options || !options.store) {
       throw new TypeError('VaultLinkSecretStore needs { vault, store }');
     }
-    // instanceof alone accepts a Proxy around a real vault; the brand check does not.
     if (!(options.vault instanceof CredVault) || !isGenuineCredVault(options.vault)) {
       throw new TypeError('VaultLinkSecretStore needs a genuine CredVault instance');
     }
@@ -106,7 +99,6 @@ export class VaultLinkSecretStore implements LinkSecretStore {
     const tx = await this.store.getTransaction(tid);
     if (!tx) throw new Error('VaultLinkSecretStore.putStaged: unknown transaction');
     if (!tx.provider) throw new Error('VaultLinkSecretStore.putStaged: transaction has no provider yet');
-    // Replace any earlier staged set, including one under a different provider.
     for (const p of LINK_PROVIDERS) {
       if (p !== tx.provider) await vaultDelete.call(this.vault, { provider: p, userId }, LINK_VAULT_ACCESS);
     }

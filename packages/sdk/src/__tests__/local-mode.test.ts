@@ -6,7 +6,6 @@ import { Cred, CredError } from '../index';
  * to test the SDK's local delegation path without real vault I/O.
  */
 
-// Shared mock state — must be declared before vi.mock (hoisted)
 const mockVault = {
   init: vi.fn().mockResolvedValue(undefined),
   get: vi.fn(),
@@ -23,12 +22,9 @@ const mockCreateAdapter = vi.fn().mockReturnValue({
   refreshAccessToken: vi.fn(),
 });
 
-// Track constructor calls
 const vaultConstructorCalls: unknown[] = [];
 
 vi.mock('@credninja/vault', () => {
-  // This class uses the shared mockVault object from outer scope
-  // (vi.mock is hoisted but has access to outer-scope vars declared before it)
   return {
     CredVault: class MockCredVault {
       constructor(opts: unknown) {
@@ -114,14 +110,12 @@ describe('Local mode delegate()', () => {
 
     await local.delegate({ service: 'google', userId: 'u1' });
 
-    // Verify vault.get was called with adapter and credentials
     expect(mockVault.get).toHaveBeenCalledWith(expect.objectContaining({
       provider: 'google',
       userId: 'u1',
       clientId: 'gid',
       clientSecret: 'gsec',
     }));
-    // adapter should be defined (from createAdapter)
     expect(mockVault.get.mock.calls[0][0].adapter).toBeDefined();
     expect(mockCreateAdapter).toHaveBeenCalledWith('google');
   });
@@ -342,7 +336,7 @@ describe('Local mode delegate()', () => {
     );
   });
   it('works without provider config (no auto-refresh)', async () => {
-    const local = makeLocalCred({}); // no providers configured
+    const local = makeLocalCred({});
 
     mockVault.get.mockResolvedValue({
       provider: 'custom-api',
@@ -356,7 +350,6 @@ describe('Local mode delegate()', () => {
     const result = await local.delegate({ service: 'custom-api', userId: 'u1' });
     expect(result.accessToken).toBe('static-token');
 
-    // Adapter should NOT have been requested since no provider config
     expect(mockCreateAdapter).not.toHaveBeenCalled();
     expect(mockVault.get).toHaveBeenCalledWith(expect.objectContaining({
       adapter: undefined,
@@ -509,7 +502,6 @@ describe('Local mode TTL enforcement', () => {
       provider: 'custom',
       userId: 'u1',
       accessToken: 'static-token',
-      // No expiresAt
       scopes: [],
       createdAt: new Date(),
       updatedAt: new Date(),
@@ -518,15 +510,13 @@ describe('Local mode TTL enforcement', () => {
     const result = await local.delegate({ service: 'custom', userId: 'u1' });
     expect(result.expiresIn).toBe(900);
     expect(result.expiresAt).toBeInstanceOf(Date);
-    // Should be approximately 15 minutes from now
     const expectedMs = Date.now() + 900 * 1000;
     expect(Math.abs(result.expiresAt.getTime() - expectedMs)).toBeLessThan(1000);
   });
 
   it('throws token_expired when vault returns null (expired) and no refresh possible', async () => {
-    const local = makeLocalCred({}); // no providers = no refresh
+    const local = makeLocalCred({});
 
-    // Vault returns null for expired entries
     mockVault.get.mockResolvedValue(null);
 
     await expect(

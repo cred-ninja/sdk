@@ -21,7 +21,6 @@ describe('TimeWindowPolicy', () => {
         timezone: 'UTC',
       });
 
-      // 10:00 UTC
       const result = policy.evaluate(makeContext({
         timestamp: '2024-01-15T10:00:00Z',
       }));
@@ -35,7 +34,6 @@ describe('TimeWindowPolicy', () => {
         timezone: 'UTC',
       });
 
-      // 9:00 UTC
       const result = policy.evaluate(makeContext({
         timestamp: '2024-01-15T09:00:00Z',
       }));
@@ -49,7 +47,6 @@ describe('TimeWindowPolicy', () => {
         timezone: 'UTC',
       });
 
-      // 17:00 UTC
       const result = policy.evaluate(makeContext({
         timestamp: '2024-01-15T17:00:00Z',
       }));
@@ -63,7 +60,6 @@ describe('TimeWindowPolicy', () => {
         timezone: 'UTC',
       });
 
-      // 8:00 UTC
       const result = policy.evaluate(makeContext({
         timestamp: '2024-01-15T08:00:00Z',
       }));
@@ -80,13 +76,11 @@ describe('TimeWindowPolicy', () => {
         timezone: 'UTC',
       });
 
-      // 23:00 UTC
       const result1 = policy.evaluate(makeContext({
         timestamp: '2024-01-15T23:00:00Z',
       }));
       expect(result1.decision).toBe('ALLOW');
 
-      // 02:00 UTC
       const result2 = policy.evaluate(makeContext({
         timestamp: '2024-01-15T02:00:00Z',
       }));
@@ -99,7 +93,6 @@ describe('TimeWindowPolicy', () => {
         timezone: 'UTC',
       });
 
-      // 12:00 UTC (noon)
       const result = policy.evaluate(makeContext({
         timestamp: '2024-01-15T12:00:00Z',
       }));
@@ -112,13 +105,12 @@ describe('TimeWindowPolicy', () => {
     it('allows on allowed days', () => {
       const policy = new TimeWindowPolicy({
         allowedHours: { start: 0, end: 24 },
-        allowedDays: [1, 2, 3, 4, 5], // Mon-Fri
+        allowedDays: [1, 2, 3, 4, 5],
         timezone: 'UTC',
       });
 
-      // Monday
       const result = policy.evaluate(makeContext({
-        timestamp: '2024-01-15T12:00:00Z', // Monday
+        timestamp: '2024-01-15T12:00:00Z',
       }));
 
       expect(result.decision).toBe('ALLOW');
@@ -127,13 +119,12 @@ describe('TimeWindowPolicy', () => {
     it('denies on disallowed days', () => {
       const policy = new TimeWindowPolicy({
         allowedHours: { start: 0, end: 24 },
-        allowedDays: [1, 2, 3, 4, 5], // Mon-Fri
+        allowedDays: [1, 2, 3, 4, 5],
         timezone: 'UTC',
       });
 
-      // Saturday (Jan 13, 2024)
       const result = policy.evaluate(makeContext({
-        timestamp: '2024-01-13T12:00:00Z', // Saturday
+        timestamp: '2024-01-13T12:00:00Z',
       }));
 
       expect(result.decision).toBe('DENY');
@@ -146,9 +137,8 @@ describe('TimeWindowPolicy', () => {
         timezone: 'UTC',
       });
 
-      // Sunday
       const result = policy.evaluate(makeContext({
-        timestamp: '2024-01-14T12:00:00Z', // Sunday
+        timestamp: '2024-01-14T12:00:00Z',
       }));
 
       expect(result.decision).toBe('ALLOW');
@@ -162,7 +152,6 @@ describe('TimeWindowPolicy', () => {
         timezone: 'America/New_York',
       });
 
-      // 14:00 UTC = 9:00 EST (in window)
       const result = policy.evaluate(makeContext({
         timestamp: '2024-01-15T14:00:00Z',
       }));
@@ -175,7 +164,6 @@ describe('TimeWindowPolicy', () => {
         allowedHours: { start: 9, end: 17 },
       });
 
-      // 10:00 UTC
       const result = policy.evaluate(makeContext({
         timestamp: '2024-01-15T10:00:00Z',
       }));
@@ -189,7 +177,6 @@ describe('TimeWindowPolicy', () => {
         timezone: 'Invalid/Timezone',
       });
 
-      // Should not throw, falls back to UTC
       const result = policy.evaluate(makeContext({
         timestamp: '2024-01-15T10:00:00Z',
       }));
@@ -234,7 +221,6 @@ describe('TimeWindowPolicy', () => {
         allowedDays: [],
       });
 
-      // Empty array means all days allowed (default behavior)
       const result = policy.evaluate(makeContext({
         timestamp: '2024-01-15T12:00:00Z',
       }));

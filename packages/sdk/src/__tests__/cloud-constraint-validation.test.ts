@@ -18,7 +18,6 @@ it.each(['delegate', 'delegateHandle', 'subDelegate', 'subDelegateHandle', 'tofu
       await expect(cred[method]({
         service: 'github', userId: 'owner', appClientId: 'local', agentDid: 'did:key:child', parentReceipt: 'fixture',
         constraints: [{ key: 'x', future: value }], fingerprint: 'fixture',
-        // Invalid signing material ensures validation must precede either signing path.
         privateKeyBytes: new Uint8Array(0), delegatorIdentity: { did: 'did:key:root', privateKey: new Uint8Array(0) },
       })).rejects.toMatchObject({ code: 'invalid_constraints' });
     }

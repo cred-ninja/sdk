@@ -34,7 +34,7 @@ describe('SQLiteAuditBackend', () => {
   });
 
   it('initializes without errors', () => {
-    expect(true).toBe(true); // init called in beforeEach
+    expect(true).toBe(true);
   });
 
   it('writes and reads an event', () => {
@@ -193,7 +193,6 @@ describe('SQLiteAuditBackend', () => {
     const event = makeEvent({ id: 'evt_dup' });
     expect(() => {
       backend.write(event);
-      // SQLite PRIMARY KEY constraint will throw on duplicate — expected fail-closed behavior
     }).not.toThrow();
   });
 });

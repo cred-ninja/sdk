@@ -5,15 +5,14 @@ describe('countItems', () => {
   it('counts listings under any member name, nested through objects', () => {
     expect(countItems([1, 2, 3], true)).toBe(3);
     expect(countItems({ files: [1, 2] }, true)).toBe(2);
-    expect(countItems({ messages: [1, 2, 3, 4], nextPageToken: 'x' }, true)).toBe(4); // Gmail
-    expect(countItems({ ok: true, messages: [1, 2] }, true)).toBe(2); // Slack
-    expect(countItems({ data: { issues: { nodes: [1, 2, 3] } } }, true)).toBe(3); // GraphQL
-    expect(countItems({ changes: [1], newStartPageToken: 't' }, true)).toBe(1); // Drive changes
+    expect(countItems({ messages: [1, 2, 3, 4], nextPageToken: 'x' }, true)).toBe(4);
+    expect(countItems({ ok: true, messages: [1, 2] }, true)).toBe(2);
+    expect(countItems({ data: { issues: { nodes: [1, 2, 3] } } }, true)).toBe(3);
+    expect(countItems({ changes: [1], newStartPageToken: 't' }, true)).toBe(1);
   });
 
   it('counts a listing wrapped inside a record, failing closed on nested lists', () => {
     expect(countItems([{ records: Array.from({ length: 50 }, (_, i) => i) }], true)).toBe(50);
-    // Records' own small arrays can only raise the count, never lower it.
     expect(countItems([{ labels: [1, 2, 3] }, { labels: [4] }], true)).toBe(3);
     expect(countItems(Array.from({ length: 10 }, () => ({ labels: [1] })), true)).toBe(10);
   });

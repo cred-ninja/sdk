@@ -1,4 +1,3 @@
-// Found by running the developer journey against the branch.
 import { describe, it, expect, vi, afterAll, afterEach } from 'vitest';
 import fs from 'fs';
 import os from 'os';

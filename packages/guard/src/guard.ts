@@ -33,7 +33,6 @@ export class CredGuard {
     let effectiveScopes = [...ctx.requestedScopes];
     let deniedBy: PolicyResult | undefined;
 
-    // No policies = ALLOW (opt-in guardrails)
     if (this.policies.length === 0) {
       const decision: GuardDecision = {
         allowed: true,
@@ -45,7 +44,6 @@ export class CredGuard {
       return decision;
     }
 
-    // Evaluate policies in order
     for (const policy of this.policies) {
       const policyStart = performance.now();
       let result: PolicyResult;
@@ -58,7 +56,6 @@ export class CredGuard {
         result = evalResult instanceof Promise ? await evalResult : evalResult;
         result.durationMs = performance.now() - policyStart;
       } catch (error) {
-        // Handle policy errors based on config
         const errorMessage = error instanceof Error ? error.message : String(error);
 
         if (this.onError === 'allow') {
@@ -69,7 +66,6 @@ export class CredGuard {
             durationMs: performance.now() - policyStart,
           };
         } else {
-          // 'deny' or 'log-and-deny'
           if (this.onError === 'log-and-deny') {
             console.error(`[guard] Policy "${policy.name}" threw:`, error);
           }
@@ -82,7 +78,6 @@ export class CredGuard {
         }
       }
 
-      // Validate result - invalid results are treated as DENY (fail-closed)
       if (!this.isValidResult(result)) {
         result = {
           decision: 'DENY',
@@ -94,12 +89,10 @@ export class CredGuard {
 
       results.push(result);
 
-      // Handle scope narrowing
       if (result.narrowedScopes) {
         effectiveScopes = result.narrowedScopes;
       }
 
-      // First DENY short-circuits
       if (result.decision === 'DENY') {
         deniedBy = result;
         break;

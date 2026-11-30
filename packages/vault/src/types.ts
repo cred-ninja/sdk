@@ -82,8 +82,6 @@ export type UpdatePermissionInput = Partial<
   Omit<Permission, 'id' | 'agentId' | 'connectionId' | 'createdBy' | 'createdAt' | 'updatedAt'>
 >;
 
-// Delegation validation types live in @credninja/attenuation; re-exported so
-// existing imports from '@credninja/vault' keep working.
 export type {
   DelegationAuthority,
   DelegationValidationPermission,
@@ -162,11 +160,11 @@ export interface StoredRow {
   refreshTokenEnc?: string;
   refreshTokenIv?: string;
   refreshTokenTag?: string;
-  expiresAt?: string; // ISO string
-  scopes?: string; // JSON array string
+  expiresAt?: string;
+  scopes?: string;
   instanceUrl?: string;
-  createdAt: string; // ISO string
-  updatedAt: string; // ISO string
+  createdAt: string;
+  updatedAt: string;
 }
 
 /**
@@ -216,8 +214,6 @@ export interface EncryptedPayload {
   tag: string;
 }
 
-// ── Agent records ───────────────────────────────────────────────────────────
-
 export type AgentStatus = 'active' | 'suspended' | 'revoked';
 
 export interface AgentRecord {
@@ -247,8 +243,6 @@ export interface AgentRow {
   lastSeenAt: string | null;
   revokedAt: string | null;
 }
-
-// ── Rotation records ─────────────────────────────────────────────────────────
 
 export type RotationStrategy = 'dual_active' | 'single_swap' | 'ephemeral' | 'oauth_refresh';
 export type RotationState = 'idle' | 'pending' | 'testing' | 'promoting' | 'failed' | 'rolling_back';

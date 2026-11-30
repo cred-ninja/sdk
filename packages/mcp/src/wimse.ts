@@ -70,7 +70,6 @@ export function loadWimseWorkload(config: CredMcpWimseConfig): WimseWorkload {
     throw err;
   }
   const signRequest = createWimseHttpSigner({
-    // Rate limits key on the startup sub, so a rotated WIT must keep it.
     wit: () => {
       const wit = readTokenFile(config.witFile, 'WIT');
       let current: string | undefined;

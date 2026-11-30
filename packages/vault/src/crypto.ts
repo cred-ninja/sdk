@@ -3,7 +3,7 @@ import type { EncryptedPayload } from './types.js';
 
 const ALGORITHM = 'aes-256-gcm';
 const PBKDF2_ITERATIONS = 100_000;
-const KEY_LENGTH = 32; // 256 bits
+const KEY_LENGTH = 32;
 const DIGEST = 'sha256';
 
 /**

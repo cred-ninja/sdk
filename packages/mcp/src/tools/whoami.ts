@@ -148,12 +148,6 @@ export async function handleWhoami(
       }
     }
 
-    // Best-effort "effective scopes": the union of allowedScopes across every
-    // Permission record for this agent. Cloud-mode-only (listPermissions
-    // throws in local mode) and requires selfAgentId to be configured, so
-    // this silently omits rather than errors when either is unavailable —
-    // there's no single, always-available "current effective scopes" source
-    // outside of an actual delegation context (see U10's note in the plan).
     if (context.cred && context.selfAgentId) {
       try {
         const permissions = await context.cred.listPermissions(context.selfAgentId);

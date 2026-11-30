@@ -159,7 +159,6 @@ describe('Delegation Token exercise', () => {
       .send({ delegation_id: minted.body.delegation_id, url: USERINFO, method: 'GET' });
     expect(res.status).toBe(401);
     expect(res.body.error).toBe('invalid_token');
-    // RFC 6750 Section 3.1: no token was presented, so the challenge carries no error code.
     expect(res.headers['www-authenticate']).toMatch(/^DPoP algs=/);
   });
 
@@ -254,7 +253,6 @@ describe('Delegation Token sub-delegation', () => {
   it('never lets a redeemed child outlive its parent, even after the provider token is refreshed', async () => {
     const [root, child] = [await generateAgentIdentity(), await generateAgentIdentity()];
     const { app, vault } = await setup([child]);
-    // A provider token expiring in 2 minutes caps the parent at 2 minutes.
     await vault.store({
       provider: 'google', userId: 'alice', accessToken: 'ya29.short',
       expiresAt: new Date(Date.now() + 120 * 1000), scopes: ['openid', 'email'],
@@ -267,7 +265,6 @@ describe('Delegation Token sub-delegation', () => {
       agent_did: child.did, service: 'google', user_id: 'alice', scopes: ['openid'], exchange: 'grant',
     });
     expect(authorized.status).toBe(200);
-    // The provider token is refreshed before the child redeems the grant.
     await vault.store({
       provider: 'google', userId: 'alice', accessToken: 'ya29.refreshed',
       expiresAt: new Date(Date.now() + 3600 * 1000), scopes: ['openid', 'email'],
@@ -303,7 +300,6 @@ describe('Delegation Token sub-delegation', () => {
     });
     expect(exchanged.status).toBe(200);
     expect(exchanged.body.token_type).toBe('DPoP');
-    // Never past the parent: the child was bounded at authorization.
     expect(claimsOf(exchanged.body.access_token).exp).toBeLessThanOrEqual(claimsOf(parent.body.access_token).exp);
     expect(exchanged.body.issued_token_type).toBe('urn:ietf:params:oauth:token-type:access_token');
     expect(claimsOf(exchanged.body.access_token)).toMatchObject({ jti: authorized.body.delegation_id, client_id: child.did });

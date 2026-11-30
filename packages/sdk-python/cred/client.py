@@ -265,8 +265,6 @@ class _CredBase:
         except Exception:
             pass
 
-        # RFC 9457 problem details (the WIMSE signature failures): the code is the
-        # type URI's fragment or last path segment, the message its title/detail.
         problem_type = body.get("type") if "error" not in body else None
         if isinstance(problem_type, str) and problem_type:
             code = problem_type.rsplit("#", 1)[-1].rstrip("/").rsplit("/", 1)[-1] or "unknown"
@@ -344,7 +342,6 @@ class Cred(_CredBase):
         body: dict[str, Any] = {
             "service": service,
             "user_id": user_id,
-            # delegate() returns the provider token; the server's default is a handle.
             "token_format": "raw",
         }
         if app_client_id:
@@ -495,7 +492,6 @@ class AsyncCred(_CredBase):
         body: dict[str, Any] = {
             "service": service,
             "user_id": user_id,
-            # delegate() returns the provider token; the server's default is a handle.
             "token_format": "raw",
         }
         if app_client_id:

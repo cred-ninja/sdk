@@ -86,8 +86,6 @@ export async function handleDelegate(
       })
       : await context.cred.delegate(request);
 
-    // Store either the local token or the server-side broker handle in the local
-    // cache — never return a raw provider token to the LLM.
     const now = Date.now();
     const expiresIn = result.expiresIn ?? 3600;
     const delegationId = context.tokenCache.store(context.useServerBroker
@@ -129,7 +127,6 @@ export async function handleDelegate(
       ],
     };
   } catch (error) {
-    // Handle consent required — return consent URL, don't throw
     if (error instanceof ConsentRequiredError) {
       return {
         content: [
@@ -141,7 +138,6 @@ export async function handleDelegate(
       };
     }
 
-    // Handle other errors — return a structured error, don't crash
     return toolErrorResult(error);
   }
 }

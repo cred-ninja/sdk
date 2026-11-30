@@ -1,6 +1,3 @@
-// A grant means what it says: every brokered call is classified on the exact
-// URL and method forwarded, against a stubbed upstream, with real Permissions
-// (no opt-outs unless a test is about one).
 import { describe, it, expect, vi, afterAll, afterEach } from 'vitest';
 import fs from 'fs';
 import os from 'os';
@@ -571,7 +568,6 @@ describe('fail closed', () => {
 
   it('a grant that does not cover the call is audited as scope_insufficient', async () => {
     const ctx = await connected('google', ['gmail.readonly'], ['gmail.readonly']);
-    // A body marker long enough that a random DID or id in the event cannot contain it by chance.
     const bodyMarker = 'c3ludGhldGljLWJvZHktbWFya2VyLW5vdC1hdWRpdGVk';
     await expectRefused(ctx, `${GMAIL}/messages/send`, 'POST', { raw: bodyMarker }, 'scope_insufficient');
     const event = ctx.vault.queryAuditEvents({ limit: 50 }).find((e) => e.errorMessage === 'scope_insufficient');
@@ -591,7 +587,6 @@ describe('fail closed', () => {
     ]) {
       await expectRefused(ctx, url, 'POST', { raw: 'eA' }, `URL is not allowed for google with the delegated scopes`, 400);
     }
-    // URL parsing resolves dot segments, %2e included, before any check: the call is judged as what it really is.
     for (const url of [
       'https://gmail.googleapis.com/gmail/v1/users/me/labels/../messages/send',
       'https://gmail.googleapis.com/gmail/v1/users/me/%2e%2e/me/messages/send',
@@ -600,10 +595,8 @@ describe('fail closed', () => {
     ]) {
       await expectRefused(ctx, url, 'POST', { raw: 'eA' }, 'scope_insufficient');
     }
-    // An encoded plain letter is a literal the table will not match, in any position.
     await expectRefused(ctx, 'https://gmail.googleapis.com/gmail/v1/users/me/messages/s%65nd', 'POST', { raw: 'eA' }, 'operation_not_mapped');
     await expectRefused(ctx, 'https://gmail.googleapis.com/gmail/v1/users/me/messages/x%65/trash', 'GET', undefined, 'operation_not_mapped');
-    // A matrix parameter some servers strip cannot hide a segment.
     await expectRefused(ctx, 'https://gmail.googleapis.com/gmail/v1/users/me/messages;x=1/send', 'POST', { raw: 'eA' }, 'operation_not_mapped');
     await expectRefused(ctx, `${GMAIL}/messages/send/`, 'POST', { raw: 'eA' }, 'operation_not_mapped');
   });
@@ -759,7 +752,6 @@ describe('the opt-out', () => {
     await expectAllowed(ctx, `${GMAIL}/messages/send`, 'POST', { raw: 'eA' });
     const event = ctx.vault.queryAuditEvents({ limit: 50 }).find((e) => e.action === 'access' && e.outcome === 'success');
     expect(event?.metadata?.enforcementOptOuts).toEqual(['unclassified_broker_calls']);
-    // The family check still applies: this was never a way out of the URL allowlist.
     await expectRefused(ctx, 'https://www.googleapis.com/drive/v3/files', 'GET', undefined, 'URL is not allowed for google with the delegated scopes', 400);
   });
 

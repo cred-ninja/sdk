@@ -23,10 +23,6 @@ function rec(id: string, parentId: string | null = null, extra: Partial<RecordDe
   return { id, parentId, service: 'google', userId: 'user-1', ...extra };
 }
 
-// root ─┬─ a ─┬─ a1
-//       │     └─ a2
-//       └─ b ─── b1
-// other (unrelated root) ─── o1
 function seedTree(store: { storeDelegation(input: RecordDelegationInput, now: string): unknown }) {
   store.storeDelegation(rec('root', null, { agentDid: 'did:key:z6MkRoot' }), NOW);
   store.storeDelegation(rec('a', 'root', { agentDid: 'did:key:z6MkA', chainDepth: 1 }), NOW);
@@ -71,7 +67,6 @@ describe('collectDelegationSubtree', () => {
   });
 });
 
-// The same behavior is required of both stores, so one suite runs on each.
 const stores: Array<[string, () => { store: SQLiteBackend | MemoryDelegationStore; cleanup: () => void }]> = [
   ['MemoryDelegationStore', () => ({ store: new MemoryDelegationStore(), cleanup: () => {} })],
   ['SQLiteBackend', () => {
@@ -138,7 +133,6 @@ describe.each(stores)('cascading revocation (%s)', (_name, make) => {
     const again = store.revokeDelegationTree({ delegationIds: ['a', 'a'] }, LATER);
     expect(again.revoked).toEqual([]);
 
-    // A wider revocation later only counts what the first one missed.
     const wider = store.revokeDelegationTree({ delegationIds: ['root'] }, LATER);
     expect(wider.revoked.map((r) => r.id).sort()).toEqual(['b', 'b1', 'root']);
   });
@@ -173,8 +167,6 @@ describe.each(stores)('cascading revocation (%s)', (_name, make) => {
   });
 
   it('cascades through children of a parent that was never recorded', () => {
-    // A receipt minted before delegation records existed has no row, but a
-    // child recorded since still points at it.
     store.storeDelegation(rec('child', 'legacy_parent'), NOW);
     const { revoked } = store.revokeDelegationTree({ delegationIds: ['legacy_parent'] }, LATER);
     expect(revoked.map((r) => r.id)).toEqual(['child']);
@@ -182,7 +174,6 @@ describe.each(stores)('cascading revocation (%s)', (_name, make) => {
   });
 
   it('revokes a tree of 1,110 descendants well under 5 seconds', () => {
-    // Fan-out 10 over three levels: 10 + 100 + 1,000 descendants.
     store.storeDelegation(rec('big_root'), NOW);
     let level = ['big_root'];
     for (let depth = 1; depth <= 3; depth++) {
@@ -272,7 +263,6 @@ describe('SQLiteBackend delegation storage', () => {
 
   it('rolls the whole cascade back when a write fails part-way', () => {
     seedTree(backend);
-    // Fail the UPDATE on one descendant: nothing in the subtree may change.
     const raw = new Database(join(dir, 'vault.db'));
     raw.exec(`CREATE TRIGGER fail_b1 BEFORE UPDATE ON vault_delegations WHEN OLD.id = 'b1'
       BEGIN SELECT RAISE(ABORT, 'injected failure'); END`);

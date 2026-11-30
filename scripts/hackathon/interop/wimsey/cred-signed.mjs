@@ -1,7 +1,3 @@
-// Cred -> wimsey: a WIT from Cred's demo issuer and a request signed with
-// Cred's http-signature-08 signer (and a WPT), printed as shell assignments
-// for `wimsey httpsig verify` / `wimsey wpt verify`.
-//   node cred-signed.mjs <dir> <authority> <path> <query> <aud>
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';

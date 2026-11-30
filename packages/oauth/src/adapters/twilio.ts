@@ -15,7 +15,6 @@ export class TwilioAdapter extends BaseServiceAdapter {
   readonly slug = 'twilio';
   readonly authorizationUrl = 'https://login.twilio.com/oauth2/authorize';
   readonly tokenUrl = 'https://login.twilio.com/oauth2/token';
-  // Twilio does not publish a token revocation endpoint
   readonly revocationUrl: string | null = null;
 
   readonly scopeSeparator = ' ';

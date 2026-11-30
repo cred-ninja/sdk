@@ -22,11 +22,7 @@ from cryptography.hazmat.primitives import serialization
 
 from .jcs import canonical_json
 
-# ── Cred Public Key (pinned at build time) ───────────────────────────────────
-
 CRED_PUBLIC_KEY_HEX = "ed50f12caeed3e3054be071c2884fda47752a02b5d98e37dfd79db5fd502699f"
-
-# ── Base58btc alphabet (Bitcoin) ─────────────────────────────────────────────
 
 _BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
@@ -42,14 +38,7 @@ def _encode_base58(data: bytes) -> str:
     return "1" * zeros + "".join(reversed(digits))
 
 
-# ── Ed25519 multicodec prefix ────────────────────────────────────────────────
-
-# did:key multicodec prefix for Ed25519 public keys: 0xed01
-# Encoded as varint: [0xed, 0x01]
 _ED25519_MULTICODEC_PREFIX = bytes([0xED, 0x01])
-
-
-# ── Types ────────────────────────────────────────────────────────────────────
 
 
 @dataclass
@@ -118,16 +107,13 @@ class AgentIdentity:
         did = data["did"]
         private_key_hex = data["private_key_hex"]
 
-        # Validate DID format
         if not did.startswith("did:key:z"):
             raise ValueError("Invalid DID format: must start with did:key:z")
 
-        # Decode private key from hex
         private_key_bytes = bytes.fromhex(private_key_hex)
         if len(private_key_bytes) != 32:
             raise ValueError("Invalid private key: must be 32 bytes")
 
-        # Derive public key from private key using cryptography
         private_key_obj = Ed25519PrivateKey.from_private_bytes(private_key_bytes)
         public_key_obj = private_key_obj.public_key()
         public_key_bytes = public_key_obj.public_bytes(
@@ -135,7 +121,6 @@ class AgentIdentity:
             format=serialization.PublicFormat.Raw,
         )
 
-        # Verify DID matches derived public key
         derived_did = _public_key_to_did(public_key_bytes)
         if derived_did != did:
             raise ValueError("DID does not match derived public key")
@@ -145,9 +130,7 @@ class AgentIdentity:
 
 def _public_key_to_did(public_key: bytes) -> str:
     """Convert raw Ed25519 public key to did:key format."""
-    # Prepend multicodec prefix and encode as base58btc
     prefixed = _ED25519_MULTICODEC_PREFIX + public_key
-    # 'z' is the multibase prefix for base58btc
     return f"did:key:z{_encode_base58(prefixed)}"
 
 
@@ -157,11 +140,9 @@ def generate_agent_identity() -> AgentIdentity:
     Returns:
         AgentIdentity with DID, public key, private key, and export function.
     """
-    # Generate new Ed25519 key pair
     private_key_obj = Ed25519PrivateKey.generate()
     public_key_obj = private_key_obj.public_key()
 
-    # Extract raw key bytes
     private_key_bytes = private_key_obj.private_bytes(
         encoding=serialization.Encoding.Raw,
         format=serialization.PrivateFormat.Raw,
@@ -172,13 +153,9 @@ def generate_agent_identity() -> AgentIdentity:
         format=serialization.PublicFormat.Raw,
     )
 
-    # Build did:key from public key
     did = _public_key_to_did(public_key_bytes)
 
     return AgentIdentity(did, public_key_bytes, private_key_bytes)
-
-
-# ── DPoP proofs (RFC 9449) ───────────────────────────────────────────────────
 
 
 class DpopSigningIdentity(Protocol):
@@ -256,7 +233,6 @@ def create_dpop_proof(
     header: dict[str, object] = {
         "alg": "EdDSA",
         "typ": "dpop+jwt",
-        # Public key only: never the private member "d".
         "jwk": {"kty": "OKP", "crv": "Ed25519", "x": _base64url_encode(public_key)},
     }
     claims: dict[str, object] = {
@@ -275,14 +251,9 @@ def create_dpop_proof(
     return f"{signing_input}.{_base64url_encode(signature)}"
 
 
-# ── Receipt Verification ─────────────────────────────────────────────────────
-
-
 def _base64url_decode(s: str) -> bytes:
     """Decode base64url string to bytes."""
-    # Replace URL-safe characters and add padding
     s = s.replace("-", "+").replace("_", "/")
-    # Add padding
     padding = 4 - (len(s) % 4)
     if padding != 4:
         s += "=" * padding
@@ -310,34 +281,26 @@ def verify_delegation_receipt(
     Raises:
         ValueError: If CRED_PUBLIC_KEY_HEX is still placeholder.
     """
-    # Return False for missing receipts (don't throw)
     if not receipt:
         return False
 
     cred_public_key_hex = cred_public_key or CRED_PUBLIC_KEY_HEX
 
-    # Placeholder check — can't verify without real key
     if cred_public_key_hex == "PLACEHOLDER_REPLACE_BEFORE_LAUNCH":
         raise ValueError("CRED_PUBLIC_KEY_HEX is placeholder — cannot verify receipts")
 
     try:
-        # Parse JWS compact serialization: header.payload.signature
         parts = receipt.split(".")
         if len(parts) != 3:
             return False
 
         header_b64, payload_b64, signature_b64 = parts
 
-        # Decode and validate header
         header = json.loads(_base64url_decode(header_b64).decode("utf-8"))
         if header.get("alg") != "EdDSA" or header.get("typ") != "JWT":
             return False
 
-        # Decode payload and verify DID matches
         payload = json.loads(_base64url_decode(payload_b64).decode("utf-8"))
-        # The acting agent: act.sub (equal to client_id) on a receipt in the
-        # draft-02 claim layout, where sub names the principal; sub on a
-        # legacy receipt.
         act = payload.get("act")
         agent_did = payload.get("sub")
         if act is not None:
@@ -347,11 +310,9 @@ def verify_delegation_receipt(
         if agent_did != expected_did:
             return False
 
-        # Verify signature
         signature_input = f"{header_b64}.{payload_b64}".encode("utf-8")
         signature = _base64url_decode(signature_b64)
 
-        # Build Ed25519 public key object from raw bytes
         cred_public_key_bytes = bytes.fromhex(cred_public_key_hex)
         if len(cred_public_key_bytes) != 32:
             return False

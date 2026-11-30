@@ -1,13 +1,4 @@
 #!/usr/bin/env node
-// Run Cred for a hackathon participant: your trust domain, your WIT trust
-// bundle file, your audience URL and your workload-to-agent mapping, from one
-// JSON file (see docs/HACKATHON.md and scripts/hackathon/hackathon.example.json).
-//
-//   node scripts/hackathon/serve.mjs --config my-domain.json [--state ./cred-state]
-//
-// Cred listens until you stop it (Ctrl-C). A mock provider standing in for
-// the Google Calendar API runs in the same process, so a delegated call
-// works end to end without real provider credentials.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -32,7 +23,6 @@ const { startMockProvider } = await import('./lib/mock-provider.mjs');
 
 const configDir = path.dirname(path.resolve(configPath));
 const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-// Paths in the config are relative to the config file.
 for (const t of Object.values(cfg.trustDomains ?? {})) t.witBundle = path.resolve(configDir, t.witBundle);
 for (const t of Object.values(cfg.txnTokens ?? {})) t.jwks = path.resolve(configDir, t.jwks);
 

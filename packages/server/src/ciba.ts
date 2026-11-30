@@ -123,8 +123,6 @@ export class ApprovalStore {
     now?: number;
   } = {}): ApprovalRequest {
     const now = opts.now ?? Date.now();
-    // Checked and taken in one synchronous step, so concurrent asks cannot
-    // all pass a check made before an await.
     if (!this.hasCapacity({ agentDid: input.agentDid, subject: input.subject }, now)) throw new ApprovalCapacityError();
     const request: ApprovalRequest = {
       ...input,
@@ -143,8 +141,6 @@ export class ApprovalStore {
   get(authReqId: string, now = Date.now()): ApprovalRequest | null {
     const request = this.requests.get(authReqId);
     if (!request) return null;
-    // An approval not redeemed within the request's lifetime lapses too
-    // (CIBA Section 7.3 `expires_in` covers the whole request).
     if ((request.status === 'pending' || request.status === 'approved') && now >= request.expiresAt) request.status = 'expired';
     return request;
   }
@@ -236,8 +232,6 @@ export class ApprovalStore {
   private sweep(now: number): void {
     for (const [id, request] of this.requests) {
       const status = this.get(id, now)?.status;
-      // A live request stays; a finished one is kept briefly for the
-      // agent's last poll (its denial or expiry), then forgotten.
       if (status === 'pending' || status === 'approved') continue;
       if (now - Math.min(request.expiresAt, request.finishedAt ?? request.expiresAt) > FINISHED_RETENTION_MS) this.requests.delete(id);
     }

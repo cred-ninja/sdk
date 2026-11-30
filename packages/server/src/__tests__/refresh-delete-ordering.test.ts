@@ -1,5 +1,3 @@
-// Deleting a connection while one of its tokens is being refreshed must not
-// bring the connection back when the refresh finishes.
 import { describe, it, expect, vi, afterAll, afterEach } from 'vitest';
 import fs from 'fs';
 import os from 'os';
@@ -68,13 +66,11 @@ describe('connection delete during an in-flight token refresh', () => {
 
     const issued = await delegation;
     expect(refresh).toHaveBeenCalledTimes(1);
-    // The delegate route answers a missing connection with consent_required.
     expect(issued.status, JSON.stringify(issued.body)).toBe(403);
     expect(issued.body.error).toBe('consent_required');
     expect(issued.body).not.toHaveProperty('delegation_token');
     expect(await server.vault.getStored({ provider: 'google', userId: 'alice' })).toBeNull();
 
-    // Nothing to delegate from afterwards either.
     const again = await delegateAs(server.app, agent, { service: 'google', user_id: 'alice', scopes: ['calendar.readonly'] }, { bearer: BEARER });
     expect(again.status).toBe(403);
     expect(again.body.error).toBe('consent_required');

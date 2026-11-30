@@ -79,7 +79,6 @@ export function createWimseHttpSigner(options: WimseHttpSignerOptions): (request
     const components: Array<[string, string]> = [
       ['@method', request.method.toUpperCase()],
       ['@path', url.pathname || '/'],
-      // RFC 9421 §2.2.7: the leading "?" included; "?" alone for no query.
       ['@query', `?${url.search.startsWith('?') ? url.search.slice(1) : ''}`],
     ];
     for (const name of COVER_IF_PRESENT) if (headers[name] !== undefined) components.push([name, headers[name].trim()]);

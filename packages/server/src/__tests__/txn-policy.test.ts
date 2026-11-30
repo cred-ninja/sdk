@@ -66,8 +66,6 @@ describe('normalizeTxnTrustDomains', () => {
   });
 
   it('a mixed-case key, once normalised, still requires a Txn-Token on a credential route', () => {
-    // Before normalisation the key never matched, so the requirement silently
-    // did not apply and this decision was { ok: true }.
     const raw = { 'Domain-B.Example': tts.trust() };
     const normalized = normalizeTxnTrustDomains(raw)!;
     expect(code(decide({ trustByDomain: normalized }))).toBe('txn_token_required');

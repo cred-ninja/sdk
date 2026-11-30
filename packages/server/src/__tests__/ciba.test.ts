@@ -34,7 +34,6 @@ describe('ApprovalStore', () => {
     const late = store.create(base, { now: t0, expiresInSeconds: 60 });
     expect(store.poll(late.authReqId, 'jkt_a', t0 + 61_000)).toMatchObject({ ok: false, error: 'expired_token' });
     expect(store.decide(late.authReqId, 'subject', 'approve', 'alice', t0 + 61_000)).toBeNull();
-    // An approval not redeemed in time lapses too.
     const unredeemed = store.create(base, { now: t0, expiresInSeconds: 60 });
     store.decide(unredeemed.authReqId, 'subject', 'approve', 'alice', t0 + 1000);
     expect(store.poll(unredeemed.authReqId, 'jkt_a', t0 + 61_000)).toMatchObject({ ok: false, error: 'expired_token' });
@@ -46,21 +45,16 @@ describe('ApprovalStore', () => {
     const other = 'did:key:z6MkOther';
     store.create(base, { now: t0 });
     const second = store.create(base, { now: t0 });
-    // One agent has its share of alice: it cannot ask her again...
     expect(store.hasCapacity({ agentDid: base.agentDid, subject: 'alice' }, t0)).toBe(false);
     expect(() => store.create(base, { now: t0 })).toThrow(ApprovalCapacityError);
-    // ...but another agent still can, and it can still ask someone else.
     expect(store.hasCapacity({ agentDid: other, subject: 'alice' }, t0)).toBe(true);
     expect(store.hasCapacity({ agentDid: base.agentDid, subject: 'bob' }, t0)).toBe(true);
     store.create({ ...base, subject: 'bob' }, { now: t0 });
-    // Now the agent holds its own cap of 3, for any subject.
     expect(store.hasCapacity({ agentDid: base.agentDid, subject: 'carol' }, t0)).toBe(false);
     store.create({ ...base, agentDid: other }, { now: t0 });
-    // And alice holds her cap of 3, from any agent.
     expect(store.hasCapacity({ agentDid: 'did:key:z6MkThird', subject: 'alice' }, t0)).toBe(false);
     store.decide(second.authReqId, 'subject', 'deny', 'alice', t0);
     expect(store.hasCapacity({ agentDid: base.agentDid, subject: 'alice' }, t0)).toBe(true);
-    // A denied request is kept for the last poll, then forgotten.
     expect(store.poll(second.authReqId, 'jkt_a', t0 + 1000)).toMatchObject({ error: 'access_denied' });
     store.hasCapacity({ agentDid: base.agentDid, subject: 'alice' }, t0 + 61_000);
     expect(store.get(second.authReqId, t0 + 61_000)).toBeNull();

@@ -55,8 +55,6 @@ export interface LinkContext {
   selfOrigin: string;
 }
 
-// ── Audit ────────────────────────────────────────────────────────────────────
-
 /**
  * Write a grant audit event (spec 5 "Silent grant changes"). Throws when
  * the audit backend cannot write: callers treat that as a failure of the
@@ -110,8 +108,6 @@ export function writeGrantAuditBestEffort(ctx: LinkContext, input: Parameters<ty
     console.error('[link] grant audit write failed', { grant_id: input.grant.id, kind: error instanceof Error ? error.name : 'unknown' });
   }
 }
-
-// ── Transactions ─────────────────────────────────────────────────────────────
 
 export interface MintTransactionInput {
   client: LinkClient;
@@ -208,8 +204,6 @@ export async function mintAgentReauthUrl(ctx: LinkContext, connection: Connectio
   });
   return authorizeUrl(ctx, { request_uri, client_id: client.client_id, mode: 'redirect' });
 }
-
-// ── Cleanup ──────────────────────────────────────────────────────────────────
 
 /**
  * The provider revocation rule (every place Link revokes at a provider).

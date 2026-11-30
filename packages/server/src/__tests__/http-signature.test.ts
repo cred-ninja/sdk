@@ -134,12 +134,10 @@ describe('http-signature-08 request verifier', () => {
   it('accepts sha-512 alongside sha-256 and refuses a Content-Digest with no supported algorithm', () => {
     const s = setup();
     const signed = s.signed({ body: 'payload' });
-    // Digest is checked before the signature, so this isolates the algorithm rule.
     const unsupported = { ...signed, headers: { ...signed.headers, 'content-digest': 'md5=:AAAA:' } };
     expect(code(() => verifyWimseRequestSignature(unsupported, s.cfg()))).toBe('content_digest_unsupported');
     const sha512 = `sha-512=:${crypto.createHash('sha512').update('payload').digest('base64')}:`;
     const both = { ...signed, headers: { ...signed.headers, 'content-digest': `${signed.headers['content-digest']}, ${sha512}` } };
-    // Changing a covered header breaks the signature, so the digest rule passed first.
     expect(code(() => verifyWimseRequestSignature(both, s.cfg()))).toBe('bad_signature');
   });
 
@@ -158,8 +156,6 @@ describe('http-signature-08 request verifier', () => {
     const stranger = generateWorkloadKey('ES256');
     const witForStranger = s.mintWit({ cnf: { jwk: { ...stranger.publicKey.export({ format: 'jwk' }), alg: 'ES256' } } });
     const swapped = { ...msg, headers: { ...msg.headers, 'workload-identity-token': witForStranger } };
-    // The WIT is valid, but its cnf key did not make the signature (§3.1). The
-    // WIT header is covered too, so either way the signature cannot verify.
     expect(code(() => verifyWimseRequestSignature(swapped, s.cfg()))).toBe('bad_signature');
   });
 });
@@ -175,7 +171,6 @@ describe('http-signature-08 response signer', () => {
     });
     const params = h['signature-input'].slice(h['signature-input'].indexOf('=') + 1);
     expect(params).toContain('wimse-req-nonce="req-nonce-0123456789abcdef"');
-    // Independent signature base: string operations only.
     const values: Record<string, string> = {
       '"@status"': '200', '"workload-identity-token"': 'wit.of.cred', '"content-type"': 'application/json',
       '"content-digest"': `sha-256=:${crypto.createHash('sha256').update(body).digest('base64')}:`,

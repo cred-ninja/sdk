@@ -1,7 +1,3 @@
-// An agent client in trust domain B: authenticates to Cred with its WIT plus
-// a WPT (draft-ietf-wimse-wpt-02) or an HTTP signature
-// (draft-ietf-wimse-http-signature-08), carrying a Txn-Token bound to that
-// proof, and uses a Delegation Token with a DPoP proof on brokered calls.
 import crypto from 'node:crypto';
 import { sha256b64url } from './issuers.mjs';
 

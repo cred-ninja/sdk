@@ -128,7 +128,6 @@ function createCredClient(config: CredMcpConfig, workload?: WimseWorkload): Cred
  * drift risk.
  */
 function buildServerState(config: CredMcpConfig) {
-  // Loads the key and checks the WIT once, at startup.
   const workload = config.mode === 'cloud' && config.wimse ? loadWimseWorkload(config.wimse) : undefined;
   const cred = createCredClient(config, workload);
   const webBotAuthSigner = config.webBotAuth
@@ -136,18 +135,9 @@ function buildServerState(config: CredMcpConfig) {
     : undefined;
   const tokenCache = new TokenCache();
 
-  // Local mode has no agent token; wrapMcpToolHandler needs an identity to
-  // hash rate limits against, so it's derived from agentDid instead. When
-  // agentDid isn't configured, guard wrapping is skipped for this instance
-  // entirely rather than every tool call failing with "Missing agent token".
   const guard: CredGuard | undefined =
     config.mode === 'local' && !config.agentDid ? undefined : config.guard;
 
-  // Computed the same way in both modes so cred_whoami (never guard-wrapped,
-  // so it can't rely on wrapMcpToolHandler computing this lazily per-call)
-  // can read the exact same agent's rate-limit counters a guarded tool call
-  // would key on. Cloud mode always has an agentToken; local mode only has
-  // an identity to hash when agentDid is configured.
   const agentTokenHash =
     config.mode === 'cloud'
       ? workload
@@ -172,7 +162,6 @@ function buildServerState(config: CredMcpConfig) {
     tokenCache,
     webBotAuthSigner,
     useServerBroker: config.mode === 'cloud',
-    // Throws when the key does not belong to agentDid, so a misconfiguration fails at startup.
     ...(config.mode === 'cloud' && config.agentPrivateKeyHex && config.agentDid
       ? { delegatorIdentity: importAgentIdentity({ did: config.agentDid, privateKeyHex: config.agentPrivateKeyHex }) }
       : {}),
@@ -217,9 +206,6 @@ function registerTools(
     handleUse,
     (input: UseToolInput, ctx: UseToolContext) => ({
       provider: ctx.tokenCache.get(input.delegation_id)?.service ?? syntheticProvider(USE_TOOL_NAME),
-      // The delegated scopes, not anything from this call's own input — UseToolInput
-      // has no scopes field. UrlAllowlistPolicy's scopeGate hook (U2) needs the
-      // scopes granted at delegation time to gate the target URL correctly.
       scopes: ctx.tokenCache.get(input.delegation_id)?.scopes ?? [],
       targetUrl: input.url,
       targetMethod: input.method,
@@ -261,9 +247,6 @@ function registerTools(
     handleRevokeIdentity,
     () => ({ provider: syntheticProvider(REVOKE_IDENTITY_TOOL_NAME) }),
   );
-  // cred_audit_log is in GUARD_EXEMPT_TOOLS, so wireGuardedTool is a no-op
-  // passthrough here — wrapping it anyway keeps registration uniform across
-  // all tools (see U5 in the plan).
   const guardedHandleAuditLog = wireGuardedTool(
     AUDIT_LOG_TOOL_NAME,
     mode,
@@ -278,9 +261,6 @@ function registerTools(
     handleCapabilities,
     () => ({ provider: syntheticProvider(CAPABILITIES_TOOL_NAME) }),
   );
-  // cred_whoami is in GUARD_EXEMPT_TOOLS, so wireGuardedTool is a no-op
-  // passthrough here — wrapping it anyway keeps registration uniform across
-  // all tools (see U5's cred_audit_log precedent, mirrored for U10).
   const guardedHandleWhoami = wireGuardedTool(
     WHOAMI_TOOL_NAME,
     mode,

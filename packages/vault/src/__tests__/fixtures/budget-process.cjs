@@ -1,4 +1,3 @@
-// Separate-process SQLite tests load current source, never stale dist output.
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const ts = require('typescript');
@@ -34,7 +33,6 @@ process.on('message', async message => {
       store.reserve(config.auth, 'crash-request', operation);
       if (config.mode === 'crash-claimed') store.claim(config.auth, 'crash-request', operation, `worker-${process.pid}`);
       process.send({ type: 'crash-ready', pid: process.pid });
-      // Parent sends SIGKILL: no graceful close or finalization.
       return;
     }
     if (config.registration) {

@@ -24,6 +24,5 @@ export function isCredProtocolVersionSupported(version: string): boolean {
   return (CRED_PROTOCOL_SUPPORTED_VERSIONS as readonly string[]).includes(version);
 }
 
-// Cred Link Phase 1 contracts (types, constants, pure helpers).
 export * from './link.js';
 export * from './derived-scopes.js';

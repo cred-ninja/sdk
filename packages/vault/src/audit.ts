@@ -10,8 +10,6 @@
 import crypto from 'crypto';
 import Database from 'better-sqlite3';
 
-// ── Types ─────────────────────────────────────────────────────────────────────
-
 export interface AuditActor {
   type: 'agent' | 'user' | 'system';
   id: string;
@@ -66,8 +64,6 @@ export interface AuditFilter {
   limit?: number;
 }
 
-// ── Backend interface ─────────────────────────────────────────────────────────
-
 export interface AuditBackend {
   /**
    * Write an audit event. Synchronous — must throw on failure (fail-closed).
@@ -77,8 +73,6 @@ export interface AuditBackend {
   query(filter: AuditFilter): AuditEvent[];
 }
 
-// ── HMAC helper ───────────────────────────────────────────────────────────────
-
 /**
  * HMAC-SHA256 a sensitive value. Used to record a verifiable reference
  * to a token without storing the raw value.
@@ -86,8 +80,6 @@ export interface AuditBackend {
 export function hmacAuditField(value: string, secret: string): string {
   return crypto.createHmac('sha256', secret).update(value).digest('hex');
 }
-
-// ── Tamper-evident chain ──────────────────────────────────────────────────────
 
 /**
  * Result of checking the audit chain. Each chained entry carries an
@@ -137,7 +129,6 @@ export const AUDIT_CHAIN_FIELDS = [
   'correlation_id', 'sensitive_hmac', 'metadata_json', 'error_message', 'created_at',
 ] as const satisfies readonly (keyof AuditRow)[];
 
-// Fails to compile when AuditRow gains a field the chain does not hash.
 const auditChainCoversAuditRow: Exclude<keyof AuditRow, (typeof AUDIT_CHAIN_FIELDS)[number]> extends never ? true : never = true;
 void auditChainCoversAuditRow;
 
@@ -150,8 +141,6 @@ export function auditChainHash(key: Buffer, previousHash: string, seq: number, r
   const fields = [seq, ...AUDIT_CHAIN_FIELDS.map((field) => row[field])];
   return crypto.createHmac('sha256', key).update(`${previousHash}\n${JSON.stringify(fields)}`, 'utf8').digest('base64url');
 }
-
-// ── Raw DB row type ───────────────────────────────────────────────────────────
 
 /** Raw audit_events DB row — used by SQLite backends. */
 export interface AuditRow {
@@ -173,8 +162,6 @@ export interface AuditRow {
   error_message: string | null;
   created_at: string;
 }
-
-// ── SQLite audit backend ──────────────────────────────────────────────────────
 
 /**
  * Standalone audit log in its own SQLite file. Its rows are not chained:
@@ -352,11 +339,8 @@ export class SQLiteAuditBackend implements AuditBackend {
   }
 }
 
-// ── No-op audit backend (for file backend or when audit is not needed) ───────
-
 export class NoopAuditBackend implements AuditBackend {
   write(_event: AuditEvent): void {
-    // intentionally empty — no audit persistence
   }
   query(_filter: AuditFilter): AuditEvent[] {
     return [];

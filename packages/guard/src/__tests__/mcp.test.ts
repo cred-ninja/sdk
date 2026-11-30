@@ -4,7 +4,6 @@ import { wrapMcpToolHandler } from '../middleware/mcp.js';
 import type { CredPolicy } from '../types.js';
 import type { CallToolResult, McpToolContext, CredToolInput } from '../middleware/mcp.js';
 
-// Import middleware module to register prototype method
 import '../middleware/mcp.js';
 
 function makeToolInput(overrides: Partial<CredToolInput> = {}): CredToolInput {
@@ -76,7 +75,7 @@ describe('MCP Tool Wrapper', () => {
       const guard = new CredGuard({ policies: [makeAllowPolicy()] });
       const wrapped = wrapMcpToolHandler(guard, handler);
 
-      const result = await wrapped(makeToolInput(), { /* no token */ });
+      const result = await wrapped(makeToolInput(), { });
 
       expect(handler).not.toHaveBeenCalled();
       expect(result.isError).toBe(true);
@@ -250,8 +249,6 @@ describe('MCP Tool Wrapper', () => {
 
       const result = await wrapped(makeToolInput(), makeContext());
 
-      // This catches guard evaluation errors, not handler errors
-      // Handler errors should propagate through
       expect(result.isError).toBe(true);
       expect(result.content[0].text).toContain('Guard evaluation failed');
     });

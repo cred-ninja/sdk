@@ -91,10 +91,8 @@ describe('Link hooks over the real vault permission store', () => {
     hooks.checkLinkAccess({ operation: 'delegate', connection_id: CONN, agent_id, provider: 'google', requested_scopes, now: NOW() });
 
   it('runs the full lifecycle with the port contract holding end to end', async () => {
-    // Deny by default: an active grant alone is unusable.
     expect(await access('agt_1', [])).toMatchObject({ ok: false, code: 'permission_required' });
 
-    // Activation seeds the agent (racing activations still leave one row).
     const activation = {
       intent: 'connect' as const,
       connection: current.connection,
@@ -116,11 +114,9 @@ describe('Link hooks over the real vault permission store', () => {
     });
     await expectPermissionsWithinGrant();
 
-    // Long Google names resolve to the canonical short ones.
     const ok = await access('agt_1', [`${G}calendar.readonly`]);
     expect(ok.ok && ok.effective_scopes).toEqual(['calendar.readonly']);
 
-    // A second agent within the grant; a superset is refused; a foreign client is refused.
     expect((await hooks.setAgentPermission({ client_id: CLIENT, connection_id: CONN, agent_id: 'agt_2', scopes: ['gmail.send'], actor: 'x' })).ok).toBe(true);
     expect(await hooks.setAgentPermission({ client_id: CLIENT, connection_id: CONN, agent_id: 'agt_3', scopes: ['drive'], actor: 'x' }))
       .toMatchObject({ ok: false, error: 'invalid_scope' });
@@ -129,13 +125,11 @@ describe('Link hooks over the real vault permission store', () => {
     expect(await port.get('agt_3', CONN)).toBeNull();
     expect(await access('agt_2', ['calendar.readonly'])).toMatchObject({ ok: false, code: 'permission_required', missing_scopes: ['calendar.readonly'] });
 
-    // A legacy (provider-slug) permission for the same agent is untouched by Link narrowing.
     await vault.createPermission({
       agentId: 'agt_1', connectionId: 'google', allowedScopes: ['gmail.send'],
       requiresApproval: false, delegatable: true, maxDelegationDepth: 1, createdBy: 'admin',
     });
 
-    // The grant narrows: every permission on the connection follows.
     const previous = current.grant.scopes;
     current.grant = grant(['calendar.readonly'], 2);
     await hooks.onGrantUpdated({ grant: current.grant, previous_scopes: previous, reason: 'narrow' });
@@ -146,12 +140,10 @@ describe('Link hooks over the real vault permission store', () => {
     expect(await access('agt_1', ['gmail.send'])).toMatchObject({ ok: false, code: 'insufficient_scope' });
     expect(await access('agt_2', [])).toMatchObject({ ok: false, code: 'permission_required' });
 
-    // An expired Permission is absent.
     const p1 = await port.get('agt_1', CONN);
     await port.update(p1!.id, { expiresAt: new Date(Date.now() - 1000) });
     expect(await access('agt_1', ['calendar.readonly'])).toMatchObject({ ok: false, code: 'permission_required' });
 
-    // Re-setting the permission clears the lapsed expiry and stays within the grant.
     const reset = await hooks.setAgentPermission({ client_id: CLIENT, connection_id: CONN, agent_id: 'agt_1', scopes: ['calendar.readonly'], actor: 'x' });
     expect(reset.ok).toBe(true);
     expect((await access('agt_1', ['calendar.readonly'])).ok).toBe(true);
@@ -160,9 +152,6 @@ describe('Link hooks over the real vault permission store', () => {
   });
 
   it('onActivate racing itself on the real vault port ends with exactly one row, within the grant', async () => {
-    // The real vault does not throw on a duplicate create: it upserts on
-    // (agent_id, connection_id) and replaces the row id. Prove the race
-    // still converges on one usable row whose id matches what get() returns.
     const activation = {
       intent: 'connect' as const,
       connection: current.connection,
@@ -222,10 +211,8 @@ describe('Link hooks over the real vault permission store', () => {
     await activate('agt_a', current.grant, 'ltx_v1');
     expect((await port.get('agt_a', CONN))?.allowedScopes).toEqual([CAL, SEND]);
 
-    // A narrowing commits grant [calendar]; its onGrantUpdated call is missed.
     current.grant = grant([CAL], 2);
 
-    // A later update for another agent widens the grant back.
     const widened = grant([CAL, SEND], 3);
     current.grant = widened;
     await hooks.onGrantUpdated({ grant: widened, previous_scopes: [`${G}calendar.readonly`], reason: 'activate' });
@@ -237,7 +224,6 @@ describe('Link hooks over the real vault permission store', () => {
     expect((await access('agt_b', [SEND])).ok).toBe(true);
     await expectPermissionsWithinGrant();
 
-    // A repair that re-applies the current grant changes nothing further.
     await hooks.onGrantUpdated({ grant: widened, previous_scopes: widened.scopes, reason: 'activate' });
     expect((await port.get('agt_a', CONN))?.allowedScopes).toEqual([CAL]);
     expect((await port.get('agt_b', CONN))?.allowedScopes).toEqual([CAL, SEND]);

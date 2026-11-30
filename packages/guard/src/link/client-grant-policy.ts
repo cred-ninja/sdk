@@ -63,9 +63,6 @@ export function clientGrantPolicy(config: ClientGrantPolicyConfig): CredPolicy {
         return { decision: 'SKIP', policy: CLIENT_GRANT_POLICY_NAME, reason: 'Not a Link call' };
       }
 
-      // Everything below runs inside one guarded region: building the input,
-      // calling the hook and reading its result. Any throw or unexpected
-      // shape is a DENY, so GuardConfig.onError cannot see an error here.
       try {
         if (typeof link !== 'object' || (link.operation !== 'delegate' && link.operation !== 'use')) {
           return denyResult(LINK_CHECK_ERROR_CODE);

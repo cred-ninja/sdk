@@ -112,7 +112,6 @@ describe('response-side ceilings', () => {
     const res = await exerciseAs(app, agent, minted.body.access_token, { url: FILES, method: 'POST', body: { name: 'x' } }, { base: BASE });
     expect(res.status).toBe(403);
     expect(res.body).toMatchObject({ withheld: true, upstream_status: 200 });
-    // The measurement is not an oracle: it stays in the audit log.
     expect(JSON.stringify(res.body)).not.toMatch(/\b1 exceeds\b/);
   });
 

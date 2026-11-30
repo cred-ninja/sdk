@@ -38,7 +38,7 @@ export interface TokenEntry {
   unnarrowed?: boolean;
   constraints?: unknown[];
   brokered?: boolean;
-  expiresAt: number; // Unix ms
+  expiresAt: number;
 }
 
 /**
@@ -67,9 +67,6 @@ const SERVICE_ALLOWLIST: Record<string, string[]> = {
   ],
 };
 
-// Salesforce instance URLs vary per org (e.g. mycompany.salesforce.com) — any
-// HTTPS *.salesforce.com or *.force.com origin is allowed, gated by
-// UrlAllowlistPolicy's built-in numeric-subdomain (DNS-rebinding) guard.
 const WILDCARD_SUBDOMAINS: Record<string, string[]> = {
   salesforce: ['.salesforce.com', '.force.com'],
 };
@@ -137,9 +134,6 @@ const SSRF_ALLOWLIST_POLICY = new UrlAllowlistPolicy({
   wildcardSubdomains: WILDCARD_SUBDOMAINS,
   scopeGate: {
     google: (scopes, targetUrl) => {
-      // Match the exact normalization the base-URL check itself uses —
-      // hostname + pathname only, no query/fragment — so scope gating sees
-      // the same reconstructed URL the allowlist match already validated.
       const parsed = new URL(targetUrl);
       const normalizedUrl = `https://${parsed.hostname.toLowerCase()}${parsed.pathname}`;
       return isAllowedGoogleScopeEndpoint(normalizedUrl, scopes);
@@ -152,7 +146,6 @@ export class TokenCache {
   private cleanupTimer?: ReturnType<typeof setInterval>;
 
   constructor() {
-    // Periodic sweep for expired entries (belt-and-suspenders on top of per-entry timeouts)
     this.cleanupTimer = setInterval(() => this.sweep(), 60_000);
     if (this.cleanupTimer?.unref) this.cleanupTimer.unref();
   }

@@ -54,12 +54,10 @@ describe('RateLimitPolicy', () => {
       const agent1 = makeContext({ agentTokenHash: 'agent1' });
       const agent2 = makeContext({ agentTokenHash: 'agent2' });
 
-      // Agent 1 uses 3 requests
       policy.evaluate(agent1);
       policy.evaluate(agent1);
       policy.evaluate(agent1);
 
-      // Agent 2 should still have quota
       const result = policy.evaluate(agent2);
       expect(result.decision).toBe('ALLOW');
     });
@@ -68,12 +66,10 @@ describe('RateLimitPolicy', () => {
       const google = makeContext({ provider: 'google' });
       const github = makeContext({ provider: 'github' });
 
-      // Use all quota for google
       policy.evaluate(google);
       policy.evaluate(google);
       policy.evaluate(google);
 
-      // github should still have quota
       const result = policy.evaluate(github);
       expect(result.decision).toBe('ALLOW');
     });
@@ -84,12 +80,10 @@ describe('RateLimitPolicy', () => {
       vi.useFakeTimers();
 
       try {
-        // Use all quota
         policy.evaluate(makeContext());
         policy.evaluate(makeContext());
         policy.evaluate(makeContext());
 
-        // Wait for window to expire
         vi.advanceTimersByTime(61_000);
 
         const result = policy.evaluate(makeContext());
@@ -103,15 +97,13 @@ describe('RateLimitPolicy', () => {
       vi.useFakeTimers();
 
       try {
-        policy.evaluate(makeContext()); // t=0
+        policy.evaluate(makeContext());
         vi.advanceTimersByTime(30_000);
-        policy.evaluate(makeContext()); // t=30s
-        policy.evaluate(makeContext()); // t=30s (limit reached)
+        policy.evaluate(makeContext());
+        policy.evaluate(makeContext());
 
-        // At t=30s, first request still in window
         expect(policy.evaluate(makeContext()).decision).toBe('DENY');
 
-        // Advance to t=61s - first request should expire
         vi.advanceTimersByTime(31_000);
 
         const result = policy.evaluate(makeContext());
@@ -243,8 +235,6 @@ describe('RateLimitPolicy', () => {
         policy.evaluate(makeContext({ agentTokenHash: 'agent-b' }));
         expect(policy.size()).toBe(2);
 
-        // Both agents go idle past the window; a new agent's request triggers
-        // the sweep, which drops the two dead records instead of leaking them.
         vi.advanceTimersByTime(61_000);
         policy.evaluate(makeContext({ agentTokenHash: 'agent-c' }));
 

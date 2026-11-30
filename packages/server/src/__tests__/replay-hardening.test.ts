@@ -71,7 +71,6 @@ describe('Web Bot Auth replay store', () => {
     const nonce = crypto.randomBytes(12).toString('base64url');
     expect((await providers(app, signed(keyId, privateKey, { nonce, corrupt: true }))).status).toBe(401);
     expect((await providers(app, signed(keyId, privateKey, { nonce }))).status).toBe(200);
-    // A verified nonce is spent.
     expect((await providers(app, signed(keyId, privateKey, { nonce }))).status).toBe(401);
   });
 

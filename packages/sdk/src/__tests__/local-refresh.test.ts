@@ -72,9 +72,7 @@ describe('local mode refresh of an expired credential', () => {
     expect(result.accessToken).toBe('synthetic-refreshed-access');
     const stored = await vault.getStored({ provider: 'google', userId: 'alice' });
     expect(stored?.accessToken).toBe('synthetic-refreshed-access');
-    // No refresh_token in the reply: the stored one is kept, not erased.
     expect(stored?.refreshToken).toBe('synthetic-stored-refresh');
-    // No scope in the reply: the authority is unchanged (RFC 6749 section 5.1).
     expect(stored?.scopes).toEqual(SCOPES);
     expect(stored!.expiresAt!.getTime()).toBeGreaterThan(Date.now());
   });

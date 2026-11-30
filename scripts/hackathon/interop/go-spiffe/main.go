@@ -54,7 +54,6 @@ func fetch(socket, dir string) {
 	bundleJSON, err := spiffebundle.FromWITBundle(b).Marshal()
 	check(err)
 	check(os.WriteFile(filepath.Join(dir, "bundle.json"), bundleJSON, 0o644))
-	// Check the fetched SVID against the fetched bundle with go-spiffe itself.
 	checked, err := witsvid.ParseAndValidate(svid.Marshal(), bundles)
 	check(err)
 	der, err := x509.MarshalPKCS8PrivateKey(svid.PrivateKey)
@@ -118,7 +117,6 @@ func issue(dir, tdName, path string) {
 	}).Serialize()
 	check(err)
 
-	// Accept the WIT only if go-spiffe itself validates it against go-spiffe's bundle.
 	svid, err := witsvid.ParseAndValidate(wit, bundle)
 	check(err)
 	fmt.Printf("go-spiffe witsvid.ParseAndValidate: OK id=%s kid=%s\n", svid.ID, svid.KeyID)

@@ -19,28 +19,20 @@ export const REFUSED_ORIGIN = 'refused';
 const TRUNCATED_SUFFIX = '/...';
 
 const ROUTE_WORDS: ReadonlySet<string> = new Set([
-  // Shared
   'api', 'graphql', 'oauth', 'oauth2', 'batch', 'upload', 'search', 'query', 'users', 'user', 'me',
-  // GitHub
   'repos', 'orgs', 'issues', 'pulls', 'contents', 'comments', 'commits', 'branches', 'releases', 'gists',
   'notifications', 'rate_limit', 'actions', 'merge', 'labels', 'reviews', 'members', 'teams',
-  // Google
   'gmail', 'messages', 'threads', 'drafts', 'send', 'trash', 'untrash', 'modify', 'profile', 'history', 'settings',
   'calendar', 'calendars', 'calendarList', 'events', 'freeBusy', 'colors', 'quickAdd',
   'drive', 'files', 'about', 'export', 'copy', 'permissions', 'changes', 'revisions', 'drives',
   'spreadsheets', 'values', 'documents', 'people', 'connections', 'contactGroups',
   'admin', 'directory', 'groups', 'userinfo',
-  // HubSpot
   'crm', 'objects', 'contacts', 'companies', 'deals', 'tickets', 'line_items', 'quotes', 'owners', 'properties',
   'associations', 'schemas', 'cms', 'content', 'automation',
-  // Notion
   'pages', 'databases', 'data_sources', 'blocks', 'children',
-  // Salesforce
   'services', 'data', 'sobjects', 'describe', 'composite', 'tooling', 'limits', 'parameterizedSearch',
 ]);
 
-// Slack names its methods in the path, so a shape cannot tell a method from
-// an identifier: only names listed here are kept.
 const SLACK_METHOD_NAMES: ReadonlySet<string> = new Set([
   'api.test', 'auth.test', 'auth.revoke', 'apps.uninstall',
   'chat.postMessage', 'chat.postEphemeral', 'chat.update', 'chat.delete', 'chat.scheduleMessage',
@@ -53,7 +45,6 @@ const SLACK_METHOD_NAMES: ReadonlySet<string> = new Set([
 
 function routeSegment(segment: string, slackMethodPosition: boolean): string {
   if (ROUTE_WORDS.has(segment)) return segment;
-  // An API version: v1, v60.0.
   if (/^v\d{1,2}(\.\d{1,2})?$/.test(segment)) return segment;
   if (slackMethodPosition && SLACK_METHOD_NAMES.has(segment)) return segment;
   return '{id}';
@@ -166,8 +157,6 @@ export function createRefusalAggregator(options: RefusalAggregatorOptions) {
 
   function writeSummary(entry: HeldRefusal, marker: Record<string, unknown> = {}): void {
     if (entry.repeats === 0) return;
-    // A summary that cannot be written is logged and given up: it must not stop the
-    // others, or the refusal being recorded when it was evicted.
     try {
       writeSummaryRow(entry, marker);
     } catch (err) {
@@ -241,8 +230,6 @@ export function createRefusalAggregator(options: RefusalAggregatorOptions) {
         held.delete(oldestKey);
         writeSummary(oldest);
       }
-      // Held and charged only once written: a failed write must not make later
-      // refusals count as repeats of a row that does not exist.
       options.write(event);
       held.set(key, hold(event, at));
       window.firstWrites += 1;

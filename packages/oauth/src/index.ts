@@ -20,17 +20,13 @@
  * ```
  */
 
-// Core client
 export { OAuthClient } from './client.js';
 
-// Typed token endpoint errors and the raw token response (additive)
 export { OAuthTokenError, isOAuthTokenError, getRawTokenResponse } from './errors.js';
 export type { OAuthTokenOperation } from './errors.js';
 
-// PKCE helpers
 export { generatePKCE, generateVerifier, computeChallenge } from './pkce.js';
 
-// Adapters
 export { BaseServiceAdapter } from './adapters/base.js';
 export { GoogleAdapter } from './adapters/google.js';
 export { GitHubAdapter } from './adapters/github.js';
@@ -44,14 +40,11 @@ export {
 export { LinearAdapter } from './adapters/linear.js';
 export { HubSpotAdapter } from './adapters/hubspot.js';
 
-// Factory
 export { createAdapter } from './adapters/index.js';
 
-// Vault refresh bridge
 export { toVaultRefreshAdapter } from './vault-refresh.js';
 export type { VaultRefreshAdapter, VaultRefreshResult } from './vault-refresh.js';
 
-// Types
 export type {
   ServiceAdapter,
   TokenResponse,

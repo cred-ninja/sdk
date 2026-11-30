@@ -107,8 +107,6 @@ export class SQLiteBackend implements StorageBackend {
 
     this.ensureColumn('vault_credentials', 'instance_url', 'ALTER TABLE vault_credentials ADD COLUMN instance_url TEXT');
     this.ensureColumn('vault_audit_events', 'metadata_json', 'ALTER TABLE vault_audit_events ADD COLUMN metadata_json TEXT');
-    // Tamper-evident chain. Rows written before these columns existed stay
-    // unchained; the chain starts with the first row written after.
     this.ensureColumn('vault_audit_events', 'chain_seq', 'ALTER TABLE vault_audit_events ADD COLUMN chain_seq INTEGER');
     this.ensureColumn('vault_audit_events', 'chain_hash', 'ALTER TABLE vault_audit_events ADD COLUMN chain_hash TEXT');
     this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_audit_chain_seq ON vault_audit_events(chain_seq) WHERE chain_seq IS NOT NULL');
@@ -154,8 +152,6 @@ export class SQLiteBackend implements StorageBackend {
       CREATE INDEX IF NOT EXISTS idx_permissions_connection ON vault_permissions(connection_id);
     `);
 
-    // No DEFAULT — pre-migration rows get NULL here. PermissionStore falls
-    // back to created_at when reading a legacy row's updatedAt.
     this.ensureColumn('vault_permissions', 'updated_at', 'ALTER TABLE vault_permissions ADD COLUMN updated_at TEXT');
 
     this.db.exec(`
@@ -188,9 +184,6 @@ export class SQLiteBackend implements StorageBackend {
       CREATE INDEX IF NOT EXISTS idx_rotations_due ON vault_rotations(next_rotation_at, state);
     `);
 
-    // New table, so no ensureColumn: an existing database simply gains it.
-    // Delegations issued before it existed have no row and are not reached
-    // by a cascade; they age out under their receipt and handle TTLs.
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS vault_delegations (
         id                  TEXT PRIMARY KEY,
@@ -211,7 +204,6 @@ export class SQLiteBackend implements StorageBackend {
     `);
     this.ensureColumn('vault_delegations', 'grant_json', 'ALTER TABLE vault_delegations ADD COLUMN grant_json TEXT');
 
-    // A revocation that outlives the rows it revoked: see AgentRevocation.
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS vault_agent_revocations (
         agent_id   TEXT NOT NULL,
@@ -223,7 +215,6 @@ export class SQLiteBackend implements StorageBackend {
       );
     `);
 
-    // Consent records are written once and never updated (draft Section 8.2).
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS vault_consents (
         id                 TEXT PRIMARY KEY,
@@ -456,8 +447,6 @@ export class SQLiteBackend implements StorageBackend {
     return rows;
   }
 
-  // ── Agent record methods ──────────────────────────────────────────────────
-
   storeAgent(row: AgentRow): void {
     const db = this.ensureDb();
 
@@ -574,8 +563,6 @@ export class SQLiteBackend implements StorageBackend {
     `).run(status, now, revokedAt ?? null, id);
   }
 
-  // ── Consent methods ─────────────────────────────────────────────────────
-
   storeConsent(input: RecordConsentInput, now: string): ConsentRecord {
     const db = this.ensureDb();
     db.prepare(`
@@ -653,12 +640,9 @@ export class SQLiteBackend implements StorageBackend {
 
   purgeConsents(before: string): number {
     const db = this.ensureDb();
-    // Retention runs from the later of grant and expiry.
     return db.prepare(`DELETE FROM vault_consents
       WHERE MAX(granted_at, COALESCE(expires_at, granted_at)) < ?`).run(before).changes;
   }
-
-  // ── Delegation methods ──────────────────────────────────────────────────
 
   /**
    * Insert a delegation record. One transaction checks that neither the
@@ -704,7 +688,6 @@ export class SQLiteBackend implements StorageBackend {
         expiresAt: row.expiresAt ?? null,
         grantJson: row.grant ? JSON.stringify(row.grant) : null,
       });
-      // Present: inserted above, or already there when the id was replayed.
       return this.getDelegation(row.id)!;
     });
 
@@ -763,7 +746,6 @@ export class SQLiteBackend implements StorageBackend {
         if (!row || row.status !== 'active') continue;
         if (revokeStmt.run(revokedAt, node.rootId, node.id).changes === 0) continue;
         if (options.hold) {
-          // A Cred Link delegation also names the Link agent, which a new key can act for.
           const linkAgentId = row.grant_json ? (JSON.parse(row.grant_json) as DelegationGrant).link?.agentId : undefined;
           for (const agentId of [row.agent_did, typeof linkAgentId === 'string' ? linkAgentId : null]) {
             if (agentId) holdStmt.run(agentId, row.service, row.user_id, options.hold.cause, revokedAt);
@@ -784,13 +766,9 @@ export class SQLiteBackend implements StorageBackend {
     return run.immediate();
   }
 
-  // ── Permission methods ──────────────────────────────────────────────────
-
   storePermission(row: PermissionRow): void {
     const db = this.ensureDb();
 
-    // Granting is what ends a revocation: same transaction, so the agent is
-    // never left holding the new row and the old refusal.
     const insert = db.prepare(`
       INSERT INTO vault_permissions (
         id, agent_id, connection_id, allowed_scopes,
@@ -1079,7 +1057,6 @@ export class SQLiteBackend implements StorageBackend {
     windowMs: number,
     now = new Date(),
   ): boolean {
-    // A nonsense limit must refuse, not admit everything or throw on every call.
     if (!Number.isSafeInteger(maxRequests) || maxRequests < 1 || !Number.isSafeInteger(windowMs) || windowMs < 1) return false;
     const db = this.ensureDb();
     const nowIso = now.toISOString();
@@ -1113,8 +1090,6 @@ export class SQLiteBackend implements StorageBackend {
     return check(permissionId);
   }
 
-  // ── Audit event methods ─────────────────────────────────────────────────────
-
   private auditChainKey: Buffer | null = null;
 
   setAuditChainKey(key: Buffer): void {
@@ -1123,7 +1098,6 @@ export class SQLiteBackend implements StorageBackend {
 
   writeAuditEvent(event: AuditEvent): void {
     const db = this.ensureDb();
-    // Fail closed: an audit row that cannot join the chain is not written.
     const key = this.auditChainKey;
     if (!key) {
       throw new Error('Audit chain key not set: initialize the vault (CredVault.init()) before writing audit events');
@@ -1148,8 +1122,6 @@ export class SQLiteBackend implements StorageBackend {
       created_at: new Date().toISOString(),
     };
     const append = db.transaction(() => {
-      // Read the head and append in one write transaction, so two writers
-      // (two processes on one file) cannot both extend the same entry.
       const last = db.prepare('SELECT chain_seq, chain_hash FROM vault_audit_events WHERE chain_seq IS NOT NULL ORDER BY chain_seq DESC LIMIT 1')
         .get() as { chain_seq: number; chain_hash: string } | undefined;
       const seq = (last?.chain_seq ?? 0) + 1;
@@ -1190,12 +1162,9 @@ export class SQLiteBackend implements StorageBackend {
     const db = this.ensureDb();
     const key = this.auditChainKey;
     if (!key) throw new Error('Audit chain key not set: initialize the vault before verifying');
-    // One read transaction, so a concurrent append cannot land between the
-    // count and the walk.
     return db.transaction((): AuditChainVerification => {
       const unchained = this.countUnchainedAuditRows(db);
       const entries = (db.prepare('SELECT COUNT(*) AS n FROM vault_audit_events WHERE chain_seq IS NOT NULL').get() as { n: number }).n;
-      // Walk the rows one at a time: the log can be large.
       const rows = db.prepare('SELECT * FROM vault_audit_events WHERE chain_seq IS NOT NULL ORDER BY chain_seq ASC')
         .iterate() as IterableIterator<AuditRow & { chain_seq: number; chain_hash: string }>;
       let previous = auditChainGenesis(unchained);
@@ -1224,7 +1193,6 @@ export class SQLiteBackend implements StorageBackend {
     const write = db.transaction((batch: readonly AuditEvent[]) => {
       for (const event of batch) this.writeAuditEvent(event);
     });
-    // Take the write lock before reading the head, as a single write does.
     if (db.inTransaction) write(events);
     else write.immediate(events);
   }
@@ -1307,8 +1275,6 @@ export class SQLiteBackend implements StorageBackend {
       errorMessage: row.error_message ?? undefined,
     }));
   }
-
-  // ── Rotation methods ──────────────────────────────────────────────────────
 
   storeRotation(row: RotationRow): void {
     const db = this.ensureDb();
@@ -1559,7 +1525,6 @@ function delegationFromDb(row: DelegationDbRow): DelegationRecord {
     service: row.service,
     userId: row.user_id,
     chainDepth: row.chain_depth,
-    // Anything but 'active' reads as revoked: fail closed on an unknown value.
     status: row.status === 'active' ? 'active' : 'revoked',
     createdAt: row.created_at,
     expiresAt: row.expires_at,

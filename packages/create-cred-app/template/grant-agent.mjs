@@ -1,16 +1,4 @@
 #!/usr/bin/env node
-// Grant this app's agent a Permission: what it may do on one connected service.
-// An agent with no Permission is issued nothing. Granting again replaces the
-// limits, and restores an agent whose access was revoked.
-//
-//   npm run grant -- github github.read
-//   npm run grant -- google calendar.readonly gmail.readonly
-//   npm run grant -- --agent did:key:z6Mk... slack channels:read
-//
-// The admin token goes only to this app's own server: over loopback, or over
-// https when the server is remote. It and the address come from the .env beside
-// this script, never from the environment, so a stray variable cannot send the
-// token somewhere else.
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -47,10 +35,8 @@ if (!env.ADMIN_TOKEN) fail('No ADMIN_TOKEN in the .env beside this script.');
 function serverBase() {
   const isLoopback = (host) => host === 'localhost' || host === '::1' || /^127(\.\d{1,3}){3}$/.test(host);
   const host = env.HOST ?? '127.0.0.1';
-  // A server listening on every interface is reachable here on loopback.
   if (host === '0.0.0.0' || host === '::') return `http://127.0.0.1:${env.PORT ?? '3456'}`;
   if (isLoopback(host)) return `http://${host === '::1' ? '[::1]' : host}:${env.PORT ?? '3456'}`;
-  // Remote: only the public https address the server is configured with.
   try {
     const url = new URL(env.REDIRECT_BASE_URI ?? '');
     return url.protocol === 'https:' ? url.origin : null;
@@ -66,7 +52,6 @@ let res;
 try {
   res = await fetch(`${base}/admin/permissions`, {
     method: 'POST',
-    // A redirect would carry the token to a host nobody checked.
     redirect: 'error',
     headers: { Authorization: `Bearer ${env.ADMIN_TOKEN}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ agentId, connectionId: service, allowedScopes: scopes }),

@@ -130,7 +130,6 @@ export class SqliteCumulativeLedger implements CumulativeLedger {
     const update = this.db.prepare('UPDATE cumulative_bounds SET total = total + ? WHERE token_id = ? AND key = ? AND type = ?');
 
     return this.db.transaction((): CumulativeDebitResult => {
-      // Walk D and its ancestors, D first.
       const chain: string[] = [];
       let cursor: string | null = id;
       while (cursor !== null) {
@@ -151,7 +150,6 @@ export class SqliteCumulativeLedger implements CumulativeLedger {
       for (const [key, amount] of Object.entries(quantities)) {
         for (const tokenId of chain) {
           for (const row of boundsOf.all(tokenId, key) as BoundRow[]) {
-            // max_lifetime counts exercises under the token itself only.
             if (row.type === 'max_lifetime' && tokenId !== id) continue;
             if (row.total + amount > row.bound) {
               return {
@@ -169,7 +167,6 @@ export class SqliteCumulativeLedger implements CumulativeLedger {
           }
         }
       }
-      // Every bound checked; only now move the totals, all in this transaction.
       for (const r of touched) update.run(quantities[r.key]!, r.token_id, r.key, r.type);
       return {
         ok: true,

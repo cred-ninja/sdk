@@ -60,7 +60,6 @@ conns = planner.get_user_connections("alice")
 check("Python SDK: a signed GET with a query string is accepted", isinstance(conns, list), f"{len(conns)} connection(s)")
 
 stranger = workload("stranger", txns["stranger"])
-# A valid signed call first, so the refusal below can only come from the agent mapping.
 stranger_conns = stranger.get_user_connections("alice")
 check("Python SDK: the stranger workload's own signature is valid", isinstance(stranger_conns, list),
       f"{len(stranger_conns)} connection(s)")

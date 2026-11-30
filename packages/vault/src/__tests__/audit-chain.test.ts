@@ -79,8 +79,6 @@ describe('tamper-evident audit chain', () => {
     const db2 = new Database(second.path);
     db2.prepare('DELETE FROM vault_audit_events WHERE chain_seq = 5').run();
     db2.close();
-    // Truncating the tail leaves a valid shorter chain: only a head recorded
-    // elsewhere shows the loss.
     expect(recordedHead!.seq).toBe(5);
     expect(head!.seq).toBe(5);
     const after = second.vault.verifyAuditChain();
@@ -101,8 +99,6 @@ describe('tamper-evident audit chain', () => {
 
   it('cannot be re-chained from a copy of the database without the passphrase', async () => {
     const { vault, path } = await vaultWith(3);
-    // An attacker with the file edits a row and recomputes every hash with a
-    // key of their own: verification under the vault's key still fails.
     const forgedKey = Buffer.alloc(32, 9);
     const db = new Database(path);
     db.prepare("UPDATE vault_audit_events SET outcome = 'denied' WHERE chain_seq = 2").run();
@@ -158,7 +154,6 @@ describe('tamper-evident audit chain', () => {
     const dir = mkdtempSync(join(tmpdir(), 'cred-audit-chain-'));
     dirs.push(dir);
     const path = join(dir, 'vault.db');
-    // The audit table as releases before the chain created it.
     const db = new Database(path);
     db.exec(`CREATE TABLE vault_audit_events (
       id TEXT PRIMARY KEY, timestamp TEXT NOT NULL, actor_type TEXT NOT NULL, actor_id TEXT NOT NULL,
@@ -173,7 +168,6 @@ describe('tamper-evident audit chain', () => {
     const first = new CredVault({ passphrase, storage: 'sqlite', path });
     await first.init();
     first.writeAuditEvent(event('evt_new_1'));
-    // A second process (or a restart) opening the upgraded file.
     const second = new CredVault({ passphrase, storage: 'sqlite', path });
     await second.init();
     second.writeAuditEvent(event('evt_new_2'));
@@ -197,7 +191,6 @@ describe('tamper-evident audit chain', () => {
       sensitive_hmac: null, metadata_json: '{"n":1}', error_message: null, created_at: '2026-10-30T00:00:01.000Z',
     };
     expect(auditChainHash(Buffer.alloc(32, 7), auditChainGenesis(0), 1, row)).toBe('Yxg0YKGq69LOBIf1RfQTtKtEWihd3RbA97CUMvvYJSE');
-    // Every field distinct and non-null, so swapping any two changes the hash.
     const distinct = Object.fromEntries(AUDIT_CHAIN_FIELDS.map((field, i) => [field, `v${String(i + 1).padStart(2, '0')}`])) as unknown as AuditRow;
     expect(auditChainHash(Buffer.alloc(32, 7), auditChainGenesis(0), 1, distinct)).toBe('n-9eyumMc9s49AZPHGp9G0Uu8laY4pKtkItAPxbba2g');
   });

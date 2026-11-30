@@ -1,7 +1,3 @@
-// Start a Cred server for the hackathon from a plain JSON configuration:
-// trusted WIMSE trust domains (trust bundle files), optional Txn-Token trust
-// per domain, and the agents that workloads map to. Uses the built packages
-// (run `npm run build` first; demo.mjs and serve.mjs do it when needed).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -49,7 +45,6 @@ export async function startCred(cfg, { stateDir, quiet = true, responseSigning, 
   const adminToken = `cred_admin_${crypto.randomBytes(24).toString('hex')}`;
   const agentToken = `cred_at_${crypto.randomBytes(24).toString('hex')}`;
 
-  // Trust anchors, loaded from files exchanged out of band.
   const trustDomains = {};
   for (const [td, t] of Object.entries(cfg.trustDomains ?? {})) {
     trustDomains[td] = cred.loadTrustBundle({ path: t.witBundle }, { keyUse: t.keyUse ?? 'wit-svid' });
@@ -65,10 +60,6 @@ export async function startCred(cfg, { stateDir, quiet = true, responseSigning, 
     };
   }
 
-  // One did:key identity per agent; a workload maps to exactly one agent.
-  // A participant who brings their own did:key sets agents[].did and keeps the
-  // private key. Otherwise Cred generates one and writes it to
-  // <state>/agents/<name>.json, since every Delegation Token is DPoP-bound to it.
   const agents = {};
   const mappings = [];
   for (const a of cfg.agents ?? []) {
@@ -90,7 +81,7 @@ export async function startCred(cfg, { stateDir, quiet = true, responseSigning, 
   const source = cred.createWimseIdentitySource({
     trustDomains,
     replay: cred.createReplayCache(),
-    replayMode: 'single-process', // This loopback harness runs one server process.
+    replayMode: 'single-process',
     httpSignature: cfg.httpSignature ?? {},
   });
 
@@ -109,7 +100,6 @@ export async function startCred(cfg, { stateDir, quiet = true, responseSigning, 
     externalIdentity: {
       sources: [source], mappings,
       ...(Object.keys(txnTokens).length ? { txnTokens } : {}),
-      // Cred's own WIT and key, to sign responses a request asks for (http-signature-08 §3.5).
       ...(responseSigning ? { responseSigning } : {}),
     },
   });
@@ -118,7 +108,6 @@ export async function startCred(cfg, { stateDir, quiet = true, responseSigning, 
 
   const now = new Date().toISOString();
   const user = cfg.user ?? 'alice';
-  // The user's delegated credential at the provider (a placeholder token for the mock provider).
   await s.vault.store({
     provider: 'google', userId: user, accessToken: `ya29.demo-${crypto.randomBytes(6).toString('hex')}`, refreshToken: '1//demo',
     expiresAt: new Date(Date.now() + 3600_000), scopes: cfg.connectionScopes ?? ['calendar.readonly', 'calendar.events'],

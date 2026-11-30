@@ -96,13 +96,11 @@ describe('RotationEngine.startRotation()', () => {
 
   it('allows new rotation if previous one is idle (completed)', async () => {
     const first = await engine.startRotation(CONNECTION_ID, 'dual_active');
-    // Advance to testing and promote → puts it in idle state
     await engine.advanceToTesting(first.id, 'v2');
     await engine.promoteRotation(first.id);
     const completed = (await backend.getRotation(first.id))!;
     expect(completed.state).toBe('idle');
 
-    // Should allow new rotation now
     const second = await engine.startRotation(CONNECTION_ID, 'dual_active');
     expect(second.id).not.toBe(first.id);
     expect(second.state).toBe('pending');
@@ -142,22 +140,19 @@ describe('RotationEngine — dual_active strategy', () => {
 
   it('promoteRotation: pending → current, current → previous', async () => {
     let rotation = await engine.startRotation(CONNECTION_ID, 'dual_active');
-    // Set initial current version
     await backend.updateRotation(rotation.id, { current_version_id: 'enc-token-v1', state: 'pending' });
     rotation = (await backend.getRotation(rotation.id))!;
 
-    // Advance to testing with pending token
     const testing = await engine.advanceToTesting(rotation.id, 'enc-token-v2');
     expect(testing.state).toBe('testing');
     expect(testing.pendingVersionId).toBe('enc-token-v2');
 
-    // Promote
     const promoted = await engine.promoteRotation(rotation.id);
 
     expect(promoted.state).toBe('idle');
-    expect(promoted.currentVersionId).toBe('enc-token-v2');   // new current
-    expect(promoted.previousVersionId).toBe('enc-token-v1');  // old current is now previous
-    expect(promoted.pendingVersionId).toBeNull();             // pending cleared
+    expect(promoted.currentVersionId).toBe('enc-token-v2');
+    expect(promoted.previousVersionId).toBe('enc-token-v1');
+    expect(promoted.pendingVersionId).toBeNull();
   });
 
   it('rollbackRotation: previous → current', async () => {
@@ -173,7 +168,6 @@ describe('RotationEngine — dual_active strategy', () => {
 
     const rolledBack = await engine.rollbackRotation(rotation.id);
 
-    // After rollback: previous (enc-token-v1) becomes current again
     expect(rolledBack.state).toBe('idle');
     expect(rolledBack.currentVersionId).toBe('enc-token-v1');
     expect(rolledBack.pendingVersionId).toBeNull();
@@ -190,7 +184,6 @@ describe('RotationEngine — dual_active strategy', () => {
   });
 
   it('throws when rolling back from idle state', async () => {
-    // Start, advance, and promote to get to idle
     const rotation = await engine.startRotation(CONNECTION_ID, 'dual_active');
     await engine.advanceToTesting(rotation.id, 'v2');
     await engine.promoteRotation(rotation.id);
@@ -249,10 +242,9 @@ describe('RotationEngine.runDueRotations()', () => {
   it('processes rotations where nextRotationAt <= now', async () => {
     const rotation = await engine.startRotation(CONNECTION_ID, 'single_swap', 60);
 
-    // Manually set next_rotation_at to the past
     await backend.updateRotation(rotation.id, {
       next_rotation_at: new Date(Date.now() - 1000).toISOString(),
-      state: 'idle', // must be idle to be picked up
+      state: 'idle',
     });
 
     const results = await engine.runDueRotations();
@@ -279,7 +271,6 @@ describe('RotationEngine.runDueRotations()', () => {
 
   it('returns empty array when no rotations are due', async () => {
     const rotation = await engine.startRotation(CONNECTION_ID, 'dual_active', 3600);
-    // nextRotationAt is in the future — should NOT be picked up
     void rotation;
 
     const results = await engine.runDueRotations();
@@ -290,7 +281,6 @@ describe('RotationEngine.runDueRotations()', () => {
     const rotation = await engine.startRotation(CONNECTION_ID, 'dual_active');
     await engine.advanceToTesting(rotation.id, 'pending-v2');
 
-    // Simulate 6 minutes ago updated_at
     const sixMinutesAgo = new Date(Date.now() - 6 * 60 * 1000).toISOString();
     await backend.updateRotation(rotation.id, { updated_at: sixMinutesAgo });
 

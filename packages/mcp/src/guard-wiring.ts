@@ -180,16 +180,6 @@ export function wireGuardedTool<TInput extends object, TContext>(
 
   return async (input: TInput, ctx: TContext): Promise<CallToolResult> => {
     const guardInput = { ...input, ...toGuardInput(input, ctx) } as unknown as CredToolInput;
-    // wrapMcpToolHandler mutates its ctx argument in place (sets
-    // guardDecision/guardAuditEvent) before calling the wrapped handler. `ctx`
-    // here is normally the single toolContext object built once per MCP
-    // server instance and shared across every call — mutating it directly
-    // would let concurrent in-flight tool calls (the MCP SDK does not
-    // serialize CallToolRequestSchema dispatch) clobber each other's guard
-    // decision before the handler reads it back via summarizeGuardDecision.
-    // A per-call shallow copy isolates each call's guard state while still
-    // sharing the same underlying services (cred, tokenCache, etc.) by
-    // reference.
     const perCallCtx = { ...ctx } as TContext;
     const result = await wrapped(guardInput, perCallCtx as unknown as McpToolContext);
     return result as unknown as CallToolResult;

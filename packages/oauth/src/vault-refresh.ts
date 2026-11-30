@@ -35,8 +35,6 @@ export function toVaultRefreshAdapter(adapter: Pick<ServiceAdapter, 'refreshAcce
     async refreshAccessToken(refreshToken, clientId, clientSecret) {
       const result = await adapter.refreshAccessToken({ refreshToken, clientId, clientSecret });
       if (typeof result.access_token !== 'string' || result.access_token === '') {
-        // Storing an empty token over a working refresh token would lose the
-        // connection for nothing; refuse the refresh instead.
         throw new Error('Token refresh returned no access token');
       }
       const scopes = statedScopes(result);

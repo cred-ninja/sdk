@@ -159,9 +159,7 @@ class LinkHandle implements CredLink {
         return;
       case 'active':
         if (this.session?.suspected) {
-          // The user is starting over; end the attempt that was waiting on a relayed result.
           this.endWithDetectedExit();
-          // The onExit callback may have destroyed the handle (or opened it again): then there is nothing to start.
           if (this.isDestroyedOrBusy()) return;
           this.open();
           return;
@@ -202,10 +200,7 @@ class LinkHandle implements CredLink {
     this.state = 'destroyed';
   }
 
-  // ── modes ────────────────────────────────────────────────────────────────
-
   private openPopup(win: Window): void {
-    // Must stay synchronous: window.open is only allowed inside the user gesture.
     const popup = win.open(this.config.authorizeUrl, '_blank', popupFeatures(win));
     if (isPopupUnusable(popup)) {
       try {
@@ -226,9 +221,7 @@ class LinkHandle implements CredLink {
       const target = win.top ?? win;
       target.location.href = url;
     } catch (err) {
-      // A cross-origin or sandboxed frame may not navigate the top window. Stay retryable.
       this.state = 'idle';
-      // DOMException is not an Error subclass in every environment; read its name structurally.
       const name = typeof err === 'object' && err !== null ? (err as { name?: unknown }).name : undefined;
       const reason = typeof name === 'string' && name !== '' ? ` (${name})` : '';
       throw new CredLinkError(
@@ -257,8 +250,6 @@ class LinkHandle implements CredLink {
     container.appendChild(iframe);
   }
 
-  // ── session lifecycle ────────────────────────────────────────────────────
-
   private startSession(win: Window, source: () => unknown): Session {
     const session: Session = {
       source,
@@ -285,8 +276,6 @@ class LinkHandle implements CredLink {
       session.channel = channel;
       session.onRelay = (event: MessageEvent) => this.handleRelay(session, event.data);
       channel.addEventListener('message', session.onRelay);
-      // The relay is bound to this flow: offers name SHA-256(token). Until the digest is known
-      // (or if Web Crypto is missing) this widget does not claim anything.
       if (!this.flowIdPromise) this.flowIdPromise = computeFlowId(this.config.token);
       void this.flowIdPromise.then((flowId) => {
         if (this.session === session) session.flowId = flowId;
@@ -296,7 +285,6 @@ class LinkHandle implements CredLink {
   }
 
   private handleMessage(session: Session, event: MessageEvent): void {
-    // Security boundary: right origin, right window, well-formed. Anything else is dropped silently.
     if (this.session !== session || this.state !== 'active') return;
     if (event.origin !== this.config.origin) return;
     const expected = session.source();
@@ -309,7 +297,6 @@ class LinkHandle implements CredLink {
         session.lastStep = message.step;
         session.lastProvider = message.provider;
         session.providerStepAt = message.step === 'provider' ? Date.now() : null;
-        // handoff is honored in popup mode only; elsewhere the step is recorded and the field ignored.
         if (message.handoff === 'redirect' && this.config.mode === 'popup' && message.provider) {
           this.handoffToRedirect(session, message.provider);
         }
@@ -318,9 +305,7 @@ class LinkHandle implements CredLink {
         if (session.iframe) session.iframe.style.height = `${Math.ceil(message.height)}px`;
         return;
       case LINK_MESSAGE_TYPES.result:
-        // Ack first, before teardown and callbacks, so the hosted page does not fall back to redirect.
         try {
-          // event.source passed the source check above, so it is the popup or iframe window.
           (event.source as Window).postMessage(linkAckMessage(), this.config.origin);
         } catch {
           // Ignore: the window may be gone; the hosted page then falls back on its own.
@@ -332,7 +317,6 @@ class LinkHandle implements CredLink {
 
   /** The single finish path for a validated result, from postMessage or from the relay. */
   private finishWithResult(message: Extract<LinkMessage, { type: 'cred.link.result' }>): void {
-    // Strip the envelope fields; deliver the result fields only.
     const { type: _type, v: _v, ...result } = message;
     this.teardown();
     this.state = 'spent';
@@ -352,7 +336,6 @@ class LinkHandle implements CredLink {
     try {
       this.openRedirect(win, this.config.handoffUrl);
     } catch (err) {
-      // The page cannot navigate its top window: this attempt is over here, so say so, then surface why.
       this.deliver({ outcome: 'exit', step: 'provider', provider });
       throw err;
     }
@@ -384,10 +367,8 @@ class LinkHandle implements CredLink {
       case LINK_RELAY_MESSAGE_TYPES.deliver: {
         if (session.claims.get(message.offer_id) !== message.claim_id) return;
         session.claims.delete(message.offer_id);
-        // Late delivery: the return page may already have handled the result itself. Drop it unanswered.
         const now = Date.now();
         if (now > message.deadline || message.deadline - now > LINK_RELAY_RECEIPT_TIMEOUT_MS) return;
-        // Same validation as a postMessage result.
         const result = parseLinkMessage(message.message);
         if (!result || result.type !== LINK_MESSAGE_TYPES.result) return;
         if (!this.isRelayEligible(session)) return;
@@ -399,7 +380,6 @@ class LinkHandle implements CredLink {
             claim_id: message.claim_id,
           });
         } catch {
-          // No receipt means the return page delivers the result itself; do not deliver it here too.
           return;
         }
         this.finishWithResult(result);
@@ -425,8 +405,6 @@ class LinkHandle implements CredLink {
     session.pollTimer = null;
     const sinceProvider = session.providerStepAt === null ? Infinity : Date.now() - session.providerStepAt;
     if (sinceProvider <= LINK_OPENER_LOSS_WINDOW_MS) {
-      // Suspected opener loss: the provider's pages likely cut the popup off and the result will come by
-      // redirect. Stay open and eligible for the relay until it does, or the transaction can no longer finish.
       session.suspected = true;
       session.lastStep = 'provider';
       session.graceTimer = setTimeout(() => {
