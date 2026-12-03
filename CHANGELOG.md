@@ -192,6 +192,8 @@ TOFU proof sent a second time (sign a new one for each request).
 - TypeScript SDK tests: make the identity key-copy regression deterministic.
 - Document Guard error handling, broker exercise meters, and draft -02 HTTP
   conformance coverage.
+- Verify both allowed and refused HTTP methods on root delegation membership
+  constraints, including whether the request reached the provider.
 
 ## [2.1.0] - 2026-11-13
 
