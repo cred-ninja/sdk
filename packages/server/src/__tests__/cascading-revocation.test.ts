@@ -401,7 +401,8 @@ describe('cascading revocation', () => {
       status: 'revoked',
       revokedAncestorId: root.delegation_id,
     });
-  });
+    // The watchdog also covers disk-backed fixture setup. The assertions above time revocation alone.
+  }, 30_000);
 
   it('cascades the same way on the file vault backend', async () => {
     const { app, vault } = createServer(makeTestConfig({ vaultStorage: 'file', vaultPath: path.join(tmpDir, 'vault.json'), allowAgentsWithoutPermission: true }));
