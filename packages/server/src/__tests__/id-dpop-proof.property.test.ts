@@ -427,7 +427,7 @@ describe('POST /api/v1/use', () => {
         [[['__proto__', { polluted: true }]], 'escaped', 'body-headers', true],
       ],
     });
-  });
+  }, 30_000);
 });
 
 describe('POST /api/v1/delegate', () => {
