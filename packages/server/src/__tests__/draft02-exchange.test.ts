@@ -9,12 +9,14 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import fs from 'fs';
 import path from 'path';
+import assert from 'node:assert/strict';
 import crypto, { createPrivateKey, generateKeyPairSync, type KeyObject } from 'node:crypto';
 import {
   createVerificationKey,
   signCompactJws,
   staticKeyResolver,
   verifyAgentDelegationChain,
+  type KnownDelegationConstraint,
 } from '@credninja/attenuation';
 import { createServer } from '../server.js';
 import type { ServerConfig } from '../config.js';
@@ -367,30 +369,38 @@ describe('cumulative ledger across hops', () => {
 });
 
 describe('child exercise ceilings', () => {
-  it.each(['direct issuance', 'grant exchange'])('enforces inherited request and response ceilings after %s', async (issuance) => {
-    const { app } = await setup();
-    const destination = 'https://www.googleapis.com/oauth2/v3/userinfo';
-    const root = await delegateRoot(app, { constraints: [
-      { key: 'destination', prefix: destination },
-      { key: 'response_bytes', max: 3 },
-    ] });
-    expect(root.status).toBe(200);
+  type ChildIssuance = 'direct issuance' | 'grant exchange';
+  const issuancePaths: ChildIssuance[] = ['direct issuance', 'grant exchange'];
+  const destination = 'https://www.googleapis.com/oauth2/v3/userinfo';
+  const otherDestination = 'https://www.googleapis.com/oauth2/v2/userinfo';
 
+  async function issueChild(app: Parameters<typeof request>[0], constraints: KnownDelegationConstraint[], issuance: ChildIssuance) {
+    const root = await delegateRoot(app, { constraints });
+    expect(root.status).toBe(200);
     const child = await subdelegate(app, root.body.receipt, CHILD, issuance === 'grant exchange' ? { exchange: 'grant' } : {});
     expect(child.status).toBe(200);
     const issued = issuance === 'grant exchange'
       ? await exchange(app, child.body.delegation_grant, actorToken(CHILD))
       : child;
     expect(issued.status).toBe(200);
-    const token = issued.body.access_token;
-    expect(token).toBeTypeOf('string');
+    const token: unknown = issued.body.access_token;
+    assert(typeof token === 'string', 'Expected a child Delegation Token');
+    return token;
+  }
+
+  it.each(issuancePaths)('enforces inherited request and response ceilings after %s', async (issuance) => {
+    const { app } = await setup();
+    const token = await issueChild(app, [
+      { key: 'destination', prefix: destination },
+      { key: 'response_bytes', max: 3 },
+    ], issuance);
 
     const upstream = vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(new Response('éa'))
       .mockResolvedValueOnce(new Response('éab'));
     try {
       const outside = await exerciseAs(app, CHILD, token, {
-        url: 'https://www.googleapis.com/oauth2/v2/userinfo', method: 'GET',
+        url: otherDestination, method: 'GET',
       }, { base: BASE });
       expect(outside.status).toBe(403);
       expect(outside.body).toMatchObject({ error: 'ceiling_exceeded', constraint: 'destination' });
@@ -409,6 +419,55 @@ describe('child exercise ceilings', () => {
     } finally {
       upstream.mockRestore();
     }
+  });
+
+  describe.each(issuancePaths)('%s', (issuance) => {
+    it.each([
+      { name: 'one_of', constraint: { one_of: [destination] } },
+      { name: 'not_one_of', constraint: { not_one_of: [otherDestination] } },
+    ])('applies an inherited destination $name before dispatch', async ({ constraint }) => {
+      const { app } = await setup();
+      const token = await issueChild(app, [{ key: 'destination', ...constraint }], issuance);
+      const upstream = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('accepted'));
+      try {
+        const accepted = await use(app, CHILD, token);
+        expect(accepted.status).toBe(200);
+        expect(accepted.body.body).toBe('accepted');
+        expect(upstream).toHaveBeenCalledTimes(1);
+
+        const denied = await exerciseAs(app, CHILD, token, { url: otherDestination, method: 'GET' }, { base: BASE });
+        expect(denied.status).toBe(403);
+        expect(denied.body).toMatchObject({ error: 'ceiling_exceeded', constraint: 'destination' });
+        expect(upstream).toHaveBeenCalledTimes(1);
+      } finally {
+        upstream.mockRestore();
+      }
+    });
+
+    it.each([
+      { name: 'min', constraint: { min: 3 }, refusedBody: 'é' },
+      { name: 'rank', constraint: { rank: 3 }, refusedBody: 'éab' },
+    ])('applies an inherited response byte $name after dispatch', async ({ constraint, refusedBody }) => {
+      const { app } = await setup();
+      const token = await issueChild(app, [{ key: 'response_bytes', ...constraint }], issuance);
+      const upstream = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response('éa'))
+        .mockResolvedValueOnce(new Response(refusedBody));
+      try {
+        const accepted = await use(app, CHILD, token);
+        expect(accepted.status).toBe(200);
+        expect(accepted.body.body).toBe('éa');
+        expect(upstream).toHaveBeenCalledTimes(1);
+
+        const denied = await use(app, CHILD, token);
+        expect(denied.status).toBe(403);
+        expect(denied.body).toMatchObject({ error: 'ceiling_exceeded', constraint: 'response_bytes', withheld: true });
+        expect(denied.body).not.toHaveProperty('body');
+        expect(upstream).toHaveBeenCalledTimes(2);
+      } finally {
+        upstream.mockRestore();
+      }
+    });
   });
 });
 
