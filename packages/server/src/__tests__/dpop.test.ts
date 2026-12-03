@@ -627,23 +627,34 @@ describe('lifetimes (Section 10.6) and the revocation path (Section 7)', () => {
     expect(() => makeServer({ receiptTtlSeconds: 3600 })).not.toThrow();
   });
 
-  it('revokes at DELETE /delegation/{jti} within 1 second, and the next use is refused', async () => {
+  it('observes single-token revocation refusal within 1 second of DELETE /delegation/{jti}', async () => {
     const agent = await generateAgentIdentity();
     const { app } = await setup();
     const minted = await delegateAs(app, agent);
+    expect(minted.status).toBe(200);
     const id = minted.body.delegation_id as string;
     expect(claimsOf(minted.body.receipt).jti).toBe(id as unknown as number);
-    const started = Date.now();
+    const upstream = mockUpstream();
+    expect((await useAs(app, agent, minted.body.access_token)).status).toBe(200);
+    expect(upstream).toHaveBeenCalledTimes(1);
+    upstream.mockClear();
+
+    const started = performance.now();
     const revoked = await request(app).delete(`/delegation/${id}`).query({ user_id: 'alice' }).set('Authorization', `Bearer ${TEST_TOKEN}`);
-    const wall = Date.now() - started;
+    const acknowledgementMs = performance.now() - started;
+    const res = await useAs(app, agent, minted.body.access_token);
+    const refusalMs = performance.now() - started;
+    if (process.env.CRED_TEST_LOG_REVOCATION === '1') {
+      console.log(JSON.stringify({
+        fixture: 'single', acknowledgementMs, handlerMs: revoked.body.elapsed_ms, refusalMs,
+        acknowledgementStatus: revoked.status, refusalStatus: res.status, upstreamCalls: upstream.mock.calls.length,
+      }));
+    }
     expect(revoked.status).toBe(200);
     expect(revoked.body.revoked_count).toBe(1);
-    expect(revoked.body.elapsed_ms).toBeLessThan(1000);
-    expect(wall).toBeLessThan(1000);
-    const upstream = mockUpstream();
-    const res = await useAs(app, agent, minted.body.access_token);
     expect(res.status).toBe(401);
     expect(res.body.error).toBe('delegation_revoked');
+    expect(refusalMs).toBeLessThan(1_000);
     expect(upstream).not.toHaveBeenCalled();
   });
 });
