@@ -15,13 +15,15 @@ test('HTTP conformance source links point to the named evidence', () => {
   assert.ok(links.length > 0, 'Missing conformance source links');
   for (const [, revision, path, fragment, title] of links) {
     const source = readFileSync(new URL(`../../${path}`, matrix), 'utf8');
-    if (!revision && !fragment) continue;
-    const range = `${path}#${fragment}`;
-    assert.equal(revision, baseline, `Pin ${range} to the evidence baseline`);
-    const lines = /^L(\d+)(?:-L(\d+))?$/.exec(fragment ?? '');
-    assert.ok(lines, `Invalid line range in ${range}`);
-    const [, first, last = first] = lines;
-    assert.ok(Number(first) > 0 && Number(last) >= Number(first), range);
+    if (!revision && !fragment && !title) continue;
+    const range = fragment ? `${path}#${fragment}` : path;
+    if (revision || fragment) {
+      assert.equal(revision, baseline, `Pin ${range} to the evidence baseline`);
+      const lines = /^L(\d+)(?:-L(\d+))?$/.exec(fragment ?? '');
+      assert.ok(lines, `Invalid line range in ${range}`);
+      const [, first, last = first] = lines;
+      assert.ok(Number(first) > 0 && Number(last) >= Number(first), range);
+    }
     if (path.endsWith('.test.ts')) {
       assert.ok(title, `Missing test names for ${range}`);
       const names = new Set([...source.matchAll(testDeclaration)].map(([, , name]) =>
