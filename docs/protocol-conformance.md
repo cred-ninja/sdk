@@ -2,9 +2,8 @@
 
 > Status: **first-pass map**, maintained alongside [`cred-ninja/protocol`](https://github.com/cred-ninja/protocol).
 > This SDK is named as the protocol's reference implementation. This document maps
-> what the SDK actually implements to the protocol's capabilities and the six RFCs
-> it profiles, and tracks the gaps. It should be reconciled with the protocol
-> repo's formal conformance section as that stabilizes. The spec is at
+> what the SDK implements against the protocol's capabilities and the RFCs it
+> profiles. The spec is at
 > [`draft-sweeney-wimse-credential-delegation-02`](https://datatracker.ietf.org/doc/html/draft-sweeney-wimse-credential-delegation-02)
 > (posted 2026-10-30; individual I-D). Its offline companion is
 > `draft-asor-wimse-agent-delegation-chain`, and the WIMSE WG has since adopted
@@ -101,7 +100,8 @@ via the `Cred-Protocol-Version` HTTP header. The protocol repo now fixes
 
 ## Open questions / next steps
 
-- [ ] Reconcile this table against the protocol repo's formal conformance section (needs that repo in scope, or its `CONFORMANCE` doc).
+- [x] Compare the [protocol conformance snapshot](https://github.com/cred-ninja/protocol/blob/a32a03187d60a31cc3d745ab8ac4de36adfdade2/CONFORMANCE.md)
+  with the draft and the SDK's [HTTP evidence](conformance/http-02-matrix.md).
 - [ ] Complete the [draft -02 HTTP requirement-to-test matrix](conformance/http-02-matrix.md) and its verification tracked in [#118](https://github.com/cred-ninja/sdk/issues/118).
 - [ ] Decide biscuit vs Ed25519-receipt token profile (SDK ↔ daemon convergence).
 - [x] Fix the canonical `CRED_PROTOCOL_VERSION` string and wire the handshake. *(Done — `0.1.0` with explicit unsupported-version rejection.)*
@@ -157,11 +157,24 @@ via the `Cred-Protocol-Version` HTTP header. The protocol repo now fixes
 
 ## WIMSE composition tracking
 
-- [ ] Track the AIMS example composing Sections 10.4.3, 10.5, 10.8, and
-  10.6: require re-verification at every hop, monotonic narrowing, preserved
-  delegated subject and accurate actor attribution, and reconstructable
-  evidence for Section 11. RFC 8693 Section 4.1's `act` is an attribution
-  carrier; it does not establish delegated authority.
+[AIMS -00](https://datatracker.ietf.org/doc/html/draft-ietf-wimse-aims-00)
+describes a protected agent (§10.4.3), reduced authority for a transaction
+(§10.5), and a tool calling a service (§10.8). In a single trust domain, a
+protected agent can request a Cred brokered delegation for a verified user and
+then use that delegation to read a file through Cred. The server checks the
+workload proof on each request. A required Txn-Token further limits the user,
+operation and scope of the brokered request. The audit record carries the
+verified workload and transaction when present.
+
+The [transaction enforcement](../packages/server/src/__tests__/txn-token-enforcement.test.ts)
+and [audit attribution](../packages/server/src/__tests__/audit-attribution.test.ts)
+fixtures cover these boundaries. For SDK receipt handoffs, each child must
+preserve the subject, narrow or retain authority, and record the new actor
+under a signed parent commitment. An RFC 8693 `act` claim supplies attribution.
+Verified proof and standing supply authority.
+
+- [ ] Verify the §10.6 cross-domain handoff and §11 evidence reconstruction
+  across independently operated authorization servers.
 - [ ] Reconcile the Oct 1 `instance_bound` test-vector note. The original
   Oct 1 sweep text was not recovered; this item is reconstructed from the
   Oct 6 report's one-line summary and records only that a note about an

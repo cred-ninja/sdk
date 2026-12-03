@@ -4,6 +4,13 @@ Baseline [draft-sweeney-wimse-credential-delegation-02](https://datatracker.ietf
 
 **HTTP cases** identifies the specific behavior asserted by linked route fixtures. **Partial** covers a related SDK path with a difference in behavior, transport or test scope. **Gap** identifies a missing path or missing evidence for the stated behavior. **Optional** identifies a draft variant outside the SDK's online exercise path. The links describe source-inspected evidence. No tests or external vector runners were executed for this matrix. Linked provider fixtures use controlled responses.
 
+The [formal protocol snapshot](https://github.com/cred-ninja/protocol/blob/a32a03187d60a31cc3d745ab8ac4de36adfdade2/CONFORMANCE.md)
+covers the delegation server, the agent client, optional native resource
+servers, and historical interoperability vectors. This matrix uses draft -02
+§5.2's equal-or-narrower rule for sub-delegation and §7's authority-check
+boundary for in-flight requests. The snapshot's historical vector results
+apply to the SDK revision named there.
+
 ## 4. Agent identity
 
 | Draft requirement | Status | Evidence and limits |
