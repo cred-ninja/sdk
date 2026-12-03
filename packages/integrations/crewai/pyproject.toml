@@ -14,7 +14,7 @@ authors = [{ name = "Cred", email = "hello@cred.ninja" }]
 keywords = ["cred", "crewai", "oauth", "delegation", "ai-agents"]
 dependencies = [
     "cred-auth>=2.2.0,<3.0.0",
-    "crewai>=0.11",
+    "crewai>=0.95.0",
 ]
 
 [project.urls]

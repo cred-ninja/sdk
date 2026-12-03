@@ -382,11 +382,8 @@ class TestCrewAICompatibility:
         assert isinstance(schema, dict)
 
     def test_is_base_tool(self, tool):
-        from crewai import tools
-        if hasattr(tools, "BaseTool"):
-            from crewai.tools import BaseTool
-        else:
-            from langchain_core.tools import BaseTool
+        from crewai.tools import BaseTool
+
         assert isinstance(tool, BaseTool)
 
 

@@ -461,8 +461,8 @@ export function unresolvableRankLabels(
  * has no ordering unless one was registered for it.
  */
 function registeredOrdering(key: string, orderings: RankOrderings): readonly string[] | undefined {
-  const ordering: unknown = Object.prototype.hasOwnProperty.call(orderings, key) ? orderings[key] : undefined;
-  return Array.isArray(ordering) ? (ordering as readonly string[]) : undefined;
+  const ordering = Object.prototype.hasOwnProperty.call(orderings, key) ? orderings[key] : undefined;
+  return Array.isArray(ordering) ? ordering : undefined;
 }
 
 function resolveRank(key: string, rank: number | string, orderings: RankOrderings): RankResolution {
