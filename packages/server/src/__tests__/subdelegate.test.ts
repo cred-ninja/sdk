@@ -1458,6 +1458,29 @@ describe('POST /api/v1/subdelegate', () => {
     expect(res.body.error).toBe('invalid_constraints');
   });
 
+  it('authorizes a grant with the inherited running-count max but refuses a new one', async () => {
+    const { app, vault } = await setupVaultWithTokenAndPermissions();
+    const parentReceipt = constrainedParent([{ key: 'max_calls', max: 50 }], 'del_cp_asor02_grant_calls');
+    const authorization = { parent_receipt: parentReceipt, exchange: 'grant' };
+    const inherited = await request(app)
+      .post('/api/v1/subdelegate')
+      .set('Authorization', `Bearer ${TEST_TOKEN}`)
+      .send(subdelegateBody(authorization));
+    expect(inherited.status).toBe(200);
+    expect(inherited.body.delegation_grant).toBeTypeOf('string');
+    expect(inherited.body).not.toHaveProperty('access_token');
+
+    await vault.delete({ provider: 'google', userId: 'default' });
+    const narrowed = await request(app)
+      .post('/api/v1/subdelegate')
+      .set('Authorization', `Bearer ${TEST_TOKEN}`)
+      .send(subdelegateBody({ ...authorization, constraints: [{ key: 'max_calls', max: 10 }] }));
+    expect(narrowed.status).toBe(400);
+    expect(narrowed.body.error).toBe('invalid_constraints');
+    expect(narrowed.body).not.toHaveProperty('delegation_grant');
+    expect(narrowed.body).not.toHaveProperty('access_token');
+  });
+
   it('a sub-delegated Delegation Token whose parent the cumulative ledger does not hold is denied at /api/v1/use', async () => {
     const { app } = await setupVaultWithTokenAndPermissions();
     const res = await request(app)
