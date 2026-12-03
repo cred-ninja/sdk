@@ -25,11 +25,13 @@ configure it keeps 2.1.0's authentication behavior exactly.
 
 ## Node and GraphQL compatibility
 
-The workspace, `@credninja/guard`, `@credninja/server`, `@credninja/mcp` and
-generated server projects require Node.js 22.x, 24.x, or 26+
+`@credninja/guard`, `@credninja/server`, `@credninja/mcp` and generated server
+projects require Node.js 22.x, 24.x, or 26+
 (`^22.0.0 || ^24.0.0 || >=26.0.0`), matching GraphQL 17. Node 23 and 25 are
 excluded; move those deployments to a supported runtime before upgrading.
 Packages without the GraphQL runtime dependency keep their existing declarations.
+Contributors building the repository need Node.js 22.13 or later on the 22 line,
+which ESLint 10 requires.
 
 The classifier adopts GraphQL 17 grammar, including empty selections such as `{}`,
 `mutation {}` and nested empty selections. Syntax acceptance does not replace grant
