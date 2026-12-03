@@ -146,6 +146,8 @@ deployment.
 - `@credninja/server`: `extra_headers` on `POST /api/v1/use` can no longer forward
   `Txn-Token`, `Workload-Identity-Token`, `DPoP`, `Content-Digest` or
   `Accept-Signature` to a provider.
+- `@credninja/server`: an authenticated Link client can revoke a bound delegation
+  and its descendants while keeping the connection and sibling tokens available.
 - `@credninja/ai`: show how to configure the same agent identity for delegation
   and exercise in the default handle-mode quick start.
 

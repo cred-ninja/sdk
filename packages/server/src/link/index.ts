@@ -12,6 +12,7 @@
  *   GET    /link/v1/connections?subject=             client auth
  *   GET    /link/v1/connections/:id                  client auth
  *   DELETE /link/v1/connections/:id                  client auth
+ *   DELETE /link/v1/connections/:id/delegations/:jti client auth
  *   POST   /link/v1/connections/:id/activate         client auth
  *   POST   /link/v1/connections/:id/refresh          client auth
  *   POST   /link/v1/connections/:id/reauth           client auth
@@ -24,6 +25,7 @@
  */
 
 import type { Express, NextFunction, Request, RequestHandler, Response } from 'express';
+import { rateLimit } from 'express-rate-limit';
 import { createLinkHooks } from '@credninja/guard';
 import type { GuardLinkContext } from '@credninja/guard';
 import { LINK_PATHS, scopeSetsEqual } from '@credninja/protocol';
@@ -43,9 +45,11 @@ import {
   handleReauthConnection,
   handleRefreshConnection,
   handleRevokeConnection,
+  handleRevokeDelegation,
   handleSetPermission,
   requireLinkClient,
 } from './api.js';
+import type { LinkDelegationRevoker } from './api.js';
 import { LinkClientAuthenticator } from './client-auth.js';
 import type { LinkContext } from './core.js';
 import { sweepExpired, writeGrantAuditBestEffort } from './core.js';
@@ -94,6 +98,8 @@ export interface CreateLinkServiceOptions {
   checkAgentKey: Parameters<typeof handleLinkDelegate>[0]['checkAgentKey'];
   /** Records a Link delegation and sends its Delegation Token. */
   issueToken: Parameters<typeof handleLinkDelegate>[0]['issueToken'];
+  /** Revokes a delegation bound to the authenticated client's connection. */
+  revokeDelegation: LinkDelegationRevoker;
   /** CRED_ALLOW_RAW_TOKENS (default false). */
   allowRawTokens?: boolean;
   /** False under CRED_ALLOW_UNCLASSIFIED_BROKER_CALLS. Default true. */
@@ -102,7 +108,7 @@ export interface CreateLinkServiceOptions {
   allowRedelegationAfterRevocation?: boolean;
   /** Lifetime of Link Delegation Tokens, seconds (default 300, capped at 900). */
   handleTtlSeconds?: number;
-  makeRateLimiter: (max: number) => RequestHandler;
+  rateLimitOptions: (max: number) => NonNullable<Parameters<typeof rateLimit>[0]>;
   /** Start the unref'd expiry sweep interval. Default true. */
   startSweep?: boolean;
 }
@@ -240,10 +246,10 @@ export function createLinkService(options: CreateLinkServiceOptions): LinkServic
   return {
     context: ctx,
     mount(app, adminAuth) {
-      const parLimiter = options.makeRateLimiter(60);
-      const pageLimiter = options.makeRateLimiter(120);
-      const apiLimiter = options.makeRateLimiter(120);
-      const adminLimiter = options.makeRateLimiter(30);
+      const parLimiter = rateLimit(options.rateLimitOptions(60));
+      const pageLimiter = rateLimit(options.rateLimitOptions(120));
+      const apiLimiter = rateLimit(options.rateLimitOptions(120));
+      const adminLimiter = rateLimit(options.rateLimitOptions(30));
       const clientAuthMw = requireLinkClient(ctx);
 
       app.post(LINK_PATHS.par, parLimiter, gate, clientAuthMw, api(handlePar));
@@ -255,6 +261,8 @@ export function createLinkService(options: CreateLinkServiceOptions): LinkServic
       app.get(LINK_PATHS.connections, apiLimiter, gate, clientAuthMw, api(handleListConnections));
       app.get(LINK_PATHS.connection, apiLimiter, gate, clientAuthMw, api(handleGetConnection));
       app.delete(LINK_PATHS.connection, apiLimiter, gate, clientAuthMw, api(handleRevokeConnection));
+      app.delete(LINK_PATHS.revokeDelegation, apiLimiter, gate, clientAuthMw,
+        api((ctx, req, res) => handleRevokeDelegation(ctx, req, res, options.revokeDelegation)));
       app.post(LINK_PATHS.activate, apiLimiter, gate, clientAuthMw, api(handleActivate));
       app.post(LINK_PATHS.refresh, apiLimiter, gate, clientAuthMw, api(handleRefreshConnection));
       app.post(LINK_PATHS.reauth, apiLimiter, gate, clientAuthMw, api(handleReauthConnection));

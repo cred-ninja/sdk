@@ -87,6 +87,7 @@ npm run dev
 | GET | `/link/v1/connections?subject=` | Link client | List a subject's connections |
 | GET | `/link/v1/connections/:id` | Link client | Connection status, provider, subject, grant |
 | DELETE | `/link/v1/connections/:id` | Link client | Revoke the grant and delete secrets; revoke at the provider when safe (`provider_revoked`) |
+| DELETE | `/link/v1/connections/:id/delegations/:jti` | Link client | Revoke the named Link Delegation Token and its descendants |
 | POST | `/link/v1/connections/:id/activate` | Link client | `{ code, subject }`: pending to active (or commit a staged update) |
 | POST | `/link/v1/connections/:id/refresh` | Link client | Force a refresh, status only |
 | POST | `/link/v1/connections/:id/reauth` | Link client | `{ subject }`: reauth pushed request |
@@ -669,6 +670,23 @@ under the revocation rule, and the newer grant stands. A status change alone
 does not refuse it: a reauth confirmed while the old token was still
 working activates normally after that token died and the connection went to
 `needs_reauth`.
+
+**Revoking one Link Delegation Token.** Call
+`DELETE /link/v1/connections/:id/delegations/:jti` with Link client
+authentication and the `delegation_id` from issuance. The route takes no body.
+The same client must own the connection and match the token's stored Link
+binding. Failed authentication and unknown or unrelated connection or
+delegation IDs all return `401 {"error":"access_denied"}` with
+`Cred-Request-Id`.
+
+Success returns `200` with `delegation_id`, `revoked_count`, `revoked_ids`,
+`elapsed_ms`, and `truncated` (whether the cascade reached its depth bound).
+The target and each descendant reached by the cascade return
+`401 delegation_revoked` at `/api/v1/use`.
+Each newly revoked delegation produces one audit event. Repeating the request
+after the cascade completes returns a count of zero and an empty ID list.
+The connection, its provider credentials, agent permissions, and delegations
+outside the cascade keep their existing authority.
 
 **Narrowing without a round trip.** `POST /link/v1/connections/:id/narrow`
 with `{ "subject", "scopes" }` replaces the grant with a subset of itself
