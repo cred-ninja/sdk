@@ -32,6 +32,7 @@ deployment.
   use NUL-delimited Git inventories throughout to handle Unicode, tabs, newlines
   and leading-dash filenames, and refuse marker scanner errors. Remove tracked
   planning artifacts without rewriting history.
+- Refresh the npm lockfile to `cross-spawn` 7.1.2 for GHSA-ghv9-86vm-4v8m.
 
 ### Added: external identity for agents (opt-in)
 
