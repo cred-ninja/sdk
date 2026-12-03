@@ -60,8 +60,23 @@ describe('request-side ceilings', () => {
     ]);
     expect(minted.status).toBe(200);
     const upstream = upstreamReturning(1);
-    expect((await exerciseAs(app, agent, minted.body.access_token, { url: `${FILES}/abc`, method: 'GET' }, { base: BASE })).status).toBe(200);
-    const other = await exerciseAs(app, agent, minted.body.access_token, { url: `${FILES}/xyz`, method: 'GET' }, { base: BASE });
+    const allowed = await exerciseAs(app, agent, minted.body.access_token, {
+      url: `${FILES}/abc?fields=id`, method: 'GET',
+    }, { base: BASE });
+    expect(allowed.status).toBe(200);
+    expect(allowed.body.body).toEqual({ files: [{ id: 'f0' }] });
+    expect(upstream).toHaveBeenCalledTimes(1);
+
+    const wrongMethod = await exerciseAs(app, agent, minted.body.access_token, {
+      url: `${FILES}/abc?fields=id`, method: 'DELETE',
+    }, { base: BASE });
+    expect(wrongMethod.status).toBe(403);
+    expect(wrongMethod.body).toMatchObject({ error: 'ceiling_exceeded', constraint: 'method' });
+    expect(upstream).toHaveBeenCalledTimes(1);
+
+    const other = await exerciseAs(app, agent, minted.body.access_token, {
+      url: `${FILES}/abc-sibling?fields=id`, method: 'GET',
+    }, { base: BASE });
     expect(other.status).toBe(403);
     expect(other.body).toMatchObject({ error: 'ceiling_exceeded', constraint: 'destination' });
     expect(upstream).toHaveBeenCalledTimes(1);
@@ -69,15 +84,73 @@ describe('request-side ceilings', () => {
 });
 
 describe('request-side details', () => {
+  it.each([
+    { constraint: { max: 13 }, refusedName: 'éx', comparator: 'max' },
+    { constraint: { min: 13 }, refusedName: 'x', comparator: 'min' },
+    { constraint: { rank: 13 }, refusedName: 'éx', comparator: 'numeric rank' },
+  ])('compares UTF-8 request bytes against $comparator, including equality', async ({ constraint, refusedName }) => {
+    const agent = await newAgent();
+    const app = await setup();
+    const minted = await delegate(app, agent, [{ key: 'request_bytes', ...constraint }]);
+    expect(minted.status).toBe(200);
+    const upstream = upstreamReturning(1);
+
+    const allowed = await exerciseAs(app, agent, minted.body.access_token, {
+      url: FILES, method: 'POST', body: { name: 'é' },
+    }, { base: BASE });
+    expect(allowed.status).toBe(200);
+    expect(allowed.body.body).toEqual({ files: [{ id: 'f0' }] });
+    expect(upstream).toHaveBeenCalledTimes(1);
+
+    const refused = await exerciseAs(app, agent, minted.body.access_token, {
+      url: FILES, method: 'POST', body: { name: refusedName },
+    }, { base: BASE });
+    expect(refused.status).toBe(403);
+    expect(refused.body).toMatchObject({ error: 'ceiling_exceeded', constraint: 'request_bytes' });
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
+
+  it('compares a method to its rank in the delegation order before dispatch', async () => {
+    const agent = await newAgent();
+    const app = await setup();
+    const minted = await delegate(app, agent, [{ key: 'method', rank: 'GET', order: ['GET', 'POST'] }]);
+    expect(minted.status).toBe(200);
+    const upstream = upstreamReturning(1);
+
+    const allowed = await exerciseAs(app, agent, minted.body.access_token, {
+      url: FILES, method: 'GET',
+    }, { base: BASE });
+    expect(allowed.status).toBe(200);
+    expect(upstream).toHaveBeenCalledTimes(1);
+
+    const refused = await exerciseAs(app, agent, minted.body.access_token, {
+      url: FILES, method: 'POST', body: { name: 'report' },
+    }, { base: BASE });
+    expect(refused.status).toBe(403);
+    expect(refused.body).toMatchObject({ error: 'ceiling_exceeded', constraint: 'method' });
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
+
   it('compares methods in upper case, whatever case the bound uses', async () => {
     const agent = await newAgent();
     const app = await setup();
     const minted = await delegate(app, agent, [{ key: 'method', not_one_of: ['delete'] }]);
+    expect(minted.status).toBe(200);
     const upstream = upstreamReturning(1);
-    const res = await exerciseAs(app, agent, minted.body.access_token, { url: `${FILES}/abc`, method: 'DELETE' }, { base: BASE });
-    expect(res.status).toBe(403);
-    expect(res.body.constraint).toBe('method');
-    expect(upstream).not.toHaveBeenCalled();
+
+    const allowed = await exerciseAs(app, agent, minted.body.access_token, {
+      url: `${FILES}/abc`, method: 'GET',
+    }, { base: BASE });
+    expect(allowed.status).toBe(200);
+    expect(allowed.body.body).toEqual({ files: [{ id: 'f0' }] });
+    expect(upstream).toHaveBeenCalledTimes(1);
+
+    const refused = await exerciseAs(app, agent, minted.body.access_token, {
+      url: `${FILES}/abc`, method: 'DELETE',
+    }, { base: BASE });
+    expect(refused.status).toBe(403);
+    expect(refused.body).toMatchObject({ error: 'ceiling_exceeded', constraint: 'method' });
+    expect(upstream).toHaveBeenCalledTimes(1);
   });
 
   it('refuses method overrides in any separator spelling', async () => {
@@ -104,6 +177,102 @@ describe('request-side details', () => {
 });
 
 describe('response-side ceilings', () => {
+  it('counts UTF-8 bytes across a streamed response and withholds one above the ceiling', async () => {
+    const agent = await newAgent();
+    const app = await setup();
+    const minted = await delegate(app, agent, [{ key: 'response_bytes', max: 3 }]);
+    expect(minted.status).toBe(200);
+    const encoder = new TextEncoder();
+    const upstream = vi.spyOn(globalThis, 'fetch');
+    for (const suffix of ['a', 'ab']) {
+      upstream.mockResolvedValueOnce(new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode('é'));
+          controller.enqueue(encoder.encode(suffix));
+          controller.close();
+        },
+      }), { headers: { 'content-type': 'text/plain' } }));
+    }
+
+    const allowed = await exerciseAs(app, agent, minted.body.access_token, {
+      url: FILES, method: 'GET',
+    }, { base: BASE });
+    expect(allowed.status).toBe(200);
+    expect(allowed.body.body).toBe('éa');
+    expect(upstream).toHaveBeenCalledTimes(1);
+
+    const withheld = await exerciseAs(app, agent, minted.body.access_token, {
+      url: FILES, method: 'GET',
+    }, { base: BASE });
+    expect(withheld.status).toBe(403);
+    expect(withheld.body).toMatchObject({ error: 'ceiling_exceeded', constraint: 'response_bytes', withheld: true });
+    expect(withheld.body).not.toHaveProperty('body');
+    expect(upstream).toHaveBeenCalledTimes(2);
+  });
+
+  it('withholds a provider response when its record count cannot be measured', async () => {
+    const agent = await newAgent();
+    const app = await setup();
+    const minted = await delegate(app, agent, [{ key: 'items', max: 1 }]);
+    expect(minted.status).toBe(200);
+    const upstream = upstreamReturning(1);
+
+    const allowed = await exerciseAs(app, agent, minted.body.access_token, {
+      url: FILES, method: 'GET',
+    }, { base: BASE });
+    expect(allowed.status).toBe(200);
+    expect(allowed.body.body).toEqual({ files: [{ id: 'f0' }] });
+    expect(upstream).toHaveBeenCalledTimes(1);
+
+    upstream.mockResolvedValueOnce(new Response('report', { headers: { 'content-type': 'text/plain' } }));
+    const withheld = await exerciseAs(app, agent, minted.body.access_token, {
+      url: FILES, method: 'GET',
+    }, { base: BASE });
+    expect(withheld.status).toBe(403);
+    expect(withheld.body).toMatchObject({ error: 'unmeasurable_response', constraint: 'items', withheld: true });
+    expect(withheld.body).not.toHaveProperty('body');
+    expect(upstream).toHaveBeenCalledTimes(2);
+  });
+
+  it('admits a nested listing at its record ceiling and withholds a longer list inside a record', async () => {
+    const agent = await newAgent();
+    const app = await setup();
+    const minted = await delegate(app, agent, [{ key: 'items', max: 2 }]);
+    expect(minted.status).toBe(200);
+    const allowedListing = { data: { nodes: [{ id: 'a' }, { id: 'b' }] } };
+    const overLimitListing = [{ records: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] }];
+    const upstream = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json(allowedListing))
+      .mockResolvedValueOnce(Response.json(overLimitListing));
+
+    const allowed = await exerciseAs(app, agent, minted.body.access_token, { url: FILES, method: 'GET' }, { base: BASE });
+    expect(allowed.status).toBe(200);
+    expect(allowed.body.body).toEqual(allowedListing);
+    expect(upstream).toHaveBeenCalledTimes(1);
+
+    const withheld = await exerciseAs(app, agent, minted.body.access_token, { url: FILES, method: 'GET' }, { base: BASE });
+    expect(withheld.status).toBe(403);
+    expect(withheld.body).toMatchObject({ error: 'ceiling_exceeded', constraint: 'items', withheld: true, upstream_status: 200 });
+    expect(withheld.body).not.toHaveProperty('body');
+    expect(upstream).toHaveBeenCalledTimes(2);
+  });
+
+  it('withholds a JSON listing whose nesting exceeds the record measurement limit', async () => {
+    const agent = await newAgent();
+    const app = await setup();
+    const minted = await delegate(app, agent, [{ key: 'items', max: 2 }]);
+    expect(minted.status).toBe(200);
+    let listing: unknown = [{ id: 'a' }];
+    for (let depth = 0; depth < 80; depth++) listing = { data: listing };
+    const upstream = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(listing));
+
+    const withheld = await exerciseAs(app, agent, minted.body.access_token, { url: FILES, method: 'GET' }, { base: BASE });
+    expect(withheld.status).toBe(403);
+    expect(withheld.body).toMatchObject({ error: 'unmeasurable_response', constraint: 'items', withheld: true, upstream_status: 200 });
+    expect(withheld.body).not.toHaveProperty('body');
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
+
   it('tells the agent a withheld write ran, and audits it as performed', async () => {
     const agent = await newAgent();
     const app = await setup();

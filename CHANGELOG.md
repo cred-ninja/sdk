@@ -32,6 +32,12 @@ deployment.
   use NUL-delimited Git inventories throughout to handle Unicode, tabs, newlines
   and leading-dash filenames, and refuse marker scanner errors. Remove tracked
   planning artifacts without rewriting history.
+- Refresh the npm lockfile to `cross-spawn` 7.1.2 for GHSA-ghv9-86vm-4v8m.
+
+### Installation
+
+- Preserve the SQLite dependency's native build opt-out in the npm lockfile so
+  Windows installs can use its bundled prebuild without invoking node-gyp.
 
 ### Added: external identity for agents (opt-in)
 
@@ -115,10 +121,10 @@ deployment.
   for every caller: an agent with a vault record must still be active, and for
   delegations other than Cred Link ones the Permission must still cover the
   scopes the call was classified under (Link calls are re-checked by Link).
-- Hackathon tooling: `npm run hackathon:demo` (one-command final-hop demo, no
-  Docker), `npm run hackathon:serve`, `npm run conformance:wimse-419`, and recorded
-  interop runs in `conformance/interop` (SPIRE main WIT-SVIDs, go-spiffe v2.7.0,
-  wimsey, Cofide's PoC and minispire, authgent Txn-Tokens).
+- Conformance tooling: `npm run conformance:wimse-419`, and recorded interop runs
+  in `conformance/interop` (SPIRE main WIT-SVIDs, go-spiffe v2.7.0, wimsey,
+  Cofide's PoC and minispire, authgent Txn-Tokens). The scripts that produced the
+  runs are in the repository history at `ab86141`.
 
 ### Fixed: WIMSE replay and signature windows
 
@@ -140,6 +146,8 @@ deployment.
 - `@credninja/server`: `extra_headers` on `POST /api/v1/use` can no longer forward
   `Txn-Token`, `Workload-Identity-Token`, `DPoP`, `Content-Digest` or
   `Accept-Signature` to a provider.
+- `@credninja/ai`: show how to configure the same agent identity for delegation
+  and exercise in the default handle-mode quick start.
 
 ### Fixed
 
@@ -155,13 +163,22 @@ TOFU proof sent a second time (sign a new one for each request).
 - `@credninja/server`: turning `requiresApproval` on for a Permission
   (`PATCH /admin/permissions/:id`) now revokes the delegations already issued under
   it, so a live token stops working instead of lasting until it expires.
+- `cred-auth`: ship the PEP 561 marker so type checkers read the installed SDK's
+  annotations.
 - `@credninja/server`: Guard on `POST /api/v1/use` now receives the Delegation
   Token's DPoP-proven `agentDid`.
+- `@credninja/mcp`: cover HTTPS-only cloud startup, token-free diagnostics, and
+  redirect target validation in regression tests.
 - `@credninja/server`: Web Bot Auth records a nonce only after the signature
   verifies, and refuses a signature whose lifetime (`expires - created`) exceeds
   `webBotAuthMaxSignatureLifetimeSeconds` (default 300).
 - `@credninja/server`: a TOFU proof is accepted once on `POST /api/v1/delegate`
   (per-process cache); presenting it again is refused.
+- `@credninja/server`: include `Cred-Protocol-Version` on body parser errors
+  and declare the JSON request limit of 100 KiB explicitly.
+- `cred-auth`: both Python clients advertise Cred Protocol 0.1.0 and report
+  `protocol_version_unsupported` for incompatible server selections. Responses
+  without a version header remain compatible.
 - `@credninja/attenuation`: `verifyAgentDelegationChain` refuses a token at the instant
   it expires (`nbf <= now < exp`, draft-asor-wimse-agent-delegation-chain-03 step 5).
   It accepted `now = exp`, the -02 rule. Configured clock skew still extends the window.
@@ -182,8 +199,14 @@ TOFU proof sent a second time (sign a new one for each request).
   `409 audit_chain_broken` from that entry on, though nothing had been altered. Hashes of
   well-formed rows are unchanged and existing chains keep verifying. A row written with a
   lone surrogate before this change stays broken.
+- `@credninja/sdk`: local child receipts expire by their parent's verified deadline.
 - `@credninja/vault`: the `StorageBackend` comment no longer suggests that custom
   backends can be plugged into `CredVault`.
+- TypeScript SDK tests: make the identity key-copy regression deterministic.
+- Document Guard error handling, broker exercise meters, and draft -02 HTTP
+  conformance coverage.
+- Verify both allowed and refused HTTP methods on root delegation membership
+  constraints, including whether the request reached the provider.
 
 ## [2.1.0] - 2026-11-13
 

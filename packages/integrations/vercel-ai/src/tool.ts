@@ -106,31 +106,6 @@ interface CredUseToolInput {
 }
 
 /**
- * Create a Vercel AI SDK tool for credential delegation.
- *
- * The returned tool is pre-configured with the user's identity and app context.
- * At runtime, the agent supplies `service` and `scopes`.
- *
- * @example
- * ```typescript
- * import { credDelegateTool } from '@credninja/ai';
- * import { generateText } from 'ai';
- *
- * const tool = credDelegateTool({
- *   agentToken: process.env.CRED_AGENT_TOKEN!,
- *   baseUrl: process.env.CRED_BASE_URL!,
- *   userId: 'user_123',
- *   appClientId: 'my_app',
- * });
- *
- * const result = await generateText({
- *   model: yourModel,
- *   tools: { cred_delegate: tool },
- *   prompt: 'Get my Google Calendar events',
- * });
- * ```
- */
-/**
  * Delegation Tokens by delegation id, so the model passes only the id
  * between cred_delegate and cred_use and never sees the token.
  */
@@ -150,6 +125,11 @@ function rememberDelegationToken(delegationId: string, entry: RememberedToken): 
   delegationTokens.set(delegationId, entry);
 }
 
+/**
+ * Create a Vercel AI SDK tool for credential delegation.
+ * At runtime, the agent supplies `service` and `scopes`.
+ * Default handle mode requires the same `agentIdentity` as `credUseTool`.
+ */
 export function credDelegateTool(options: CredDelegateToolOptions): Tool {
   const { userId, appClientId, baseUrl, tokenFormat = 'handle', agentIdentity } = options;
   const inputSchema = z.object({

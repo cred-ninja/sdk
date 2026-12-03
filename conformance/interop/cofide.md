@@ -1,6 +1,6 @@
 # Interop: Cofide WIMSE HTTP-signature PoC and minispire
 
-Recorded 2026-11-13 (runs repeated at `c75e4c1`). Raw output: [`cofide-run-2026-11-13.txt`](cofide-run-2026-11-13.txt). Reproduce with `scripts/hackathon/interop/cofide/run.sh`.
+Recorded 2026-11-13 (runs repeated at `c75e4c1`). Raw output: [`cofide-run-2026-11-13.txt`](cofide-run-2026-11-13.txt). Reproduce with `scripts/hackathon/interop/cofide/run.sh` at `ab86141`.
 
 | | |
 |---|---|
