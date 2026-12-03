@@ -67,6 +67,13 @@ describe('request-side ceilings', () => {
     expect(allowed.body.body).toEqual({ files: [{ id: 'f0' }] });
     expect(upstream).toHaveBeenCalledTimes(1);
 
+    const wrongMethod = await exerciseAs(app, agent, minted.body.access_token, {
+      url: `${FILES}/abc?fields=id`, method: 'DELETE',
+    }, { base: BASE });
+    expect(wrongMethod.status).toBe(403);
+    expect(wrongMethod.body).toMatchObject({ error: 'ceiling_exceeded', constraint: 'method' });
+    expect(upstream).toHaveBeenCalledTimes(1);
+
     const other = await exerciseAs(app, agent, minted.body.access_token, {
       url: `${FILES}/abc-sibling?fields=id`, method: 'GET',
     }, { base: BASE });
@@ -128,11 +135,22 @@ describe('request-side details', () => {
     const agent = await newAgent();
     const app = await setup();
     const minted = await delegate(app, agent, [{ key: 'method', not_one_of: ['delete'] }]);
+    expect(minted.status).toBe(200);
     const upstream = upstreamReturning(1);
-    const res = await exerciseAs(app, agent, minted.body.access_token, { url: `${FILES}/abc`, method: 'DELETE' }, { base: BASE });
-    expect(res.status).toBe(403);
-    expect(res.body.constraint).toBe('method');
-    expect(upstream).not.toHaveBeenCalled();
+
+    const allowed = await exerciseAs(app, agent, minted.body.access_token, {
+      url: `${FILES}/abc`, method: 'GET',
+    }, { base: BASE });
+    expect(allowed.status).toBe(200);
+    expect(allowed.body.body).toEqual({ files: [{ id: 'f0' }] });
+    expect(upstream).toHaveBeenCalledTimes(1);
+
+    const refused = await exerciseAs(app, agent, minted.body.access_token, {
+      url: `${FILES}/abc`, method: 'DELETE',
+    }, { base: BASE });
+    expect(refused.status).toBe(403);
+    expect(refused.body).toMatchObject({ error: 'ceiling_exceeded', constraint: 'method' });
+    expect(upstream).toHaveBeenCalledTimes(1);
   });
 
   it('refuses method overrides in any separator spelling', async () => {
