@@ -84,18 +84,15 @@ for name in ["cred-auth", *sorted(wanted)]:
     consumer = Path(work_dir) / name
     subprocess.run([python, "-m", "venv", str(consumer)], check=True)
     consumer_python = str(consumer / "bin" / "python")
+    if name == "cred-crewai":
+        # Python 3.10 and 3.11 seed setuptools. Start the consumer without it
+        # so only declared runtime dependencies can bring it in.
+        subprocess.run([consumer_python, "-m", "pip", "uninstall", "-y", "setuptools"], check=True)
     requirements = [wheels["cred-auth"], "pytest>=7"]
     if name != "cred-auth":
         requirements.append(wheels[name])
         if framework_pin:
             requirements.append(framework_pin)
-        if framework_pin == "crewai==0.11.0":
-            # Old CrewAI imports an undeclared, removed setuptools API.
-            # Bound its old resolver graph for a repeatable lower-bound test;
-            # these are test-only pins, not adapter dependency restrictions.
-            requirements.extend(["setuptools<81", "langchain==0.1.20",
-                                 "langchain-core==0.1.53", "langchain-openai==0.0.2.post1",
-                                 "pydantic==2.14.4", "openai==1.109.1"])
         if framework_pin == "openai-agents==0.1.0":
             # The legacy framework's Usage defaults are incompatible with the
             # new required fields in OpenAI 3.x. Exercise its declared minimum.
@@ -118,9 +115,11 @@ for name in ["cred-auth", *sorted(wanted)]:
         "from importlib.metadata import version; "
         f"assert version('cred-auth') == {VERSION!r}"
     )
-    subprocess.run([consumer_python, "-I", "-c", imports], cwd=checks, check=True)
     env = dict(os.environ, OTEL_SDK_DISABLED="true")
     env.pop("PYTHONPATH", None)
+    if name == "cred-crewai":
+        env.update(CREWAI_DISABLE_TELEMETRY="true", LITELLM_LOCAL_MODEL_COST_MAP="true")
+    subprocess.run([consumer_python, "-I", "-c", imports], cwd=checks, env=env, check=True)
     if name == "cred-auth":
         tests = ["packages/sdk-python/tests/test_integration_support.py"]
     else:

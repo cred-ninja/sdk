@@ -34,6 +34,12 @@ deployment.
   planning artifacts without rewriting history.
 - Refresh the npm lockfile to `cross-spawn` 7.1.2 for GHSA-ghv9-86vm-4v8m.
 
+### CrewAI integration
+
+- Require CrewAI 0.95.0 or later and authorize each uncached credential tool call
+  with Cred. Credential tools skip result-cache writes. Use `Agent(cache=False)`
+  when supplying or reusing a cache handler for an agent with credential tools.
+
 ### Installation
 
 - Preserve the SQLite dependency's native build opt-out in the npm lockfile so
