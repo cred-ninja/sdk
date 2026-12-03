@@ -77,7 +77,7 @@ export function validateClientJwks(value: unknown): { keys: LinkJwk[] } | null {
     if (jwk.kty === 'OKP' && jwk.crv !== 'Ed25519') return null;
     let key: crypto.KeyObject;
     try {
-      key = crypto.createPublicKey({ key: jwk as crypto.JsonWebKey, format: 'jwk' });
+      key = crypto.createPublicKey({ key: jwk as crypto.webcrypto.JsonWebKey, format: 'jwk' });
     } catch {
       return null;
     }
@@ -125,7 +125,7 @@ function verifyJwsSignature(alg: string, jwk: LinkJwk, signingInput: string, sig
   if (jwk.use !== undefined && jwk.use !== 'sig') return false;
   let key: crypto.KeyObject;
   try {
-    key = crypto.createPublicKey({ key: jwk as crypto.JsonWebKey, format: 'jwk' });
+    key = crypto.createPublicKey({ key: jwk as crypto.webcrypto.JsonWebKey, format: 'jwk' });
   } catch {
     return false;
   }

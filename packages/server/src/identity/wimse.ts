@@ -17,7 +17,7 @@
  * Only node:crypto is used. Error details name the failed check and claim,
  * never token contents.
  */
-import { constants, createHash, createPublicKey, timingSafeEqual, verify, type JsonWebKey, type KeyObject } from 'node:crypto';
+import { constants, createHash, createPublicKey, timingSafeEqual, verify, type KeyObject, type webcrypto } from 'node:crypto';
 import {
   IdentityRefusal,
   type ExternalIdentitySource,
@@ -310,7 +310,7 @@ export function validateWorkloadIdentifier(uri: unknown): WorkloadIdentifier {
 }
 
 /** RFC 7638 thumbprint over the required members of an EC or OKP public key. */
-function jwkThumbprint(jwk: JsonWebKey): string {
+function jwkThumbprint(jwk: webcrypto.JsonWebKey): string {
   const canonical =
     jwk.kty === 'EC'
       ? JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y })
@@ -333,7 +333,7 @@ function confirmationKey(cnf: unknown): { alg: string; key: KeyObject; jkt: stri
   const alg = jwk.alg as string;
   const str = (v: unknown) => typeof v === 'string' && v.length > 0;
 
-  let pub: JsonWebKey;
+  let pub: webcrypto.JsonWebKey;
   if (alg === 'ES256' && jwk.kty === 'EC' && jwk.crv === 'P-256' && str(jwk.x) && str(jwk.y)) {
     pub = { kty: 'EC', crv: 'P-256', x: jwk.x as string, y: jwk.y as string };
   } else if ((alg === 'EdDSA' || alg === 'Ed25519') && jwk.kty === 'OKP' && jwk.crv === 'Ed25519' && str(jwk.x)) {
