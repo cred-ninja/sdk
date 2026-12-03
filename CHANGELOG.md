@@ -176,6 +176,9 @@ TOFU proof sent a second time (sign a new one for each request).
   (per-process cache); presenting it again is refused.
 - `@credninja/server`: include `Cred-Protocol-Version` on body parser errors
   and declare the JSON request limit of 100 KiB explicitly.
+- `cred-auth`: both Python clients advertise Cred Protocol 0.1.0 and report
+  `protocol_version_unsupported` for incompatible server selections. Responses
+  without a version header remain compatible.
 - `@credninja/attenuation`: `verifyAgentDelegationChain` refuses a token at the instant
   it expires (`nbf <= now < exp`, draft-asor-wimse-agent-delegation-chain-03 step 5).
   It accepted `now = exp`, the -02 rule. Configured clock skew still extends the window.

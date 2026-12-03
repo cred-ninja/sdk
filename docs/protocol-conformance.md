@@ -41,7 +41,7 @@ The protocol README advertises these capabilities. Against the SDK:
 | Sub-Delegation Exchange (single-use grant) | **Partial** | `exchange: "grant"` on `/api/v1/subdelegate`, then `POST /api/v1/token` (RFC 8693) with the grant as `subject_token` and an RFC 7523 `actor_token` signed by the receiving agent's did:key (`packages/server/src/delegation-grants.ts`). Second redemption and wrong actor are rejected. Proof of possession is the actor token, not DPoP: the draft also requires a DPoP proof by the receiving agent at issuance, which the exchange does not yet check ([#115](https://github.com/cred-ninja/sdk/issues/115)). |
 | Chain-Verifiable Profile | **Implemented** | `token_profile: "agent_delegation"` on `/api/v1/delegate` and `/api/v1/subdelegate` mints an asor -02 token unchanged (`mintAgentDelegationToken`); `verifyAgentDelegationChain` checks one offline. The receipt records the token's `jti` and the scope mapping. Not yet accepted at `/api/v1/use`. |
 | Cross-provider interoperability | **Implemented** | OAuth provider adapters in `packages/oauth/src/adapters` (Google, GitHub, Slack, Notion, Salesforce, Linear, HubSpot, …) |
-| Protocol-version handshake | **Implemented** | `packages/sdk/src/protocol.ts` (`CRED_PROTOCOL_VERSION`, `CRED_PROTOCOL_VERSION_HEADER`, supported-version set); SDK advertises via `Cred.headers()`, server selects/rejects via early middleware. See section below. |
+| Protocol-version handshake | **Implemented** | `packages/sdk/src/protocol.ts` (`CRED_PROTOCOL_VERSION`, `CRED_PROTOCOL_VERSION_HEADER`, supported-version set); TypeScript and Python SDK clients advertise on HTTP requests. The server advertises before parsing and rejects unsupported versions after parsing. See section below. |
 
 ## RFC profile conformance
 
@@ -82,19 +82,21 @@ via the `Cred-Protocol-Version` HTTP header. The protocol repo now fixes
   `@credninja/sdk` (`packages/sdk/src/protocol.ts`).
 - **Supported set / floor:** `CRED_PROTOCOL_SUPPORTED_VERSIONS = ['0.1.0']` and
   `CRED_PROTOCOL_VERSION_MINIMUM = '0.1.0'`.
-- **Advertise (SDK client):** `@credninja/sdk` sends `Cred-Protocol-Version: 0.1.0`
-  on every outbound request via `Cred.headers()`.
-- **Select (server):** `@credninja/server` sets `Cred-Protocol-Version: 0.1.0` on
-  every response through an early middleware registered after JSON parsing.
+- **Advertise (SDK client):** `@credninja/sdk` and the Python SDK's `Cred` and
+  `AsyncCred` send `Cred-Protocol-Version: 0.1.0` on outbound requests.
+- **Select (server):** `@credninja/server` sets `Cred-Protocol-Version: 0.1.0`
+  before JSON parsing, so parser errors carry the header. The server checks
+  the requested version after parsing and before route authorization.
 - **Reject explicit unsupported versions:** the server returns HTTP 426 with
   `error: protocol_version_unsupported`, `requested_version`,
   `supported_versions`, `minimum_version`, and `current_version` when a request
   explicitly advertises a version outside the supported set. Missing request
   headers are still accepted during the `0.1.0` compatibility window because
   there is no earlier wire version to downgrade to.
-- **Client selected-version check:** the SDK rejects a response that selects a
-  version outside the SDK-supported set, surfacing the same
-  `protocol_version_unsupported` code.
+- **Client selected-version check:** TypeScript and Python report
+  `protocol_version_unsupported` when a JSON response selects an unsupported
+  version. Python also checks 204 responses. Headerless responses remain
+  compatible.
 - **Future daemon path:** the daemon's ACRP server can advertise the same header,
   giving one negotiation path across all three implementations.
 
