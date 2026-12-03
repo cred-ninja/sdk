@@ -315,6 +315,56 @@ describe('Cred local mode — receipt exp/aud claims', () => {
 });
 
 describe('Cred.subDelegate() local mode — receipt expiry enforcement', () => {
+  it('refuses issuance when the parent expires during a credential lookup', async ({ onTestFinished }) => {
+    const now = Math.floor(Date.now() / 1000);
+    const deadline = now + 5;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now * 1000);
+    onTestFinished(() => { clock.mockRestore(); });
+    const cred = makeLocalCred();
+
+    mockVault.getPermission = vi.fn().mockResolvedValue({
+      id: 'perm_child',
+      allowedScopes: ['repo'],
+      requiresApproval: false,
+      delegatable: true,
+      maxDelegationDepth: 2,
+    });
+    mockVault.writeAuditEvent = vi.fn();
+    mockVault.get.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      clock.mockReturnValue(deadline * 1000);
+      return {
+        provider: 'github',
+        userId: 'user-1',
+        accessToken: 'token',
+        scopes: ['repo'],
+        expiresAt: new Date((now + 3600) * 1000),
+      };
+    });
+    const parentReceipt = forgeReceipt(TEST_VAULT_PASSPHRASE, {
+      iss: 'did:key:local-cred',
+      sub: 'did:key:z6MkParent',
+      iat: now,
+      exp: deadline,
+      service: 'github',
+      scopes: ['repo'],
+      userId: 'user-1',
+      appClientId: 'local',
+      delegationId: 'local_github_user-1',
+      chainDepth: 0,
+    });
+
+    await expect(cred.subDelegate({
+      parentReceipt,
+      service: 'github',
+      userId: 'user-1',
+      agentDid: 'did:key:z6MkChild',
+      scopes: ['repo'],
+    })).rejects.toMatchObject({ code: 'receipt_expired' });
+    expect(mockVault.get).toHaveBeenCalledTimes(1);
+    expect(mockVault.writeAuditEvent).not.toHaveBeenCalledWith(expect.objectContaining({ outcome: 'success' }));
+  });
+
   it('rejects an expired parent receipt', async () => {
     const cred = makeLocalCred();
 
