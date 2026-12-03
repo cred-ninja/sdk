@@ -196,6 +196,23 @@ TOFU proof sent a second time (sign a new one for each request).
   chains: with zero clock skew, a hop is refused at the instant it expires, where it
   was accepted at `now = exp`. Configured clock skew extends the window; the exclusive
   expiry boundary is `exp + clockSkewSeconds`.
+- `@credninja/attenuation`: `exerciseConstraintViolation` no longer throws a `TypeError`
+  for a `rank` label without an `order` whose key names an `Object.prototype` member
+  (`constructor`, `toString`, `__proto__`). The registered ordering was read through
+  the prototype chain; it is now an own-property lookup, as in `constraintsSubsume`,
+  so such a constraint is a violation like any other label with no ordering registered
+  for its key. A `rankOrderings` entry that is not an array counts as not registered.
+- `@credninja/attenuation`: `exerciseConstraintViolation` no longer throws a `TypeError`
+  when it refuses a measured value whose own `toString` cannot run (`{"toString": false}`,
+  an object with no prototype). The refusal message formatted the value with `String`;
+  such a value is now described by its object tag, and the check returns the violation.
+- `@credninja/vault`: the audit chain hashes each row as SQLite stores it. A text column
+  holding a lone UTF-16 surrogate (a `user_id` of `"\ud800"` on a refused
+  `POST /api/v1/delegate`, for example) was hashed as given but stored as U+FFFD, so the
+  row never matched its own hash and `GET /admin/audit/verify` answered
+  `409 audit_chain_broken` from that entry on, though nothing had been altered. Hashes of
+  well-formed rows are unchanged and existing chains keep verifying. A row written with a
+  lone surrogate before this change stays broken.
 - `@credninja/sdk`: local child receipts expire by their parent's verified deadline.
 - `@credninja/vault`: the `StorageBackend` comment no longer suggests that custom
   backends can be plugged into `CredVault`.

@@ -25,6 +25,18 @@ describe('exerciseConstraintViolation', () => {
     expect(exerciseConstraintViolation({ key: 'egress', rank: 'internal' }, 'internal')).toBeNull();
   });
 
+  it('refuses a value whose own toString cannot run, instead of throwing', () => {
+    const values = [{ toString: false }, Object.create(null), { toString: () => { throw new Error('no'); } }];
+    for (const value of values) {
+      expect(exerciseConstraintViolation({ key: '__proto__', one_of: [] }, value)).toMatch(/not one of/);
+      expect(exerciseConstraintViolation({ key: 'max_rows', max: 10 }, value)).toMatch(/exceeds/);
+      expect(exerciseConstraintViolation({ key: 'n', min: 2 }, value)).toMatch(/below/);
+      expect(exerciseConstraintViolation({ key: 'method', not_one_of: ['DELETE'] }, value)).toMatch(/refused/);
+      expect(exerciseConstraintViolation({ key: 'tier', rank: 2 }, value)).toMatch(/above/);
+      expect(exerciseConstraintViolation({ key: 'egress', rank: 'internal', order: ['none', 'internal'] }, value)).toMatch(/above/);
+    }
+  });
+
   it('requires a registered ordering for a named rank', () => {
     const constraint = { key: 'constructor', rank: 'standard' };
     expect(exerciseConstraintViolation(constraint, 'standard')).toMatch(/above rank/);
