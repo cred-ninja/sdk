@@ -51,7 +51,7 @@ function upstreamReturning(items: number) {
 }
 
 describe('request-side ceilings', () => {
-  it('refuses a call whose method or destination is outside its bounds, before the upstream call', async () => {
+  it('admits a query at the destination boundary and refuses a same-prefix sibling before dispatch', async () => {
     const agent = await newAgent();
     const app = await setup();
     const minted = await delegate(app, agent, [
@@ -60,8 +60,16 @@ describe('request-side ceilings', () => {
     ]);
     expect(minted.status).toBe(200);
     const upstream = upstreamReturning(1);
-    expect((await exerciseAs(app, agent, minted.body.access_token, { url: `${FILES}/abc`, method: 'GET' }, { base: BASE })).status).toBe(200);
-    const other = await exerciseAs(app, agent, minted.body.access_token, { url: `${FILES}/xyz`, method: 'GET' }, { base: BASE });
+    const allowed = await exerciseAs(app, agent, minted.body.access_token, {
+      url: `${FILES}/abc?fields=id`, method: 'GET',
+    }, { base: BASE });
+    expect(allowed.status).toBe(200);
+    expect(allowed.body.body).toEqual({ files: [{ id: 'f0' }] });
+    expect(upstream).toHaveBeenCalledTimes(1);
+
+    const other = await exerciseAs(app, agent, minted.body.access_token, {
+      url: `${FILES}/abc-sibling?fields=id`, method: 'GET',
+    }, { base: BASE });
     expect(other.status).toBe(403);
     expect(other.body).toMatchObject({ error: 'ceiling_exceeded', constraint: 'destination' });
     expect(upstream).toHaveBeenCalledTimes(1);
@@ -206,6 +214,45 @@ describe('response-side ceilings', () => {
     expect(withheld.body).toMatchObject({ error: 'unmeasurable_response', constraint: 'items', withheld: true });
     expect(withheld.body).not.toHaveProperty('body');
     expect(upstream).toHaveBeenCalledTimes(2);
+  });
+
+  it('admits a nested listing at its record ceiling and withholds a longer list inside a record', async () => {
+    const agent = await newAgent();
+    const app = await setup();
+    const minted = await delegate(app, agent, [{ key: 'items', max: 2 }]);
+    expect(minted.status).toBe(200);
+    const allowedListing = { data: { nodes: [{ id: 'a' }, { id: 'b' }] } };
+    const overLimitListing = [{ records: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] }];
+    const upstream = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json(allowedListing))
+      .mockResolvedValueOnce(Response.json(overLimitListing));
+
+    const allowed = await exerciseAs(app, agent, minted.body.access_token, { url: FILES, method: 'GET' }, { base: BASE });
+    expect(allowed.status).toBe(200);
+    expect(allowed.body.body).toEqual(allowedListing);
+    expect(upstream).toHaveBeenCalledTimes(1);
+
+    const withheld = await exerciseAs(app, agent, minted.body.access_token, { url: FILES, method: 'GET' }, { base: BASE });
+    expect(withheld.status).toBe(403);
+    expect(withheld.body).toMatchObject({ error: 'ceiling_exceeded', constraint: 'items', withheld: true, upstream_status: 200 });
+    expect(withheld.body).not.toHaveProperty('body');
+    expect(upstream).toHaveBeenCalledTimes(2);
+  });
+
+  it('withholds a JSON listing whose nesting exceeds the record measurement limit', async () => {
+    const agent = await newAgent();
+    const app = await setup();
+    const minted = await delegate(app, agent, [{ key: 'items', max: 2 }]);
+    expect(minted.status).toBe(200);
+    let listing: unknown = [{ id: 'a' }];
+    for (let depth = 0; depth < 80; depth++) listing = { data: listing };
+    const upstream = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(listing));
+
+    const withheld = await exerciseAs(app, agent, minted.body.access_token, { url: FILES, method: 'GET' }, { base: BASE });
+    expect(withheld.status).toBe(403);
+    expect(withheld.body).toMatchObject({ error: 'unmeasurable_response', constraint: 'items', withheld: true, upstream_status: 200 });
+    expect(withheld.body).not.toHaveProperty('body');
+    expect(upstream).toHaveBeenCalledTimes(1);
   });
 
   it('tells the agent a withheld write ran, and audits it as performed', async () => {
