@@ -196,11 +196,14 @@ GET    /link/v1/connections?subject=      list
 GET    /link/v1/connections/:id           status, provider, subject, grant
 POST   /link/v1/connections/:id/activate  { code, subject }, pending to active, or commits a staged update
 DELETE /link/v1/connections/:id           delete secrets, revoke grants; returns provider_revoked
+DELETE /link/v1/connections/:id/delegations/:jti  revoke one Link Delegation Token and its descendants
 POST   /link/v1/connections/:id/refresh   force refresh, returns status only
 POST   /link/v1/connections/:id/reauth    { subject }, returns { request_uri }
 POST   /link/v1/connections/:id/permissions  { agent_id, scopes }, within grant.scopes
 POST   /link/v1/connections/:id/narrow    { subject, scopes }, shrinks the grant (section 6)
 ```
+
+Single-token revocation uses the `delegation_id` returned at issuance (the token's `jti`). The authenticated Link client must own the connection and the stored delegation binding must match both that client and connection. The route takes no body. Missing or out-of-scope references use the standard opaque Link failure. Revocation goes through the delegation cascade and records a `revoke` audit event per newly revoked delegation. The connection, provider authorization, agent permissions and delegations outside the target's subtree remain usable under their existing grants.
 
 Data model, as a Postgres `StorageBackend` **[Later]**. **[Phase 1]** The same shapes on SQLite (Link schema version 2), with the secrets in the existing vault under reserved ids instead of a `connection_secrets` table:
 
@@ -307,7 +310,7 @@ Decisions made during the build that this spec did not settle:
 - With one shared `AGENT_TOKEN` the agent id for permission checks is the fixed string `server-agent`. Otherwise it is the verified principal, never a body field.
 - Slack connects as a bot install in Phase 1.
 - Link handles carry no provider token. The token is loaded at call time, so revocation, narrowing and `needs_reauth` take effect on the next call.
-- Since draft -02, Link delegations are Delegation Tokens: DPoP-bound to the agent's did:key (the sender constraint section 4 deferred), recorded in the vault with the Link grant they were issued under, so they survive a restart and every call is still checked against that grant. They last no longer than a receipt. They are not issued to the shared `server-agent` identity, a TOFU proof must name the key the token is bound to, and they carry no ceilings yet. They stop when the grant is revoked or narrowed (at the next call) or the did:key agent is revoked (cascade); one Link token cannot yet be revoked by id.
+- Since draft -02, Link delegations are Delegation Tokens: DPoP-bound to the agent's did:key (the sender constraint section 4 deferred), recorded in the vault with the Link grant they were issued under, so they survive a restart and every call is still checked against that grant. They last no longer than a receipt. They are not issued to the shared `server-agent` identity, a TOFU proof must name the key the token is bound to, and they carry no ceilings yet. They stop when the grant is revoked or narrowed (at the next call) or the did:key agent is revoked (cascade). The owning Link client can revoke one Link Delegation Token by id through the connection-management API in section 4.
 
 Crash heal: startup sweep, not lazy. Activation commits the database, moves the staged tokens, intersects every permission with the new grant, and only then marks the transaction settled (`tokens_settled_at`), all under the connection lock. A process that dies in between leaves an activated transaction that is not settled. At start, before Link serves any request, the server resolves every such transaction. Where the move finished it only settles. Where it never happened the connection goes to `needs_reauth`, never half-active, with an audit event. Reason for the choice: a lazy check on first use can only see a connection that has no tokens. It cannot see the `update` and `reauth` case, where the connection row already describes the new consent while the vault still holds the old tokens. That connection looks healthy and would keep working with tokens that do not match its grant. Details:
 

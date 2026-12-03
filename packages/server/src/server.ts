@@ -80,6 +80,7 @@ import {
   linkAudienceFor,
   widestDerivedReadSources,
 } from '@credninja/protocol';
+import type { RevokeDelegationResponse } from '@credninja/protocol';
 import { verifyReceiptChain } from './receipt-chain.js';
 import { auditOriginAndRoute, createRefusalAggregator } from './audit-route.js';
 import { capabilitiesAllow, capabilitiesSubsumed, matchedPageParam, validateCapabilities } from './capabilities.js';
@@ -488,11 +489,25 @@ export function createServer(config: ServerConfig) {
         customVerifier: Boolean(config.agentRequestVerifier),
         checkAgentKey: (req, res, resourceId) => checkLinkAgentKey(req, res, resourceId),
         issueToken: (req, res, input) => issueLinkDelegationToken(req, res, input),
+        async revokeDelegation({ connection, delegationId, correlationId }) {
+          const started = performance.now();
+          const record = await vault.getDelegation(delegationId);
+          const binding = record?.grant?.link ? linkBindingFrom(record.grant.link) : null;
+          if (!binding || binding.connectionId !== connection.id || binding.clientId !== connection.client_id) return null;
+
+          const result = await applyRevocation(await vault.revokeDelegations({ delegationIds: [delegationId] }), started, {
+            actor: { type: 'system', id: `link:${connection.client_id}` },
+            correlationId,
+            cause: `delegation:${delegationId}`,
+            agentsMayAskAgain: true,
+          });
+          return delegationRevocationResponse(delegationId, result);
+        },
         allowRawTokens: config.allowRawTokens ?? false,
         classifyBrokerCalls,
         allowRedelegationAfterRevocation,
         ...(config.linkHandleTtlSeconds !== undefined ? { handleTtlSeconds: config.linkHandleTtlSeconds } : {}),
-        makeRateLimiter: (max) => makeRateLimiter(max),
+        rateLimitOptions,
       })
     : null;
   if (linkService) linkService.mount(app, requireAdminAuth);
@@ -1935,14 +1950,18 @@ export function createServer(config: ServerConfig) {
     return ipKeyGenerator(ip);
   }
 
-  function makeRateLimiter(max: number) {
-    return rateLimit({
+  function rateLimitOptions(max: number) {
+    return {
       windowMs: 60_000,
       max,
       standardHeaders: true,
       legacyHeaders: false,
       keyGenerator: rateLimitKey,
-    });
+    };
+  }
+
+  function makeRateLimiter(max: number) {
+    return rateLimit(rateLimitOptions(max));
   }
 
   const connectUiRateLimiter = makeRateLimiter(30);
@@ -4195,6 +4214,16 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       console.error('[revocation] Cascade stopped at the depth bound; some descendants were not reached', { cause: ctx.cause });
     }
     return { ...result, elapsedMs };
+  }
+
+  function delegationRevocationResponse(delegationId: string, result: DelegationRevocationResult): RevokeDelegationResponse {
+    return {
+      delegation_id: delegationId,
+      revoked_count: result.count,
+      revoked_ids: result.revokedIds,
+      elapsed_ms: Math.round(result.elapsedMs * 1000) / 1000,
+      truncated: result.truncated,
+    };
   }
 
   function buildDelegationResponse(input: {
@@ -8357,13 +8386,7 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
         cause: `delegation:${delegationId}`,
       });
 
-      res.json({
-        delegation_id: delegationId,
-        revoked_count: result.count,
-        revoked_ids: result.revokedIds,
-        elapsed_ms: Math.round(result.elapsedMs * 1000) / 1000,
-        truncated: result.truncated,
-      });
+      res.json(delegationRevocationResponse(delegationId, result));
     } catch (err) {
       if (sendReservedUserIdError(res, err)) return;
       console.error('[DELETE /api/v1/delegations/:delegationId] Error:', err);

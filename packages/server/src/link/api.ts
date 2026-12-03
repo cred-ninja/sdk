@@ -4,9 +4,8 @@ import { linkVaultUserId } from '@credninja/vault';
  * management, spec 2 and 4) and the admin client registration routes
  * (decision 2).
  *
- * Every client authentication failure, and every lookup of a connection
- * that is unknown or belongs to another client (or, where a subject is
- * involved, another subject), answers with exactly LINK_OPAQUE_FAILURE_BODY,
+ * Every client authentication failure, and every lookup of a connection or
+ * delegation outside the caller's scope, answers with LINK_OPAQUE_FAILURE_BODY,
  * status 401 and a Cred-Request-Id header.
  */
 
@@ -55,6 +54,7 @@ import type {
   NarrowConnectionResponse,
   ParResponse,
   RevokeConnectionResponse,
+  RevokeDelegationResponse,
 } from '@credninja/protocol';
 import { LinkStoreError } from '@credninja/vault';
 import type { LinkContext } from './core.js';
@@ -351,6 +351,29 @@ export async function handleGetConnection(ctx: LinkContext, req: Request, res: R
   }
   res.setHeader('Cache-Control', 'no-store');
   res.json(connectionView(connection, await ctx.store.getGrantForConnection(connection.id)));
+}
+
+export type LinkDelegationRevoker = (input: {
+  connection: Pick<Connection, 'id' | 'client_id'>;
+  delegationId: string;
+  correlationId: string;
+}) => Promise<RevokeDelegationResponse | null>;
+
+/** DELETE /link/v1/connections/:id/delegations/:jti */
+export async function handleRevokeDelegation(ctx: LinkContext, req: Request, res: Response, revoke: LinkDelegationRevoker): Promise<void> {
+  const connection = await ownedConnection(ctx, req);
+  const delegationId = req.params.jti;
+  if (!connection || typeof delegationId !== 'string' || !delegationId) {
+    sendOpaqueFailure(req, res);
+    return;
+  }
+  const result = await revoke({ connection, delegationId, correlationId: requestId(req, res) });
+  if (!result) {
+    sendOpaqueFailure(req, res);
+    return;
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(result);
 }
 
 /** Write a pending or success audit record for an operation on a grant or permission. Throws on failure. */
