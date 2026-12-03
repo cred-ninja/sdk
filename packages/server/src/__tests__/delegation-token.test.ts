@@ -42,11 +42,13 @@ function makeConfig(vaultPath: string): ServerConfig {
   };
 }
 
-async function setup(agents: AgentIdentity[] = []) {
+async function setup(agents: AgentIdentity[] = [], options: { persistentLedger?: boolean } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cred-dt-'));
   tmpDirs.push(dir);
   const vaultPath = path.join(dir, 'vault.sqlite');
-  const { app, vault } = createServer(makeConfig(vaultPath));
+  const config = makeConfig(vaultPath);
+  if (options.persistentLedger) config.cumulativeLedgerPath = path.join(dir, 'cumulative.sqlite');
+  const { app, vault } = createServer(config);
   await vault.init();
   await vault.store({
     provider: 'google', userId: 'alice', accessToken: 'ya29.dt',
@@ -58,7 +60,7 @@ async function setup(agents: AgentIdentity[] = []) {
       delegatable: true, maxDelegationDepth: 3, requiresApproval: false, createdBy: 'admin',
     });
   }
-  return { app, vault, vaultPath };
+  return { app, vault, vaultPath, config };
 }
 
 type App = Parameters<typeof request>[0];
@@ -211,6 +213,31 @@ describe('Delegation Token exercise', () => {
     const res = await exercise(restarted.app, agent, minted.body.access_token);
     expect(res.status).toBe(403);
     expect(res.body.error).toBe('cumulative_constraint_unenforceable');
+  });
+
+  it('charges each concurrent exercise once and retains the remaining budget in the ledger', async () => {
+    const agent = await generateAgentIdentity();
+    const { app, config } = await setup([], { persistentLedger: true });
+    const minted = await delegateAs(app, agent, { constraints: [{ key: 'max_calls', max_lifetime: 3 }] });
+    expect(minted.status).toBe(200);
+    const token = minted.body.access_token;
+    expect(token).toBeTypeOf('string');
+    const upstream = mockUpstream();
+
+    const initial = await Promise.all([exercise(app, agent, token), exercise(app, agent, token)]);
+    expect(initial.map((res) => res.status)).toEqual([200, 200]);
+    expect(upstream).toHaveBeenCalledTimes(2);
+
+    const reopened = createServer(config);
+    await reopened.vault.init();
+    const results = await Promise.all([
+      exercise(reopened.app, agent, token),
+      exercise(reopened.app, agent, token),
+    ]);
+    expect(results.map((res) => res.status).sort()).toEqual([200, 403]);
+    expect(results.find((res) => res.status === 200)?.body.body).toEqual({ sub: 'alice' });
+    expect(results.find((res) => res.status === 403)?.body.error).toBe('cumulative_constraint_exceeded');
+    expect(upstream).toHaveBeenCalledTimes(3);
   });
 
   it('refuses an expired token', async () => {
