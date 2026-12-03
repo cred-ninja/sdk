@@ -167,6 +167,8 @@ TOFU proof sent a second time (sign a new one for each request).
   annotations.
 - `@credninja/server`: Guard on `POST /api/v1/use` now receives the Delegation
   Token's DPoP-proven `agentDid`.
+- `@credninja/mcp`: cover HTTPS-only cloud startup, token-free diagnostics, and
+  redirect target validation in regression tests.
 - `@credninja/server`: Web Bot Auth records a nonce only after the signature
   verifies, and refuses a signature whose lifetime (`expires - created`) exceeds
   `webBotAuthMaxSignatureLifetimeSeconds` (default 300).

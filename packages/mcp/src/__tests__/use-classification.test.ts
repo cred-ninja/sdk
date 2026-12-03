@@ -84,6 +84,31 @@ describe('local mode cred_use classification', () => {
     expect(JSON.parse(text(result)).status).toBe(302);
   });
 
+  it.each([
+    ['google', ['gmail.readonly'], `${GMAIL}/messages`, 'https://example.com/'],
+    ['salesforce', ['api'], 'https://acme.my.salesforce.com/services/data/v60.0/limits', 'https://other.my.salesforce.com/services/data/v60.0/limits'],
+  ])('does not forward a %s credential to a refused redirect destination in legacy mode', async (service, scopes, url, location) => {
+    const { ctx } = context({ allowUnclassifiedCalls: true });
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 302, headers: { location } }));
+
+    const result = await handleUse({ delegation_id: handle(service, scopes), url, method: 'GET' }, ctx);
+
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain('non-allowlisted URL was blocked');
+    expect(mockFetch).toHaveBeenCalledExactlyOnceWith(url, expect.objectContaining({ redirect: 'manual' }));
+  });
+
+  it('stops after five followed redirects in legacy mode', async () => {
+    const { ctx } = context({ allowUnclassifiedCalls: true });
+    mockFetch.mockImplementation(async () => new Response(null, { status: 302, headers: { location: `${GMAIL}/profile` } }));
+
+    const result = await handleUse({ delegation_id: handle('google', ['gmail.readonly']), url: `${GMAIL}/messages`, method: 'GET' }, ctx);
+
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain('too many redirects');
+    expect(mockFetch).toHaveBeenCalledTimes(6);
+  });
+
   it('a Notion delegation is write-capable with no named scope only if nothing narrowed it', async () => {
     const { ctx } = context();
     const url = 'https://api.notion.com/v1/pages';
