@@ -18,7 +18,7 @@ def test_installed_wheel_provides_typing(tmp_path):
     wheel, = dist.glob("*.whl")
 
     consumer = tmp_path / "consumer"
-    builder = venv.EnvBuilder(with_pip=True)
+    builder = venv.EnvBuilder(with_pip=True, symlinks=os.name != "nt")
     builder.create(consumer)
     python = builder.ensure_directories(consumer).env_exe
     env = dict(os.environ, PIP_CONFIG_FILE=os.devnull)
