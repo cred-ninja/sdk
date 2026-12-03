@@ -9,6 +9,8 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
 import { createActorToken, createDpopProof, generateAgentIdentity, type AgentIdentity } from '@credninja/sdk';
 import { didKeyConfirmation, receiptContentId, mintDelegationToken, createKeySigner } from '@credninja/attenuation';
 import { createServer } from '../server.js';
@@ -42,11 +44,13 @@ function makeConfig(vaultPath: string): ServerConfig {
   };
 }
 
-async function setup(agents: AgentIdentity[] = []) {
+async function setup(agents: AgentIdentity[] = [], options: { persistentLedger?: boolean } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cred-dt-'));
   tmpDirs.push(dir);
   const vaultPath = path.join(dir, 'vault.sqlite');
-  const { app, vault } = createServer(makeConfig(vaultPath));
+  const config = makeConfig(vaultPath);
+  if (options.persistentLedger) config.cumulativeLedgerPath = path.join(dir, 'cumulative.sqlite');
+  const { app, vault } = createServer(config);
   await vault.init();
   await vault.store({
     provider: 'google', userId: 'alice', accessToken: 'ya29.dt',
@@ -58,7 +62,7 @@ async function setup(agents: AgentIdentity[] = []) {
       delegatable: true, maxDelegationDepth: 3, requiresApproval: false, createdBy: 'admin',
     });
   }
-  return { app, vault, vaultPath };
+  return { app, vault, vaultPath, config };
 }
 
 type App = Parameters<typeof request>[0];
@@ -84,6 +88,34 @@ function mockUpstream() {
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ sub: 'alice' }), {
     status: 200, headers: { 'content-type': 'application/json' },
   }));
+}
+
+async function withLedgerProcess<Result>(
+  dir: string,
+  agent: AgentIdentity,
+  phase: 'seed' | 'reopen',
+  exerciseServer: (address: string) => Promise<Result>,
+) {
+  const child = fork(new URL('./fixtures/metering-server.ts', import.meta.url), [
+    dir, TEST_TOKEN, BASE, agent.did, phase,
+  ], { execArgv: ['--import', 'tsx'], stdio: ['ignore', 'ignore', 'inherit', 'ipc'], timeout: 15_000 });
+  const exited = once(child, 'exit');
+  let result: Result;
+  try {
+    const [port] = await Promise.race([
+      once(child, 'message', { signal: AbortSignal.timeout(10_000) }),
+      exited.then(([code]) => { throw new Error(`Metering server exited before listening (${code})`); }),
+    ]);
+    if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error('Metering server did not report a valid port');
+    }
+    result = await exerciseServer(`http://127.0.0.1:${port}`);
+  } finally {
+    if (child.connected) child.disconnect();
+    await exited;
+  }
+  expect(await exited).toEqual([0, null]);
+  return result;
 }
 
 describe('Delegation Token issuance', () => {
@@ -212,6 +244,56 @@ describe('Delegation Token exercise', () => {
     expect(res.status).toBe(403);
     expect(res.body.error).toBe('cumulative_constraint_unenforceable');
   });
+
+  it('charges each concurrent exercise once and retains the remaining budget in the ledger', async () => {
+    const agent = await generateAgentIdentity();
+    const { app, config } = await setup([], { persistentLedger: true });
+    const minted = await delegateAs(app, agent, { constraints: [{ key: 'max_calls', max_lifetime: 3 }] });
+    expect(minted.status).toBe(200);
+    const token = minted.body.access_token;
+    expect(token).toBeTypeOf('string');
+    const upstream = mockUpstream();
+
+    const initial = await Promise.all([exercise(app, agent, token), exercise(app, agent, token)]);
+    expect(initial.map((res) => res.status)).toEqual([200, 200]);
+    expect(upstream).toHaveBeenCalledTimes(2);
+
+    const reopened = createServer(config);
+    await reopened.vault.init();
+    const results = await Promise.all([
+      exercise(reopened.app, agent, token),
+      exercise(reopened.app, agent, token),
+    ]);
+    expect(results.map((res) => res.status).sort()).toEqual([200, 403]);
+    expect(results.find((res) => res.status === 200)?.body.body).toEqual({ sub: 'alice' });
+    expect(results.find((res) => res.status === 403)?.body.error).toBe('cumulative_constraint_exceeded');
+    expect(upstream).toHaveBeenCalledTimes(3);
+  });
+
+  it('enforces the remaining cumulative HTTP budget after the serving process exits', async () => {
+    const agent = await generateAgentIdentity();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cred-dt-process-'));
+    tmpDirs.push(dir);
+    const providerCalls = () => fs.readFileSync(path.join(dir, 'provider-calls.txt'), 'utf8').split('\n').filter(Boolean);
+    const token = await withLedgerProcess(dir, agent, 'seed', async (address) => {
+      const minted = await delegateAs(address, agent, { constraints: [{ key: 'max_calls', max_lifetime: 3 }] });
+      expect(minted.status).toBe(200);
+      const issued: unknown = minted.body.access_token;
+      if (typeof issued !== 'string') throw new Error('Expected a Delegation Token');
+      const initial = await Promise.all([exercise(address, agent, issued), exercise(address, agent, issued)]);
+      expect(initial.map((res) => res.status)).toEqual([200, 200]);
+      return issued;
+    });
+    expect(providerCalls()).toEqual([USERINFO, USERINFO]);
+
+    await withLedgerProcess(dir, agent, 'reopen', async (address) => {
+      const results = await Promise.all([exercise(address, agent, token), exercise(address, agent, token)]);
+      expect(results.map((res) => res.status).sort()).toEqual([200, 403]);
+      expect(results.find((res) => res.status === 200)?.body.body).toEqual({ sub: 'alice' });
+      expect(results.find((res) => res.status === 403)?.body.error).toBe('cumulative_constraint_exceeded');
+    });
+    expect(providerCalls()).toEqual([USERINFO, USERINFO, USERINFO]);
+  }, 30_000);
 
   it('refuses an expired token', async () => {
     const agent = await generateAgentIdentity();
