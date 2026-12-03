@@ -235,6 +235,43 @@ describe('consent retention', () => {
     const events = vault.queryAuditEvents({ limit: 50 }) as Array<{ metadata?: Record<string, unknown> }>;
     expect(events.some((e) => e.metadata?.stage === 'consent_retention_purge' && e.metadata?.count === 1)).toBe(true);
   });
+
+  it('keeps old consent evidence during a live delegation and audits only deleted records', async () => {
+    const agent = await newAgent();
+    const { app, vault, purgeExpiredConsents } = await setup(agent, 'admin');
+    mockNetwork();
+    const now = Math.floor(Date.now() / 1000) * 1000;
+
+    vi.useFakeTimers({ toFake: ['Date'], now: now - 91 * 86_400_000 });
+    try {
+      // Older records can omit expiry and are still eligible for reuse under the existing CIBA policy.
+      const oldConsent = await vault.recordConsent({
+        id: 'consent_old', subject: 'alice', agentDid: agent.did, service: 'google',
+        capabilities: [{ type: 'cred_delegation', provider: 'google', operations: ['openid'] }],
+        source: 'ciba', approvedBy: 'admin', expiresAt: null,
+        chainContext: { appClientId: 'local', constraints: [], approver: 'admin' },
+      });
+      const unrelated = await vault.recordConsent({ ...oldConsent, id: 'consent_unrelated', source: 'permission' });
+      vi.setSystemTime(now);
+
+      const issued = await delegate(app, agent);
+      expect(issued.status).toBe(200);
+      const claims = claimsOf(issued.body.access_token);
+      expect(claims.consent_id).toBe(oldConsent.id);
+      expect((await exerciseAs(app, agent, issued.body.access_token, { url: USERINFO, method: 'GET' }, { base: BASE })).status).toBe(200);
+
+      expect(await purgeExpiredConsents()).toBe(1);
+      expect(await vault.getConsent(oldConsent.id)).toEqual(oldConsent);
+      expect(await vault.getConsent(unrelated.id)).toBeNull();
+      expect(await purgeExpiredConsents(claims.exp * 1000 - 1)).toBe(0);
+      expect(await purgeExpiredConsents(claims.exp * 1000)).toBe(1);
+      expect(await vault.getConsent(oldConsent.id)).toBeNull();
+      const events = vault.queryAuditEvents({ limit: 50 }) as Array<{ metadata?: Record<string, unknown> }>;
+      expect(events.filter((event) => event.metadata?.stage === 'consent_retention_purge').map((event) => event.metadata?.count)).toEqual([1, 1]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('review regressions', () => {

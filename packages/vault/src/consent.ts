@@ -99,12 +99,12 @@ export class MemoryConsentStore {
     return [...this.records.values()].filter((r) => r.subject === filter.subject && r.agentDid === filter.agentDid && r.service === filter.service);
   }
 
-  /** Remove records whose retention ended: granted and expired before `before`. */
-  purgeConsents(before: string): number {
+  /** Remove records past retention that have no live grant or were revoked. */
+  purgeConsents(before: string, liveConsentIds?: ReadonlySet<string>): number {
     let purged = 0;
     for (const [id, record] of this.records) {
       const end = record.expiresAt && record.expiresAt > record.grantedAt ? record.expiresAt : record.grantedAt;
-      if (end < before) {
+      if (end < before && (!liveConsentIds?.has(id) || this.revocations.has(id))) {
         this.records.delete(id);
         purged += 1;
       }

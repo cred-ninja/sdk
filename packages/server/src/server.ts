@@ -8415,12 +8415,12 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
   });
 
   /**
-   * Delete consent records whose retention ended (Section 8.2): kept at
-   * least consentRetentionDays after the later of their grant and expiry.
+   * Keep consent evidence while a stored delegation grant is live, and
+   * for at least consentRetentionDays after the later of grant and expiry.
    * The purge is itself audited, in the tamper-evident log.
    */
   async function purgeExpiredConsents(now = Date.now()): Promise<number> {
-    const purged = await vault.purgeConsents(new Date(now - consentRetentionDays * 86_400_000));
+    const purged = await vault.purgeConsents(new Date(now - consentRetentionDays * 86_400_000), new Date(now));
     if (purged > 0) {
       writeAuditEventIfSupported({
         id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,

@@ -287,6 +287,16 @@ export class MemoryDelegationStore {
     return this.records.get(id) ?? null;
   }
 
+  liveConsentIds(now: string): Set<string> {
+    const ids = new Set<string>();
+    for (const { grant, status, expiresAt } of this.records.values()) {
+      if (grant && status === 'active' && (expiresAt === null || expiresAt > now)) {
+        ids.add(grant.consentId);
+      }
+    }
+    return ids;
+  }
+
   revokeDelegationTree(
     seed: DelegationRevocationSeed,
     revokedAt: string,
