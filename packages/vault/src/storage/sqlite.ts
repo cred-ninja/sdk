@@ -1,7 +1,7 @@
 import type { StorageBackend } from './interface.js';
 import type { StoredRow, AgentRow, PermissionRow, PermissionRowUpdate, Rotation, RotationRow, RotationStrategy, RotationState, RotationFailureAction } from '../types.js';
 import type { AuditEvent, AuditFilter, AuditActor, AuditResource, AuditRow, AuditChainHead, AuditChainVerification } from '../audit.js';
-import { auditChainGenesis, auditChainHash } from '../audit.js';
+import { AUDIT_CHAIN_FIELDS, auditChainGenesis, auditChainHash } from '../audit.js';
 import Database from 'better-sqlite3';
 import {
   assertRecordable,
@@ -638,10 +638,25 @@ export class SQLiteBackend implements StorageBackend {
     return row ? { consentId: row.consent_id, revokedAt: row.revoked_at, reason: row.reason } : null;
   }
 
-  purgeConsents(before: string): number {
+  purgeConsents(before: string, now = new Date().toISOString()): number {
     const db = this.ensureDb();
-    return db.prepare(`DELETE FROM vault_consents
-      WHERE MAX(granted_at, COALESCE(expires_at, granted_at)) < ?`).run(before).changes;
+    return db.prepare(`
+      WITH live_grants AS (
+        SELECT CASE WHEN json_valid(grant_json) THEN grant_json END AS grant_json
+        FROM vault_delegations
+        WHERE status = 'active' AND (expires_at IS NULL OR expires_at > @now)
+      )
+      DELETE FROM vault_consents
+      WHERE MAX(granted_at, COALESCE(expires_at, granted_at)) < @before
+        AND (
+          id IN (SELECT consent_id FROM vault_consent_revocations)
+          OR id NOT IN (
+            SELECT json_extract(grant_json, '$.consentId')
+            FROM live_grants
+            WHERE json_type(grant_json, '$.consentId') = 'text'
+          )
+        )
+    `).run({ before, now }).changes;
   }
 
   /**
@@ -1121,6 +1136,10 @@ export class SQLiteBackend implements StorageBackend {
       error_message: event.errorMessage ?? null,
       created_at: new Date().toISOString(),
     };
+    for (const field of AUDIT_CHAIN_FIELDS) {
+      const value = row[field];
+      if (typeof value === 'string') row[field] = textAsStored(value);
+    }
     const append = db.transaction(() => {
       const last = db.prepare('SELECT chain_seq, chain_hash FROM vault_audit_events WHERE chain_seq IS NOT NULL ORDER BY chain_seq DESC LIMIT 1')
         .get() as { chain_seq: number; chain_hash: string } | undefined;
@@ -1500,6 +1519,17 @@ export class SQLiteBackend implements StorageBackend {
       updatedAt: new Date(row.updated_at),
     };
   }
+}
+
+/**
+ * A text value as SQLite stores and returns it. Strings are written as
+ * UTF-8, which has no encoding for a lone UTF-16 surrogate, so the driver
+ * stores U+FFFD in its place. The audit chain hashes this form: a hash over
+ * the string as given would not match the row read back, and an untouched
+ * log would report tampering at that entry.
+ */
+function textAsStored(value: string): string {
+  return Buffer.from(value, 'utf8').toString('utf8');
 }
 
 interface DelegationDbRow {

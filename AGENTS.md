@@ -213,6 +213,7 @@ back to `default` on its own.
 | GET | `/link/v1/connections` | Link client | List a subject's Link connections (`?subject=`) |
 | GET | `/link/v1/connections/:id` | Link client | Connection status, provider, subject and grant |
 | DELETE | `/link/v1/connections/:id` | Link client | Revoke at the provider, delete secrets, revoke the grant |
+| DELETE | `/link/v1/connections/:id/delegations/:jti` | Link client | Revoke one bound delegation and its descendants |
 | POST | `/link/v1/connections/:id/activate` | Link client | Activate with the one-time code and the session subject |
 | POST | `/link/v1/connections/:id/refresh` | Link client | Force a token refresh; returns status only |
 | POST | `/link/v1/connections/:id/reauth` | Link client | Reauth pushed request for this connection |

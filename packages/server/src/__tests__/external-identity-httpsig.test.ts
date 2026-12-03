@@ -7,6 +7,9 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import crypto from 'node:crypto';
+import { once } from 'node:events';
+import http from 'node:http';
+import { createDpopProof } from '@credninja/sdk';
 import { WIMSE_PROBLEM_TYPES } from '../identity/http-signature.js';
 import {
   BASE, BEARER, CALENDAR, cleanupDirs, delegateWithHttpSig, httpSigHeaders, send, trustDomain, useWithHttpSig, wimseServer, wptHeaders,
@@ -112,6 +115,51 @@ describe('WIT + HTTP signature on agent routes', () => {
     const h = httpSigHeaders(w, 'POST', '/api/v1/delegate', { body: json, headers: { 'content-type': 'application/json' } });
     const res = await send(app, 'post', '/api/v1/delegate', h, json.replace('readonly', 'readonlx'));
     expect(res.status).toBe(400);
+  });
+
+  it('accepts a signed delegation over HTTP chunking with the original JSON bytes', async () => {
+    const { app, agent, w, vault } = await domainB();
+    const route = '/api/v1/delegate';
+    const appClientId = 'signed-café';
+    const json = JSON.stringify({
+      token_format: 'handle', agent_did: agent.did, service: 'google', user_id: 'default',
+      scopes: ['calendar.readonly'], appClientId,
+    }, null, 2) + '\n';
+    const bytes = Buffer.from(json);
+    // Put the first byte of é at the end of one HTTP chunk.
+    const split = bytes.indexOf(Buffer.from('é')) + 1;
+    const framing: Array<{ encoding: string | undefined; length: string | undefined }> = [];
+    const server = http.createServer((req, res) => {
+      framing.push({ encoding: req.headers['transfer-encoding'], length: req.headers['content-length'] });
+      app(req, res);
+    });
+    await once(server.listen(0, '127.0.0.1'), 'listening');
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected a TCP listener');
+      const headers = httpSigHeaders(w, 'POST', route, { body: json, headers: { 'content-type': 'application/json' } });
+      const status = await new Promise<number | undefined>((resolve, reject) => {
+        const req = http.request({
+          host: '127.0.0.1', port: address.port, method: 'POST', path: route, agent: false,
+          headers: { ...headers, dpop: createDpopProof(agent, 'POST', `${BASE}${route}`), 'transfer-encoding': 'chunked' },
+        }, (res) => {
+          res.on('error', reject);
+          res.on('end', () => resolve(res.statusCode));
+          res.resume();
+        });
+        req.on('error', reject);
+        req.setTimeout(3_000, () => req.destroy(new Error('Chunked delegation timed out')));
+        req.write(bytes.subarray(0, split));
+        req.end(bytes.subarray(split));
+      });
+      expect(framing).toEqual([{ encoding: 'chunked', length: undefined }]);
+      expect(status).toBe(200);
+      expect(vault.queryAuditEvents({ action: 'delegate' })).toContainEqual(expect.objectContaining({
+        outcome: 'success', metadata: expect.objectContaining({ workload: expect.objectContaining({ subject: w.subject }) }),
+      }));
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it('a non-JSON body is digested too: a text/plain body that does not match is refused, a matching one passes authentication', async () => {
@@ -262,7 +310,6 @@ describe('WIT + HTTP signature on /api/v1/use', () => {
     const { app, agent, w, token } = await delegated();
     const body = { url: CALENDAR, method: 'GET' };
     const json = JSON.stringify(body);
-    const { createDpopProof } = await import('@credninja/sdk');
     const h = httpSigHeaders(w, 'POST', '/api/v1/use', { body: json, headers: { 'content-type': 'application/json' } });
     const res = await send(app, 'post', '/api/v1/use', {
       ...h, authorization: `DPoP ${token}`, dpop: createDpopProof(agent, 'POST', `${BASE}/api/v1/use`, token, body),

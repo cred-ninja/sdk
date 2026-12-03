@@ -62,11 +62,6 @@ export function hiddenScopes(provider: LinkProviderSlug): string[] {
   return withFlag(provider, 'hidden');
 }
 
-/** True when the scope is a hidden catalog scope of the provider. */
-export function isHiddenScope(provider: LinkProviderSlug, scope: string): boolean {
-  return findScopeCatalogEntry(provider, scope)?.flags.includes('hidden') === true;
-}
-
 /**
  * What to send to the provider for a selection: the selected provider-
  * enforced scopes, plus hidden and always_required. Cred-enforced scopes
@@ -105,11 +100,6 @@ export function parseGrantedScopeString(value: unknown): string[] | null {
   }
   if (typeof value !== 'string') return null;
   return canonicalScopeSet(value.split(/[\s,]+/).map((s) => canonicalScope(s)).filter(Boolean));
-}
-
-/** Catalog entry for display; null for scopes outside the catalog. */
-export function catalogEntry(provider: LinkProviderSlug, scope: string): ScopeCatalogEntry | null {
-  return findScopeCatalogEntry(provider, scope);
 }
 
 /** Human text for display-only catalog flags. */

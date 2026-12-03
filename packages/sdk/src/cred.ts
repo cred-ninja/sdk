@@ -57,7 +57,6 @@ import { createActorToken, createDpopProof, didKeyForPublicKey } from './identit
 import crypto, { createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
 
 const DEFAULT_LOCAL_RECEIPT_TTL_SECONDS = 3600;
-const LOCAL_RECEIPT_CLOCK_SKEW_SECONDS = 60;
 const LEGACY_LOCAL_RECEIPT_ISSUER = 'did:key:local-cred';
 
 /**
@@ -774,6 +773,7 @@ export class Cred {
   private async delegateLocal(
     params: DelegateParams,
     pinned?: { entry: LocalVaultEntry | null; held: string[] } | null,
+    signChildReceipt?: (delegationId: string) => string,
   ): Promise<DelegationResult> {
     await this.assertLocalConstraintsEnforceable(params.constraints);
     const vault = await this.ensureVault();
@@ -1016,6 +1016,21 @@ export class Cred {
       }
     }
 
+    const receipt = signChildReceipt
+      ? signChildReceipt(delegationId)
+      : params.agentDid
+        ? this.createLocalDelegationReceipt({
+            agentDid: params.agentDid,
+            service: params.service,
+            userId: params.userId,
+            appClientId: params.appClientId ?? 'local',
+            scopes: delegatedScopes,
+            delegationId,
+            chainDepth: 0,
+            receiptClaims: params.receiptClaims,
+          })
+        : undefined;
+
     const sensitiveFieldsHmac = this.auditHmacSecret
       ? { accessToken: crypto.createHmac('sha256', this.auditHmacSecret).update(entry.accessToken).digest('hex') }
       : undefined;
@@ -1032,19 +1047,6 @@ export class Cred {
       correlationId,
       sensitiveFieldsHmac,
     });
-
-    const receipt = params.agentDid
-      ? this.createLocalDelegationReceipt({
-          agentDid: params.agentDid,
-          service: params.service,
-          userId: params.userId,
-          appClientId: params.appClientId ?? 'local',
-          scopes: delegatedScopes,
-          delegationId,
-          chainDepth: 0,
-          receiptClaims: params.receiptClaims,
-        })
-      : undefined;
 
     return {
       accessToken: entry.accessToken,
@@ -1300,27 +1302,30 @@ export class Cred {
     }
     validation.grantedScopes = withinCeiling;
 
-    const childDelegation = await this.delegateLocal({
-      service: params.service,
-      userId: params.userId,
-      agentDid: params.agentDid,
-      appClientId: params.appClientId,
-      scopes: validation.grantedScopes,
-    }, connection);
-
-    const receipt = this.createLocalDelegationReceipt({
-      agentDid: params.agentDid,
-      service: params.service,
-      userId: params.userId,
-      appClientId: params.appClientId ?? 'local',
-      scopes: validation.grantedScopes,
-      delegationId: childDelegation.delegationId,
-      chainDepth: validation.chainDepth,
-      parentDelegationId: validation.parentDelegationId,
-      parentReceipt: params.parentReceipt,
-      receiptClaims: parent.receiptClaims,
-      lineage: ancestorDids,
-    });
+    const childDelegation = await this.delegateLocal(
+      {
+        service: params.service,
+        userId: params.userId,
+        agentDid: params.agentDid,
+        appClientId: params.appClientId,
+        scopes: validation.grantedScopes,
+      },
+      connection,
+      (delegationId) => this.createLocalDelegationReceipt({
+        agentDid: params.agentDid,
+        service: params.service,
+        userId: params.userId,
+        appClientId: params.appClientId ?? 'local',
+        scopes: validation.grantedScopes,
+        delegationId,
+        chainDepth: validation.chainDepth,
+        parentDelegationId: validation.parentDelegationId,
+        parentReceipt: params.parentReceipt,
+        expiresAtSecondsCeiling: parent.expiresAtSeconds,
+        receiptClaims: parent.receiptClaims,
+        lineage: ancestorDids,
+      }),
+    );
 
     this.writeAuditEvent({
       id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
@@ -1340,7 +1345,6 @@ export class Cred {
     return {
       ...childDelegation,
       scopes: validation.grantedScopes,
-      receipt,
       chainDepth: validation.chainDepth,
       parentDelegationId: validation.parentDelegationId,
     };
@@ -1390,6 +1394,7 @@ export class Cred {
     chainDepth: number;
     parentDelegationId?: string;
     parentReceipt?: string;
+    expiresAtSecondsCeiling?: number;
     receiptClaims?: string[];
     /**
      * DIDs of every ancestor above `agentDid` in the delegation chain,
@@ -1404,6 +1409,12 @@ export class Cred {
   }): string {
     const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'JWT' })).toString('base64url');
     const nowSeconds = Math.floor(Date.now() / 1000);
+    const ttlExpiry = nowSeconds + this.getLocalReceiptTtlSeconds();
+    const expiryCeiling = input.expiresAtSecondsCeiling;
+    if (expiryCeiling !== undefined && expiryCeiling <= nowSeconds) {
+      throw new CredError('Parent receipt has expired', 'receipt_expired', 403);
+    }
+    const exp = expiryCeiling === undefined ? ttlExpiry : Math.min(ttlExpiry, expiryCeiling);
     const aud = this.getLocalReceiptAudience();
     let act: { sub: string; act?: unknown } | undefined;
     for (const did of input.lineage ?? []) act = act ? { sub: did, act } : { sub: did };
@@ -1414,7 +1425,7 @@ export class Cred {
       act: act ? { sub: input.agentDid, act } : { sub: input.agentDid },
       jti: input.delegationId,
       iat: nowSeconds,
-      exp: nowSeconds + this.getLocalReceiptTtlSeconds(),
+      exp,
       ...(aud ? { aud } : {}),
       service: input.service,
       scopes: input.scopes,
@@ -1444,6 +1455,7 @@ export class Cred {
     appClientId: string;
     delegationId: string;
     chainDepth?: number;
+    expiresAtSeconds: number;
     receiptClaims: string[];
     constraints?: unknown[];
     /** Ancestor DIDs above `sub`, oldest (root) first. See createLocalDelegationReceipt(). */
@@ -1503,15 +1515,14 @@ export class Cred {
         throw new CredError('Parent receipt is missing delegationId', 'invalid_parent', 400);
       }
 
-      const nowSeconds = Math.floor(Date.now() / 1000);
-      if (typeof payload.exp === 'number') {
-        if (nowSeconds > payload.exp + LOCAL_RECEIPT_CLOCK_SKEW_SECONDS) {
-          throw new CredError('Parent receipt has expired', 'receipt_expired', 403);
-        }
-      } else if (typeof payload.iat === 'number') {
-        if (nowSeconds > payload.iat + this.getLocalReceiptTtlSeconds()) {
-          throw new CredError('Parent receipt has expired', 'receipt_expired', 403);
-        }
+      const expiresAtSeconds = typeof payload.exp === 'number'
+        ? payload.exp
+        : typeof payload.iat === 'number' ? payload.iat + this.getLocalReceiptTtlSeconds() : undefined;
+      if (expiresAtSeconds === undefined || !Number.isFinite(expiresAtSeconds)) {
+        throw new CredError('Parent receipt is missing a valid expiry bound', 'invalid_parent', 400);
+      }
+      if (expiresAtSeconds <= Math.floor(Date.now() / 1000)) {
+        throw new CredError('Parent receipt has expired', 'receipt_expired', 403);
       }
 
       const act = (payload as { act?: unknown }).act;
@@ -1528,6 +1539,7 @@ export class Cred {
         ...payload,
         sub: agentDid,
         delegationId: payload.delegationId,
+        expiresAtSeconds,
         receiptClaims: Array.isArray(payload.receiptClaims)
           ? payload.receiptClaims.filter((claim): claim is string => typeof claim === 'string' && claim.trim().length > 0)
           : [],

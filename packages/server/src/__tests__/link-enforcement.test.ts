@@ -349,6 +349,199 @@ describe('Link Delegation Tokens', () => {
   });
 });
 
+describe('Link Delegation Token revocation', () => {
+  it('shares the client API request limit before authenticating revocation', async () => {
+    const { app } = await harness();
+    for (let requestIndex = 0; requestIndex < 119; requestIndex++) {
+      await request(app).get('/link/v1/connections').expect(401);
+    }
+
+    const revokePath = '/link/v1/connections/fixture/delegations/fixture-token';
+    await request(app).delete(revokePath).expect(401);
+    await request(app).delete(revokePath).expect(429);
+  });
+
+  const path = (connectionId: string, jti: string) => `/link/v1/connections/${connectionId}/delegations/${jti}`;
+  const call = (delegationId: string) => ({ delegation_id: delegationId, url: CALENDAR_URL, method: 'GET' });
+  const revokeEvents = (server: Harness['server']) => server.vault.queryAuditEvents({ limit: 100 })
+    .filter((event) => event.action === 'revoke' && event.resource.type === 'token');
+
+  it('observes Link token revocation refusal within 1 second while a sibling stays usable', async () => {
+    const { app, fake } = await harness();
+    const client = await registerClient(app);
+    const connectionId = await connectAndActivate(app, client);
+    const mint = async () => {
+      const res = await delegate(app, { connection_id: connectionId, scopes: ['calendar.readonly'] });
+      expect(res.status).toBe(200);
+      expect(res.body.token_type).toBe('DPoP');
+      const id: unknown = res.body.delegation_id;
+      if (typeof id !== 'string' || !id) throw new Error('Link token issuance did not return a delegation id');
+      return id;
+    };
+    const targetId = await mint();
+    const siblingId = await mint();
+    expect(siblingId).not.toBe(targetId);
+    const targetCall = call(targetId);
+    const siblingCall = { ...call(siblingId), url: `${CALENDAR_URL}?maxResults=2` };
+    expect((await use(app, targetCall)).status).toBe(200);
+    expect((await use(app, siblingCall)).status).toBe(200);
+    const upstreamBefore = fake.upstream.length;
+
+    const started = performance.now();
+    const revoked = await request(app).delete(path(connectionId, targetId)).set('Authorization', client.auth);
+    const acknowledgementMs = performance.now() - started;
+    // The first post-acknowledgement probe bounds when refusal is observable.
+    const [target, sibling] = await Promise.all([
+      use(app, targetCall).then((res) => ({ res, refusalMs: performance.now() - started })),
+      use(app, siblingCall),
+    ]);
+    const upstreamUrls = fake.upstream.slice(upstreamBefore).map(({ url }) => url);
+    if (process.env.CRED_TEST_LOG_REVOCATION === '1') {
+      console.log(JSON.stringify({
+        fixture: 'link-single', acknowledgementMs, handlerMs: revoked.body.elapsed_ms,
+        targetRefusalMs: target.refusalMs, acknowledgementStatus: revoked.status,
+        targetStatus: target.res.status, targetError: target.res.body.error,
+        siblingStatus: sibling.status, revokedCount: revoked.body.revoked_count, upstreamUrls,
+      }));
+    }
+
+    expect(revoked.status).toBe(200);
+    expect(revoked.body).toEqual({
+      delegation_id: targetId, revoked_count: 1, revoked_ids: [targetId],
+      elapsed_ms: expect.any(Number), truncated: false,
+    });
+    expect(target.res.status).toBe(401);
+    expect(target.res.body).toMatchObject({ error: 'delegation_revoked', revoked_ancestor_id: targetId });
+    expect(target.refusalMs).toBeLessThan(1_000);
+    expect(sibling.status).toBe(200);
+    expect(upstreamUrls).toEqual([siblingCall.url]);
+  });
+
+  it('revokes only the target and its descendants and preserves sibling use across restart', async () => {
+    const hx = await harness();
+    const { app, server, fake } = hx;
+    const client = await registerClient(app);
+    const connectionId = await connectAndActivate(app, client);
+    const mint = () => delegate(app, { connection_id: connectionId, scopes: ['calendar.readonly'] });
+    const target = await mint();
+    const sibling = await mint();
+    expect(target.status).toBe(200);
+    expect(sibling.status).toBe(200);
+    const targetId = target.body.delegation_id;
+    const siblingId = sibling.body.delegation_id;
+    expect(siblingId).not.toBe(targetId);
+    expect((await use(app, call(targetId))).status).toBe(200);
+
+    // Link does not issue sub-delegations. Seed a stored descendant to exercise the shared cascade.
+    const record = await server.vault.getDelegation(targetId);
+    if (!record) throw new Error('Issued Link delegation was not stored');
+    const child = await server.vault.recordDelegation({
+      id: 'del_link_revocation_child', parentId: targetId, chainDepth: 1,
+      agentDid: record.agentDid, service: record.service, userId: record.userId,
+    });
+    const connectionPath = `/link/v1/connections/${connectionId}`;
+    const before = await request(app).get(connectionPath).set('Authorization', client.auth);
+    expect(before.status).toBe(200);
+    const permissions = server.vault.getLinkPermissionPort();
+    const permission = await permissions.get(LINK_AGENT_ID, connectionId);
+    expect(permission).toBeTruthy();
+    const providerCalls = fake.spy?.mock.calls.length;
+
+    const revoked = await request(app).delete(path(connectionId, targetId)).set('Authorization', client.auth);
+    expect(revoked.status).toBe(200);
+    expect(revoked.headers['cache-control']).toBe('no-store');
+    expect(revoked.headers['cred-request-id']).toMatch(/^req_/);
+    expect(revoked.body).toEqual({
+      delegation_id: targetId, revoked_count: 2, revoked_ids: [targetId, child.id], elapsed_ms: expect.any(Number), truncated: false,
+    });
+    const refused = await use(app, call(targetId));
+    expect(refused.status).toBe(401);
+    expect(refused.body.error).toBe('delegation_revoked');
+    expect(fake.spy?.mock.calls.length).toBe(providerCalls);
+    expect((await use(app, call(siblingId))).status).toBe(200);
+    expect((await mint()).status).toBe(200);
+    const after = await request(app).get(connectionPath).set('Authorization', client.auth);
+    expect(after.status).toBe(200);
+    expect(after.body).toEqual(before.body);
+    await expect(permissions.get(LINK_AGENT_ID, connectionId)).resolves.toEqual(permission);
+
+    const reopened = await hx.restart();
+    for (const id of [targetId, child.id]) {
+      await expect(reopened.vault.getDelegation(id)).resolves.toMatchObject({ status: 'revoked', revokedAncestorId: targetId });
+    }
+    await expect(reopened.vault.getDelegation(siblingId)).resolves.toMatchObject({ status: 'active' });
+    const coldRefusal = await use(reopened.app, call(targetId));
+    expect(coldRefusal.status).toBe(401);
+    expect(coldRefusal.body.error).toBe('delegation_revoked');
+    expect((await use(reopened.app, call(siblingId))).status).toBe(200);
+    const retry = await request(reopened.app).delete(path(connectionId, targetId)).set('Authorization', client.auth);
+    expect(retry.status).toBe(200);
+    expect(retry.body).toMatchObject({ delegation_id: targetId, revoked_count: 0, revoked_ids: [], truncated: false });
+    const events = revokeEvents(reopened);
+    expect(events).toHaveLength(2);
+    for (const [id, depth] of [[targetId, 0], [child.id, 1]]) {
+      expect(events.find((event) => event.metadata?.delegationId === id)).toMatchObject({
+        actor: { type: 'system', id: `link:${client.client_id}` },
+        outcome: 'success', correlationId: revoked.headers['cred-request-id'],
+        metadata: { cause: `delegation:${targetId}`, cascadeDepth: depth, revokedAncestorId: targetId, revocationTime: expect.any(String) },
+      });
+    }
+  });
+
+  it('revokes a cold token once when its owning client sends concurrent deletes', async () => {
+    const hx = await harness();
+    const client = await registerClient(hx.app);
+    const connectionId = await connectAndActivate(hx.app, client);
+    const target = await delegate(hx.app, { connection_id: connectionId });
+    expect(target.status).toBe(200);
+    const targetId = target.body.delegation_id;
+    const reopened = await hx.restart();
+    const revoke = () => request(reopened.app).delete(path(connectionId, targetId)).set('Authorization', client.auth);
+    const results = await Promise.all([revoke(), revoke()]);
+    expect(results.map((res) => res.status)).toEqual([200, 200]);
+    expect(results.map((res) => res.body.revoked_count).sort()).toEqual([0, 1]);
+    expect(results.flatMap((res) => res.body.revoked_ids)).toEqual([targetId]);
+    expect(revokeEvents(reopened)).toHaveLength(1);
+    const refused = await use(reopened.app, call(targetId));
+    expect(refused.status).toBe(401);
+    expect(refused.body.error).toBe('delegation_revoked');
+  });
+
+  it('returns one opaque denial for unrelated delegations, connection ownership, and failed Link auth', async () => {
+    const { app, server } = await harness({ allowAgentsWithoutPermission: true });
+    const client = await registerClient(app);
+    const other = await registerClient(app);
+    const connectionId = await connectAndActivate(app, client);
+    const siblingConnection = await connectAndActivate(app, client, { parOverrides: { subject: 'user-b' } });
+    const target = await delegate(app, { connection_id: connectionId, scopes: ['calendar.readonly'] });
+    expect(target.status).toBe(200);
+    const targetId = target.body.delegation_id;
+
+    await server.vault.store({ provider: 'google', userId: 'ordinary-user', accessToken: 'synthetic-ordinary-token', scopes: ['openid'] });
+    const ordinary = await delegate(app, { service: 'google', user_id: 'ordinary-user', scopes: ['openid'], token_format: 'handle' });
+    expect(ordinary.status).toBe(200);
+    const ordinaryId = ordinary.body.delegation_id;
+    expect(siblingConnection).not.toBe(connectionId);
+    for (const [id, jti, auth] of [
+      [connectionId, targetId, other.auth],
+      [siblingConnection, targetId, client.auth],
+      [connectionId, ordinaryId, client.auth],
+      [connectionId, 'del_unknown', client.auth],
+      ['conn_unknown', targetId, client.auth],
+      [connectionId, targetId, `Bearer ${AGENT_TOKEN}`],
+    ]) {
+      const denied = await request(app).delete(path(id, jti)).set('Authorization', auth);
+      expect(denied.status).toBe(401);
+      expect(denied.text).toBe(JSON.stringify(LINK_OPAQUE_FAILURE_BODY));
+      expect(denied.headers['cred-request-id']).toMatch(/^req_/);
+      expect(denied.headers['cache-control']).toBe('no-store');
+    }
+    await expect(server.vault.getDelegation(ordinaryId)).resolves.toMatchObject({ status: 'active' });
+    expect(revokeEvents(server)).toHaveLength(0);
+    expect((await use(app, call(targetId))).status).toBe(200);
+  });
+});
+
 describe('Agent identity for Link checks (decision 6)', () => {
   it('uses the verified principal of a custom verifier; another agent cannot use the handle', async () => {
     const { app } = await harness({

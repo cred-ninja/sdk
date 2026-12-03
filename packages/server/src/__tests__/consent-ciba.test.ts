@@ -235,6 +235,43 @@ describe('consent retention', () => {
     const events = vault.queryAuditEvents({ limit: 50 }) as Array<{ metadata?: Record<string, unknown> }>;
     expect(events.some((e) => e.metadata?.stage === 'consent_retention_purge' && e.metadata?.count === 1)).toBe(true);
   });
+
+  it('keeps old consent evidence during a live delegation and audits only deleted records', async () => {
+    const agent = await newAgent();
+    const { app, vault, purgeExpiredConsents } = await setup(agent, 'admin');
+    mockNetwork();
+    const now = Math.floor(Date.now() / 1000) * 1000;
+
+    vi.useFakeTimers({ toFake: ['Date'], now: now - 91 * 86_400_000 });
+    try {
+      // Older records can omit expiry and are still eligible for reuse under the existing CIBA policy.
+      const oldConsent = await vault.recordConsent({
+        id: 'consent_old', subject: 'alice', agentDid: agent.did, service: 'google',
+        capabilities: [{ type: 'cred_delegation', provider: 'google', operations: ['openid'] }],
+        source: 'ciba', approvedBy: 'admin', expiresAt: null,
+        chainContext: { appClientId: 'local', constraints: [], approver: 'admin' },
+      });
+      const unrelated = await vault.recordConsent({ ...oldConsent, id: 'consent_unrelated', source: 'permission' });
+      vi.setSystemTime(now);
+
+      const issued = await delegate(app, agent);
+      expect(issued.status).toBe(200);
+      const claims = claimsOf(issued.body.access_token);
+      expect(claims.consent_id).toBe(oldConsent.id);
+      expect((await exerciseAs(app, agent, issued.body.access_token, { url: USERINFO, method: 'GET' }, { base: BASE })).status).toBe(200);
+
+      expect(await purgeExpiredConsents()).toBe(1);
+      expect(await vault.getConsent(oldConsent.id)).toEqual(oldConsent);
+      expect(await vault.getConsent(unrelated.id)).toBeNull();
+      expect(await purgeExpiredConsents(claims.exp * 1000 - 1)).toBe(0);
+      expect(await purgeExpiredConsents(claims.exp * 1000)).toBe(1);
+      expect(await vault.getConsent(oldConsent.id)).toBeNull();
+      const events = vault.queryAuditEvents({ limit: 50 }) as Array<{ metadata?: Record<string, unknown> }>;
+      expect(events.filter((event) => event.metadata?.stage === 'consent_retention_purge').map((event) => event.metadata?.count)).toEqual([1, 1]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('review regressions', () => {
@@ -441,6 +478,38 @@ describe('review regressions', () => {
     expect((await withCeiling([{ key: 'request_bytes', max: 2000 }])).body.error).toBe('approval_required');
     expect((await withCeiling([{ key: 'request_bytes', max: 500 }], { appClientId: 'other-app' })).body.error).toBe('approval_required');
     expect((await withCeiling([{ key: 'request_bytes', max: 500 }])).status).toBe(200);
+  });
+
+  it('requires fresh approval when a reusable consent expires', async () => {
+    const agent = await newAgent();
+    const { app, vault } = await setup(agent, 'subject', { cibaConsentTtlSeconds: 60 });
+    const hooks = mockNetwork();
+    const initial = await poll(app, agent, await approved(app, agent, hooks));
+    expect(initial.status).toBe(200);
+    const consentId = claimsOf(initial.body.access_token).consent_id;
+    const consent = await vault.getConsent(consentId);
+    const expiresAt = Date.parse(consent?.expiresAt ?? '');
+    expect(Number.isFinite(expiresAt)).toBe(true);
+
+    vi.useFakeTimers({ toFake: ['Date'], now: expiresAt - 1 });
+    try {
+      const reused = await delegate(app, agent);
+      expect(reused.status).toBe(200);
+      expect(claimsOf(reused.body.access_token).consent_id).toBe(consentId);
+
+      vi.setSystemTime(expiresAt);
+      const expired = await delegate(app, agent);
+      expect(expired.status).toBe(403);
+      expect(expired.body).toMatchObject({ error: 'approval_required', backchannel_authentication_endpoint: `${BASE}/bc-authorize` });
+      expect(expired.body).not.toHaveProperty('access_token');
+
+      const renewed = await poll(app, agent, await approved(app, agent, hooks));
+      expect(renewed.status).toBe(200);
+      expect(hooks).toHaveLength(2);
+      expect(claimsOf(renewed.body.access_token).consent_id).not.toBe(consentId);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('refuses to redeem once the Permission is removed, and a security event ends unredeemed approvals', async () => {

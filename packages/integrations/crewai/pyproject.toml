@@ -14,8 +14,7 @@ authors = [{ name = "Cred", email = "hello@cred.ninja" }]
 keywords = ["cred", "crewai", "oauth", "delegation", "ai-agents"]
 dependencies = [
     "cred-auth>=2.2.0,<3.0.0",
-    "crewai>=0.11",
-    "langchain-core>=0.2",
+    "crewai>=0.95.0",
 ]
 
 [project.urls]
@@ -24,7 +23,7 @@ Repository = "https://github.com/cred-ninja/sdk"
 Documentation = "https://cred.ninja/docs"
 
 [project.optional-dependencies]
-dev = ["pytest>=7.0", "hatchling"]
+dev = ["pytest>=7.0", "hatchling", "hypothesis>=6.141"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["cred_crewai"]

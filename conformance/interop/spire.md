@@ -1,6 +1,6 @@
 # Interop: SPIRE main with WIT-SVIDs
 
-Recorded 2026-11-13 (runs repeated at `c75e4c1`). Raw output: [`spire-run-2026-11-13.txt`](spire-run-2026-11-13.txt). Reproduce with `SPIRE_BIN=<dir> scripts/hackathon/interop/spire/run.sh`.
+Recorded 2026-11-13 (runs repeated at `c75e4c1`). Raw output: [`spire-run-2026-11-13.txt`](spire-run-2026-11-13.txt). Reproduce with `SPIRE_BIN=<dir> scripts/hackathon/interop/spire/run.sh` at `ab86141`.
 
 | | |
 |---|---|

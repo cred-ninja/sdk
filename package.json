@@ -34,22 +34,20 @@
     "smoke:npm": "node scripts/smoke-npm-packages.mjs",
     "smoke:python": "bash scripts/smoke-python-wheels.sh",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "hackathon:demo": "node scripts/hackathon/demo.mjs",
-    "hackathon:serve": "node scripts/hackathon/serve.mjs",
-    "hackathon:python": "node scripts/hackathon/python-sdk/run.mjs",
     "conformance:wimse-419": "node scripts/conformance/run-wimse-419.mjs",
     "test:ci": "node --test scripts/ci/*.test.mjs"
   },
   "devDependencies": {
     "eslint": "10.15.0",
+    "fast-check": "4.10.2",
     "globals": "17.14.0",
     "js-yaml": "5.5.0",
-    "typescript-eslint": "8.73.0"
+    "typescript-eslint": "8.74.0"
   },
   "overrides": {
     "body-parser": "2.4.0",
     "esbuild": "0.28.2",
-    "express-rate-limit": "8.7.4",
+    "express-rate-limit": "8.7.5",
     "fast-uri": "3.1.9",
     "hono": "4.13.18",
     "@hono/node-server": "2.1.8",
@@ -63,7 +61,7 @@
     "postcss": "8.5.26",
     "brace-expansion": "5.0.12",
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "11.0.5"
+      "minimatch": "11.0.10"
     }
   },
   "engines": {

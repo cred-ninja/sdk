@@ -10,28 +10,40 @@ npm install @credninja/ai @credninja/sdk ai zod
 
 ## Quick Start
 
+Install the OpenAI provider for this example with `npm install @ai-sdk/openai`.
+Set `CRED_AGENT_DID` and `CRED_AGENT_PRIVATE_KEY_HEX` to an existing Ed25519
+agent identity. The DID needs a Permission for the requested service on your
+Cred server. Keep the private key in your application environment and configure
+`CRED_AGENT_TOKEN`, `CRED_BASE_URL` and `OPENAI_API_KEY` there too.
+
 ```typescript
 import { credDelegateTool, credUseTool } from '@credninja/ai';
+import { importAgentIdentity } from '@credninja/sdk';
 import { generateText } from 'ai';
 import { openai } from '@ai-sdk/openai';
 
-const tool = credDelegateTool({
+const agentIdentity = importAgentIdentity({
+  did: process.env.CRED_AGENT_DID!,
+  privateKeyHex: process.env.CRED_AGENT_PRIVATE_KEY_HEX!,
+});
+const connection = {
   agentToken: process.env.CRED_AGENT_TOKEN!,
   baseUrl: process.env.CRED_BASE_URL!,
+  agentIdentity,
+};
+const tool = credDelegateTool({
+  ...connection,
   userId: 'user_123',
   appClientId: 'my_app_client_id',
-  tokenFormat: 'handle',
 });
 
 const result = await generateText({
   model: openai('gpt-4o'),
   tools: {
     cred_delegate: tool,
-    cred_use: credUseTool({
-      agentToken: process.env.CRED_AGENT_TOKEN!,
-      baseUrl: process.env.CRED_BASE_URL!,
-    }),
+    cred_use: credUseTool(connection),
   },
+  stopWhen: ({ steps }) => steps.length >= 3,
   prompt: 'Get my Google Calendar events for today',
 });
 ```
@@ -47,9 +59,9 @@ The `cred_delegate` tool accepts:
 
 `userId` and `appClientId` are pre-configured at factory time, not agent-controlled.
 
-By default, returns an object with `accessToken`, `tokenType`, `expiresIn`, `service`, `scopes`, and `delegationId` for backwards compatibility.
+Handle mode is the default. It returns `delegationId`, `tokenType`, `expiresIn`, `service`, `scopes` and `userId`. The server binds the Delegation Token to the agent's did:key. Pass the same `agentIdentity` to `credDelegateTool()` and `credUseTool()` so both calls can prove possession of the key. The tools keep the token in process and the model passes `delegationId` to `cred_use`.
 
-Set `tokenFormat: "handle"` to broker the delegation instead of returning a provider access token. The server issues a DPoP-bound Delegation Token to the agent's did:key, so pass the same `agentIdentity` (`{ did, privateKey }`) to `credDelegateTool()` and `credUseTool()`. The token is kept inside the tools and the model only sees `delegationId`. Pair it with `credUseTool()` so the model can call allowed service APIs without seeing the token.
+Set `tokenFormat: "raw"` explicitly to return a provider `accessToken` to the caller. This tool mode does not require `agentIdentity`.
 
 ### `cred_use`
 
@@ -74,7 +86,10 @@ The error's `consentUrl` property contains the URL to redirect the user.
 import { ConsentRequiredError } from '@credninja/sdk';
 
 try {
-  const result = await tool.execute({ service: 'google', scopes: ['calendar.readonly'] });
+  const result = await tool.execute?.(
+    { service: 'google', scopes: ['calendar.readonly'] },
+    { toolCallId: 'manual-delegate', messages: [] },
+  );
 } catch (e) {
   if (e instanceof ConsentRequiredError) {
     console.log(`Redirect user to: ${e.consentUrl}`);

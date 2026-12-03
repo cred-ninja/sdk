@@ -212,6 +212,24 @@ describe('@credninja/server', () => {
     });
   });
 
+  it('parses JSON at the 100 KiB limit and returns 413 above it', async () => {
+    const { app } = createServer(makeTestConfig());
+    const limit = 100 * 1024;
+    const envelope = Buffer.byteLength(JSON.stringify({ padding: '' }));
+    const delegate = (bytes: number) => request(app)
+      .post('/api/v1/delegate')
+      .set('Authorization', `Bearer ${TEST_TOKEN}`)
+      .send({ padding: ' '.repeat(bytes - envelope) });
+
+    const atLimit = await delegate(limit);
+    expect(atLimit.status).toBe(400);
+    expect(atLimit.body.error).toBe('service is required');
+
+    const overLimit = await delegate(limit + 1);
+    expect(overLimit.status).toBe(413);
+    expect(overLimit.headers['cred-protocol-version']).toBe('0.1.0');
+  });
+
   describe('protocol-version handshake', () => {
     it('echoes the Cred-Protocol-Version header on every response', async () => {
       const { app, vault } = createServer(makeTestConfig());
@@ -231,6 +249,18 @@ describe('@credninja/server', () => {
         .set('Cred-Protocol-Version', '0.1.0');
 
       expect(res.status).toBe(200);
+      expect(res.headers['cred-protocol-version']).toBe('0.1.0');
+    });
+
+    it('advertises the version on malformed JSON while preserving parser error precedence', async () => {
+      const { app } = createServer(makeTestConfig());
+      const res = await request(app)
+        .post('/api/v1/delegate')
+        .set('Cred-Protocol-Version', '0.0.9')
+        .set('Content-Type', 'application/json')
+        .send('{"service":');
+
+      expect(res.status).toBe(400);
       expect(res.headers['cred-protocol-version']).toBe('0.1.0');
     });
 

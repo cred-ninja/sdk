@@ -455,10 +455,20 @@ export function unresolvableRankLabels(
   return out;
 }
 
+/**
+ * The ordering registered for exactly this key. An own-property lookup: a
+ * key that names an Object.prototype member (`constructor`, `__proto__`)
+ * has no ordering unless one was registered for it.
+ */
+function registeredOrdering(key: string, orderings: RankOrderings): readonly string[] | undefined {
+  const ordering = Object.prototype.hasOwnProperty.call(orderings, key) ? orderings[key] : undefined;
+  return Array.isArray(ordering) ? ordering : undefined;
+}
+
 function resolveRank(key: string, rank: number | string, orderings: RankOrderings): RankResolution {
   if (typeof rank === 'number') return { ok: true, value: rank };
-  const ordering = Object.prototype.hasOwnProperty.call(orderings, key) ? orderings[key] : undefined;
-  if (!Array.isArray(ordering)) {
+  const ordering = registeredOrdering(key, orderings);
+  if (!ordering) {
     return { ok: false, message: `No rank ordering is registered for '${key}'; label '${rank}' cannot be compared` };
   }
   const idx = ordering.indexOf(rank);
@@ -639,6 +649,20 @@ export function producerConstraintViolations(
 }
 
 /**
+ * A measured value as text for a refusal message. `String(value)` runs the
+ * value's own `toString`, which throws for an object whose `toString` is not
+ * callable (`{"toString": false}`) or has no prototype, so the exercise check
+ * would throw instead of refusing.
+ */
+function describeValue(value: unknown): string {
+  try {
+    return String(value);
+  } catch {
+    return Object.prototype.toString.call(value);
+  }
+}
+
+/**
  * Whether one exercise's measured `value` is within a per-exercise
  * constraint (`max`, `min`, `one_of`, `not_one_of`, `prefix`, `rank`).
  * Returns null when it is, else why not. A value of the wrong kind for the
@@ -654,23 +678,23 @@ export function exerciseConstraintViolation(
   const k = (c as { key: string }).key;
   switch (type) {
     case 'max':
-      return typeof value === 'number' && value <= (c as MaxConstraint).max ? null : `${k} ${String(value)} exceeds max ${(c as MaxConstraint).max}`;
+      return typeof value === 'number' && value <= (c as MaxConstraint).max ? null : `${k} ${describeValue(value)} exceeds max ${(c as MaxConstraint).max}`;
     case 'min':
-      return typeof value === 'number' && value >= (c as MinConstraint).min ? null : `${k} ${String(value)} is below min ${(c as MinConstraint).min}`;
+      return typeof value === 'number' && value >= (c as MinConstraint).min ? null : `${k} ${describeValue(value)} is below min ${(c as MinConstraint).min}`;
     case 'one_of':
-      return (c as OneOfConstraint).one_of.some((m) => m === value) ? null : `${k} ${String(value)} is not one of the allowed values`;
+      return (c as OneOfConstraint).one_of.some((m) => m === value) ? null : `${k} ${describeValue(value)} is not one of the allowed values`;
     case 'not_one_of':
       return ['string', 'number', 'boolean'].includes(typeof value) && !(c as NotOneOfConstraint).not_one_of.some((m) => m === value)
-        ? null : `${k} ${String(value)} is a refused value`;
+        ? null : `${k} ${describeValue(value)} is a refused value`;
     case 'prefix':
       return typeof value === 'string' && value.startsWith((c as PrefixConstraint).prefix) ? null : `${k} does not start with the allowed prefix`;
     case 'rank': {
       const rank = (c as RankConstraint).rank;
-      if (typeof rank === 'number') return typeof value === 'number' && value <= rank ? null : `${k} ${String(value)} is above rank ${rank}`;
-      const order = (c as RankConstraint).order ?? { ...DEFAULT_RANK_ORDERINGS, ...(options.rankOrderings ?? {}) }[k];
+      if (typeof rank === 'number') return typeof value === 'number' && value <= rank ? null : `${k} ${describeValue(value)} is above rank ${rank}`;
+      const order = (c as RankConstraint).order ?? registeredOrdering(k, mergeOrderings(options));
       const limit = order ? order.indexOf(rank) : -1;
       const at = order && typeof value === 'string' ? order.indexOf(value) : -1;
-      return limit >= 0 && at >= 0 && at <= limit ? null : `${k} ${String(value)} is above rank ${rank}`;
+      return limit >= 0 && at >= 0 && at <= limit ? null : `${k} ${describeValue(value)} is above rank ${rank}`;
     }
     default:
       return `${k}: a ${type} constraint is not decided per exercise`;

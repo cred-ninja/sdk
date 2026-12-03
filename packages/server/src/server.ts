@@ -80,6 +80,7 @@ import {
   linkAudienceFor,
   widestDerivedReadSources,
 } from '@credninja/protocol';
+import type { RevokeDelegationResponse } from '@credninja/protocol';
 import { verifyReceiptChain } from './receipt-chain.js';
 import { auditOriginAndRoute, createRefusalAggregator } from './audit-route.js';
 import { capabilitiesAllow, capabilitiesSubsumed, matchedPageParam, validateCapabilities } from './capabilities.js';
@@ -381,7 +382,13 @@ export function createServer(config: ServerConfig) {
   const workloadRequestBodies = new WeakMap<object, Buffer>();
   const capturesWorkloadBody = (req: { headers: Record<string, unknown> }) =>
     Boolean(config.externalIdentity) && req.headers['workload-identity-token'] !== undefined;
+
+  app.use((_req, res, next) => {
+    res.setHeader(CRED_PROTOCOL_VERSION_HEADER, CRED_PROTOCOL_VERSION);
+    next();
+  });
   app.use(express.json({
+    limit: '100kb',
     verify(req, _res, buffer) {
       if (capturesWorkloadBody(req)) workloadRequestBodies.set(req, Buffer.from(buffer));
       if (req.method === 'POST' && /^\/api\/v1\/use\/?(?:\?|$)/i.test(req.url ?? '')) {
@@ -421,7 +428,6 @@ export function createServer(config: ServerConfig) {
   }));
 
   app.use((req: Request, res: Response, next: NextFunction) => {
-    res.setHeader(CRED_PROTOCOL_VERSION_HEADER, CRED_PROTOCOL_VERSION);
     const version = requestedProtocolVersion(req);
     if (version !== undefined && !isCredProtocolVersionSupported(version)) {
       sendProtocolVersionUnsupported(res, version);
@@ -483,11 +489,25 @@ export function createServer(config: ServerConfig) {
         customVerifier: Boolean(config.agentRequestVerifier),
         checkAgentKey: (req, res, resourceId) => checkLinkAgentKey(req, res, resourceId),
         issueToken: (req, res, input) => issueLinkDelegationToken(req, res, input),
+        async revokeDelegation({ connection, delegationId, correlationId }) {
+          const started = performance.now();
+          const record = await vault.getDelegation(delegationId);
+          const binding = record?.grant?.link ? linkBindingFrom(record.grant.link) : null;
+          if (!binding || binding.connectionId !== connection.id || binding.clientId !== connection.client_id) return null;
+
+          const result = await applyRevocation(await vault.revokeDelegations({ delegationIds: [delegationId] }), started, {
+            actor: { type: 'system', id: `link:${connection.client_id}` },
+            correlationId,
+            cause: `delegation:${delegationId}`,
+            agentsMayAskAgain: true,
+          });
+          return delegationRevocationResponse(delegationId, result);
+        },
         allowRawTokens: config.allowRawTokens ?? false,
         classifyBrokerCalls,
         allowRedelegationAfterRevocation,
         ...(config.linkHandleTtlSeconds !== undefined ? { handleTtlSeconds: config.linkHandleTtlSeconds } : {}),
-        makeRateLimiter: (max) => makeRateLimiter(max),
+        rateLimitOptions,
       })
     : null;
   if (linkService) linkService.mount(app, requireAdminAuth);
@@ -1930,14 +1950,18 @@ export function createServer(config: ServerConfig) {
     return ipKeyGenerator(ip);
   }
 
-  function makeRateLimiter(max: number) {
-    return rateLimit({
+  function rateLimitOptions(max: number) {
+    return {
       windowMs: 60_000,
       max,
       standardHeaders: true,
       legacyHeaders: false,
       keyGenerator: rateLimitKey,
-    });
+    };
+  }
+
+  function makeRateLimiter(max: number) {
+    return rateLimit(rateLimitOptions(max));
   }
 
   const connectUiRateLimiter = makeRateLimiter(30);
@@ -4190,6 +4214,16 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       console.error('[revocation] Cascade stopped at the depth bound; some descendants were not reached', { cause: ctx.cause });
     }
     return { ...result, elapsedMs };
+  }
+
+  function delegationRevocationResponse(delegationId: string, result: DelegationRevocationResult): RevokeDelegationResponse {
+    return {
+      delegation_id: delegationId,
+      revoked_count: result.count,
+      revoked_ids: result.revokedIds,
+      elapsed_ms: Math.round(result.elapsedMs * 1000) / 1000,
+      truncated: result.truncated,
+    };
   }
 
   function buildDelegationResponse(input: {
@@ -8352,13 +8386,7 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
         cause: `delegation:${delegationId}`,
       });
 
-      res.json({
-        delegation_id: delegationId,
-        revoked_count: result.count,
-        revoked_ids: result.revokedIds,
-        elapsed_ms: Math.round(result.elapsedMs * 1000) / 1000,
-        truncated: result.truncated,
-      });
+      res.json(delegationRevocationResponse(delegationId, result));
     } catch (err) {
       if (sendReservedUserIdError(res, err)) return;
       console.error('[DELETE /api/v1/delegations/:delegationId] Error:', err);
@@ -8410,12 +8438,12 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
   });
 
   /**
-   * Delete consent records whose retention ended (Section 8.2): kept at
-   * least consentRetentionDays after the later of their grant and expiry.
+   * Keep consent evidence while a stored delegation grant is live, and
+   * for at least consentRetentionDays after the later of grant and expiry.
    * The purge is itself audited, in the tamper-evident log.
    */
   async function purgeExpiredConsents(now = Date.now()): Promise<number> {
-    const purged = await vault.purgeConsents(new Date(now - consentRetentionDays * 86_400_000));
+    const purged = await vault.purgeConsents(new Date(now - consentRetentionDays * 86_400_000), new Date(now));
     if (purged > 0) {
       writeAuditEventIfSupported({
         id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,

@@ -591,8 +591,3 @@ export function sendResultPage(
 <p id="cred-link-done" class="muted" hidden>You can close this window.</p>`,
   });
 }
-
-/** Security for the embedded picker iframe: framable by the registered origin only. */
-export function embeddedPickerSecurity(origin: string, formActions: string[]): LinkPageSecurity {
-  return { frameAncestor: origin, formActions };
-}

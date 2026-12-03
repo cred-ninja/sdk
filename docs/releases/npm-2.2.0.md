@@ -76,7 +76,9 @@ Configure it only when you mean to: it is documented in `packages/server/README.
 
 1. Back up the vault and the identity database.
 2. Upgrade the server, SDK, MCP adapter and integrations together. If you use the Python
-   packages, upgrade them together too.
+   packages, upgrade them together too. CrewAI users need CrewAI 0.95.0 or later.
+   Recreate agents and crews during the upgrade. For agents with Cred tools and a
+   supplied or reused cache handler, set `Agent(cache=False)`.
 3. Review Web Bot Auth signers. A signature with `expires - created` over 300 seconds is
    now refused; raise `webBotAuthMaxSignatureLifetimeSeconds` on the server, or shorten
    the lifetime the signer asks for.
@@ -140,8 +142,9 @@ external provider's CIBA `id_token` is not verified. Token exchange takes no DPo
 
 No part of this release has been exercised against a live provider. The IETF 127 hackathon
 results for Cred are self-attested; the interop runs against other WIMSE and Transaction
-Token implementations are recorded with their scripts in `conformance/interop`, and the
-http-signature vectors in `conformance/wimse-419`.
+Token implementations are recorded in `conformance/interop` (their scripts are in the
+repository history at `ab86141`), and the http-signature vectors in
+`conformance/wimse-419`.
 
 ## Release order
 

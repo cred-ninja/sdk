@@ -311,6 +311,12 @@ describe('paths', () => {
     expect(fillLinkPath(LINK_PATHS.par)).toBe('/link/v1/par');
     expect(() => fillLinkPath(LINK_PATHS.connection)).toThrow(TypeError);
   });
+
+  it('fills the Link delegation revocation path with a connection id and encoded delegation id', () => {
+    expect(fillLinkPath(LINK_PATHS.revokeDelegation, { id: 'conn_abc', jti: 'token/id' }))
+      .toBe('/link/v1/connections/conn_abc/delegations/token%2Fid');
+    expect(() => fillLinkPath(LINK_PATHS.revokeDelegation, { id: 'conn_abc' })).toThrow(TypeError);
+  });
 });
 
 describe('authorize query', () => {

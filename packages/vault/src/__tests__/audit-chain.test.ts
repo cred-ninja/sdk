@@ -58,6 +58,14 @@ describe('tamper-evident audit chain', () => {
     expect(vault.auditChainHead()!.seq).toBe(5);
   });
 
+  it('chains audit text in its stored UTF-8 form for single and batch writes', async () => {
+    const { vault } = await vaultWith(0);
+    const errorMessage = 'invalid text \uD800';
+    vault.writeAuditEvent({ ...event('evt_single', 'error'), errorMessage });
+    vault.writeAuditEvents([{ ...event('evt_batch', 'error'), errorMessage }]);
+    expect(vault.verifyAuditChain()).toMatchObject({ ok: true, entries: 2, unchained: 0 });
+  });
+
   it('detects an edited entry', async () => {
     const { vault, path } = await vaultWith(5);
     const db = new Database(path);
