@@ -956,14 +956,30 @@ describe('provider call timeouts (v2 item 4)', () => {
     const client = await registerClient(hx.app);
     const conn = await connectAndActivate(hx.app, client);
     ctx.providers.callTimeoutMs = 50;
-    hx.fake.revokeDelayMs = 300;
-    const started = Date.now();
-    const res = await request(hx.app).delete(`/link/v1/connections/${conn}`).set('Authorization', client.auth);
-    expect(Date.now() - started).toBeLessThan(250);
-    expect(res.body).toEqual({ connection_id: conn, status: 'revoked', provider_revoked: false });
+    const revocation = hx.fake.pauseNextGoogleRevocation();
+    const deletion = request(hx.app).delete(`/link/v1/connections/${conn}`)
+      .set('Authorization', client.auth).timeout({ deadline: 15_000 });
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    try {
+      // Leave room for local HTTP and storage. The watchdog releases the fake
+      // in the failure path if DELETE waits for the provider.
+      const stuck = new Promise<never>((_resolve, reject) => {
+        watchdog = setTimeout(() => reject(new Error('DELETE did not finish while provider revocation was pending')), 10_000);
+      });
+      const [, res] = await Promise.race([Promise.all([revocation.started, deletion]), stuck]);
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ connection_id: conn, status: 'revoked', provider_revoked: false });
+      expect(hx.fake.revocations).toEqual([]);
+      expect(await ctx.secrets.get(conn as never)).toBeNull();
+    } finally {
+      clearTimeout(watchdog);
+      revocation.release();
+      await deletion;
+    }
+    await revocation.completed;
+    expect(hx.fake.revocations).toEqual([{ provider: 'google', token: 'rt-1' }]);
     expect(await ctx.secrets.get(conn as never)).toBeNull();
-    await sleep(320);
-  });
+  }, 20_000);
 });
 
 describe('the success audit record does not abort activation (v2 item 5)', () => {
