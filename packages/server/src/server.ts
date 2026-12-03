@@ -381,7 +381,13 @@ export function createServer(config: ServerConfig) {
   const workloadRequestBodies = new WeakMap<object, Buffer>();
   const capturesWorkloadBody = (req: { headers: Record<string, unknown> }) =>
     Boolean(config.externalIdentity) && req.headers['workload-identity-token'] !== undefined;
+
+  app.use((_req, res, next) => {
+    res.setHeader(CRED_PROTOCOL_VERSION_HEADER, CRED_PROTOCOL_VERSION);
+    next();
+  });
   app.use(express.json({
+    limit: '100kb',
     verify(req, _res, buffer) {
       if (capturesWorkloadBody(req)) workloadRequestBodies.set(req, Buffer.from(buffer));
       if (req.method === 'POST' && /^\/api\/v1\/use\/?(?:\?|$)/i.test(req.url ?? '')) {
@@ -421,7 +427,6 @@ export function createServer(config: ServerConfig) {
   }));
 
   app.use((req: Request, res: Response, next: NextFunction) => {
-    res.setHeader(CRED_PROTOCOL_VERSION_HEADER, CRED_PROTOCOL_VERSION);
     const version = requestedProtocolVersion(req);
     if (version !== undefined && !isCredProtocolVersionSupported(version)) {
       sendProtocolVersionUnsupported(res, version);
