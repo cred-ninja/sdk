@@ -185,6 +185,8 @@ TOFU proof sent a second time (sign a new one for each request).
 - `@credninja/vault`: the `StorageBackend` comment no longer suggests that custom
   backends can be plugged into `CredVault`.
 - TypeScript SDK tests: make the identity key-copy regression deterministic.
+- Document Guard error handling, broker exercise meters, and draft -02 HTTP
+  conformance coverage.
 
 ## [2.1.0] - 2026-11-13
 
