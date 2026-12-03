@@ -34,9 +34,25 @@ test('HTTP conformance source links point to the named evidence', () => {
   }
 });
 
-test('the matrix names the registered SDK exercise route', () => {
+test('the matrix names registered SDK routes', () => {
   const source = readFileSync(new URL('../../packages/server/src/server.ts', import.meta.url), 'utf8');
-  const route = /SDK's brokered exercise route is `POST ([^\s`]+)`/.exec(markdown);
-  assert.ok(route, 'Missing SDK exercise route in the matrix');
-  assert.ok(source.includes(`app.post('${route[1]}',`), `The SDK does not register POST ${route[1]}`);
+  const registered = new Set();
+  for (const [, method, paths] of source.matchAll(/^\s*app\.(get|post|delete)\(\s*(\[[^\]]+\]|'[^']+')\s*,/gm)) {
+    for (const [, path] of paths.matchAll(/'([^']+)'/g)) {
+      registered.add(`${method.toUpperCase()} ${path}`);
+    }
+  }
+  const routes = [...markdown.matchAll(/^\| `(\w+ \/[^`]+)` \|/gm)];
+  assert.ok(routes.length > 0, 'Missing SDK route table in the matrix');
+  for (const [, route] of routes) {
+    assert.ok(registered.has(route), `The SDK does not register ${route}`);
+  }
+});
+
+test('each incomplete HTTP requirement links to an issue', () => {
+  const rows = [...markdown.matchAll(/^\| (.+?) \| (?:Partial|Gap|Optional) \| (.+) \|$/gm)];
+  assert.ok(rows.length > 0, 'Missing incomplete HTTP requirements in the matrix');
+  for (const [, requirement, evidence] of rows) {
+    assert.match(evidence, /\]\(https:\/\/github\.com\/cred-ninja\/sdk\/issues\/\d+\)/, requirement);
+  }
 });
