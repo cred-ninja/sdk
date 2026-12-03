@@ -36,6 +36,68 @@ def run(coro):
     return asyncio.run(coro)
 
 
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("no_content", [False, True], ids=["json", "no-content"])
+@pytest.mark.parametrize("selected_version", [None, "0.1.0", "0.2.0"], ids=["missing", "supported", "unsupported"])
+@respx.mock
+def test_protocol_version_negotiation(asynchronous, no_content, selected_version):
+    headers = {"cReD-PrOtOcOl-VeRsIoN": selected_version} if selected_version is not None else {}
+    if no_content:
+        status = 204
+        route = respx.post(f"{BASE_URL}/api/v1/agents/agt_1/revoke-all").mock(
+            return_value=httpx.Response(status, headers=headers),
+        )
+    else:
+        status = 200
+        route = respx.get(f"{BASE_URL}/api/v1/connections").mock(
+            return_value=httpx.Response(status, headers=headers, json={"connections": []}),
+        )
+
+    def signer(method, url, headers, body):
+        assert headers.get("cred-protocol-version") == "0.1.0"
+        return {"Workload-Identity-Token": "fixture-wit"}
+
+    async def call_async():
+        async with AsyncCred(base_url=BASE_URL, sign_request=signer) as client:
+            if no_content:
+                return await client.revoke_agent("agt_1")
+            return await client.list_connections("u1")
+
+    def call():
+        if asynchronous:
+            return run(call_async())
+        with Cred(base_url=BASE_URL, sign_request=signer) as client:
+            if no_content:
+                return client.revoke_agent("agt_1")
+            return client.list_connections("u1")
+
+    if selected_version == "0.2.0":
+        with pytest.raises(CredError, match="0.2.0") as rejected:
+            call()
+        assert rejected.value.code == "protocol_version_unsupported"
+        assert rejected.value.status_code == status
+    else:
+        assert call() == (None if no_content else [])
+
+    assert route.calls.last.request.headers["Cred-Protocol-Version"] == "0.1.0"
+
+
+@pytest.mark.parametrize("selected_version", [None, "0.1.0"])
+@respx.mock
+def test_protocol_error_preserves_server_message(cred, selected_version):
+    headers = {"Cred-Protocol-Version": selected_version} if selected_version is not None else {}
+    respx.get(f"{BASE_URL}/api/v1/connections").mock(return_value=httpx.Response(
+        426,
+        headers=headers,
+        json={"error": "protocol_version_unsupported", "message": "server upgrade required"},
+    ))
+
+    with pytest.raises(CredError, match="server upgrade required") as rejected:
+        cred.list_connections("u1")
+    assert rejected.value.code == "protocol_version_unsupported"
+    assert rejected.value.status_code == 426
+
+
 class TestConstructor:
     def test_raises_when_token_empty(self):
         with pytest.raises(CredError):
@@ -252,7 +314,10 @@ class TestDelegateHandleAndUse:
         parsed = json.loads(route.calls[0].request.read())
         assert "delegation_id" not in parsed
         assert parsed["extra_headers"] == {"X-Test": "1"}
-        assert route.calls[0].request.headers["Authorization"] == "DPoP jwt.delegation.token"
+        headers = route.calls[0].request.headers
+        assert headers["Authorization"] == "DPoP jwt.delegation.token"
+        assert headers["DPoP"]
+        assert headers["Cred-Protocol-Version"] == "0.1.0"
 
 
 class TestGetUserConnections:
