@@ -350,6 +350,17 @@ describe('Link Delegation Tokens', () => {
 });
 
 describe('Link Delegation Token revocation', () => {
+  it('shares the client API request limit before authenticating revocation', async () => {
+    const { app } = await harness();
+    for (let requestIndex = 0; requestIndex < 119; requestIndex++) {
+      await request(app).get('/link/v1/connections').expect(401);
+    }
+
+    const revokePath = '/link/v1/connections/fixture/delegations/fixture-token';
+    await request(app).delete(revokePath).expect(401);
+    await request(app).delete(revokePath).expect(429);
+  });
+
   const path = (connectionId: string, jti: string) => `/link/v1/connections/${connectionId}/delegations/${jti}`;
   const call = (delegationId: string) => ({ delegation_id: delegationId, url: CALENDAR_URL, method: 'GET' });
   const revokeEvents = (server: Harness['server']) => server.vault.queryAuditEvents({ limit: 100 })

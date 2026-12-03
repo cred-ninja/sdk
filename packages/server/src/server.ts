@@ -507,7 +507,7 @@ export function createServer(config: ServerConfig) {
         classifyBrokerCalls,
         allowRedelegationAfterRevocation,
         ...(config.linkHandleTtlSeconds !== undefined ? { handleTtlSeconds: config.linkHandleTtlSeconds } : {}),
-        makeRateLimiter: (max) => makeRateLimiter(max),
+        rateLimitOptions,
       })
     : null;
   if (linkService) linkService.mount(app, requireAdminAuth);
@@ -1950,14 +1950,18 @@ export function createServer(config: ServerConfig) {
     return ipKeyGenerator(ip);
   }
 
-  function makeRateLimiter(max: number) {
-    return rateLimit({
+  function rateLimitOptions(max: number) {
+    return {
       windowMs: 60_000,
       max,
       standardHeaders: true,
       legacyHeaders: false,
       keyGenerator: rateLimitKey,
-    });
+    };
+  }
+
+  function makeRateLimiter(max: number) {
+    return rateLimit(rateLimitOptions(max));
   }
 
   const connectUiRateLimiter = makeRateLimiter(30);

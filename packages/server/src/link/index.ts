@@ -25,6 +25,7 @@
  */
 
 import type { Express, NextFunction, Request, RequestHandler, Response } from 'express';
+import { rateLimit } from 'express-rate-limit';
 import { createLinkHooks } from '@credninja/guard';
 import type { GuardLinkContext } from '@credninja/guard';
 import { LINK_PATHS, scopeSetsEqual } from '@credninja/protocol';
@@ -107,7 +108,7 @@ export interface CreateLinkServiceOptions {
   allowRedelegationAfterRevocation?: boolean;
   /** Lifetime of Link Delegation Tokens, seconds (default 300, capped at 900). */
   handleTtlSeconds?: number;
-  makeRateLimiter: (max: number) => RequestHandler;
+  rateLimitOptions: (max: number) => NonNullable<Parameters<typeof rateLimit>[0]>;
   /** Start the unref'd expiry sweep interval. Default true. */
   startSweep?: boolean;
 }
@@ -245,10 +246,10 @@ export function createLinkService(options: CreateLinkServiceOptions): LinkServic
   return {
     context: ctx,
     mount(app, adminAuth) {
-      const parLimiter = options.makeRateLimiter(60);
-      const pageLimiter = options.makeRateLimiter(120);
-      const apiLimiter = options.makeRateLimiter(120);
-      const adminLimiter = options.makeRateLimiter(30);
+      const parLimiter = rateLimit(options.rateLimitOptions(60));
+      const pageLimiter = rateLimit(options.rateLimitOptions(120));
+      const apiLimiter = rateLimit(options.rateLimitOptions(120));
+      const adminLimiter = rateLimit(options.rateLimitOptions(30));
       const clientAuthMw = requireLinkClient(ctx);
 
       app.post(LINK_PATHS.par, parLimiter, gate, clientAuthMw, api(handlePar));
