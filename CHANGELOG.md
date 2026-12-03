@@ -170,6 +170,8 @@ TOFU proof sent a second time (sign a new one for each request).
   `webBotAuthMaxSignatureLifetimeSeconds` (default 300).
 - `@credninja/server`: a TOFU proof is accepted once on `POST /api/v1/delegate`
   (per-process cache); presenting it again is refused.
+- `@credninja/server`: include `Cred-Protocol-Version` on body parser errors
+  and declare the JSON request limit of 100 KiB explicitly.
 - `@credninja/attenuation`: `verifyAgentDelegationChain` refuses a token at the instant
   it expires (`nbf <= now < exp`, draft-asor-wimse-agent-delegation-chain-03 step 5).
   It accepted `now = exp`, the -02 rule. Configured clock skew still extends the window.
