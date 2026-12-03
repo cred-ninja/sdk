@@ -34,6 +34,11 @@ deployment.
   planning artifacts without rewriting history.
 - Refresh the npm lockfile to `cross-spawn` 7.1.2 for GHSA-ghv9-86vm-4v8m.
 
+### Installation
+
+- Preserve the SQLite dependency's native build opt-out in the npm lockfile so
+  Windows installs can use its bundled prebuild without invoking node-gyp.
+
 ### Added: external identity for agents (opt-in)
 
 - `@credninja/server`: `externalIdentity` in `ServerConfig` lets an agent authenticate
