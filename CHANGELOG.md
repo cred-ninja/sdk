@@ -192,6 +192,10 @@ TOFU proof sent a second time (sign a new one for each request).
   the prototype chain; it is now an own-property lookup, as in `constraintsSubsume`,
   so such a constraint is a violation like any other label with no ordering registered
   for its key. A `rankOrderings` entry that is not an array counts as not registered.
+- `@credninja/attenuation`: `exerciseConstraintViolation` no longer throws a `TypeError`
+  when it refuses a measured value whose own `toString` cannot run (`{"toString": false}`,
+  an object with no prototype). The refusal message formatted the value with `String`;
+  such a value is now described by its object tag, and the check returns the violation.
 - `@credninja/vault`: the audit chain hashes each row as SQLite stores it. A text column
   holding a lone UTF-16 surrogate (a `user_id` of `"\ud800"` on a refused
   `POST /api/v1/delegate`, for example) was hashed as given but stored as U+FFFD, so the
