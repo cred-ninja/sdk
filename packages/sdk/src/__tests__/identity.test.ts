@@ -129,9 +129,12 @@ describe('AgentIdentity interface', () => {
     const identity = await generateAgentIdentity();
     const publicKey1 = identity.publicKey;
     const publicKey2 = identity.publicKey;
+    const original = publicKey2.slice();
 
-    publicKey1[0] = 0xff;
-    expect(publicKey2[0]).not.toBe(0xff);
+    publicKey1[0] = publicKey1[0] === 0xff ? 0 : 0xff;
+
+    expect(publicKey2).toEqual(original);
+    expect(identity.publicKey).toEqual(original);
   });
 });
 
