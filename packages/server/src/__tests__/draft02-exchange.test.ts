@@ -366,6 +366,52 @@ describe('cumulative ledger across hops', () => {
   });
 });
 
+describe('child exercise ceilings', () => {
+  it.each(['direct issuance', 'grant exchange'])('enforces inherited request and response ceilings after %s', async (issuance) => {
+    const { app } = await setup();
+    const destination = 'https://www.googleapis.com/oauth2/v3/userinfo';
+    const root = await delegateRoot(app, { constraints: [
+      { key: 'destination', prefix: destination },
+      { key: 'response_bytes', max: 3 },
+    ] });
+    expect(root.status).toBe(200);
+
+    const child = await subdelegate(app, root.body.receipt, CHILD, issuance === 'grant exchange' ? { exchange: 'grant' } : {});
+    expect(child.status).toBe(200);
+    const issued = issuance === 'grant exchange'
+      ? await exchange(app, child.body.delegation_grant, actorToken(CHILD))
+      : child;
+    expect(issued.status).toBe(200);
+    const token = issued.body.access_token;
+    expect(token).toBeTypeOf('string');
+
+    const upstream = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('éa'))
+      .mockResolvedValueOnce(new Response('éab'));
+    try {
+      const outside = await exerciseAs(app, CHILD, token, {
+        url: 'https://www.googleapis.com/oauth2/v2/userinfo', method: 'GET',
+      }, { base: BASE });
+      expect(outside.status).toBe(403);
+      expect(outside.body).toMatchObject({ error: 'ceiling_exceeded', constraint: 'destination' });
+      expect(upstream).not.toHaveBeenCalled();
+
+      const allowed = await use(app, CHILD, token);
+      expect(allowed.status).toBe(200);
+      expect(allowed.body.body).toBe('éa');
+      expect(upstream).toHaveBeenCalledTimes(1);
+
+      const withheld = await use(app, CHILD, token);
+      expect(withheld.status).toBe(403);
+      expect(withheld.body).toMatchObject({ error: 'ceiling_exceeded', constraint: 'response_bytes', withheld: true });
+      expect(withheld.body).not.toHaveProperty('body');
+      expect(upstream).toHaveBeenCalledTimes(2);
+    } finally {
+      upstream.mockRestore();
+    }
+  });
+});
+
 describe('Sub-Delegation Exchange', () => {
   async function grantFor(agent: Agent) {
     const { app, vault } = await setup();
