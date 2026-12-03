@@ -596,11 +596,13 @@ export class CredVault {
     return this.memoryConsents?.getConsentRevocation(id) ?? null;
   }
 
-  /** Delete consent records whose retention (from the later of grant and expiry) ended before `before`. */
-  async purgeConsents(before: Date): Promise<number> {
+  /** Delete consents past the retention cutoff if revoked or without a live grant at `now`. */
+  async purgeConsents(before: Date, now = new Date()): Promise<number> {
     await this.ensureInit();
-    if (this.backend.purgeConsents) return this.backend.purgeConsents(before.toISOString());
-    return this.memoryConsents?.purgeConsents(before.toISOString()) ?? 0;
+    const cutoff = before.toISOString();
+    const asOf = now.toISOString();
+    if (this.backend.purgeConsents) return this.backend.purgeConsents(cutoff, asOf);
+    return this.memoryConsents?.purgeConsents(cutoff, this.memoryDelegations?.liveConsentIds(asOf)) ?? 0;
   }
 
   async getDelegation(id: string): Promise<DelegationRecord | null> {

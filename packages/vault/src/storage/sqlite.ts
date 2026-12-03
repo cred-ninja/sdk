@@ -638,10 +638,25 @@ export class SQLiteBackend implements StorageBackend {
     return row ? { consentId: row.consent_id, revokedAt: row.revoked_at, reason: row.reason } : null;
   }
 
-  purgeConsents(before: string): number {
+  purgeConsents(before: string, now = new Date().toISOString()): number {
     const db = this.ensureDb();
-    return db.prepare(`DELETE FROM vault_consents
-      WHERE MAX(granted_at, COALESCE(expires_at, granted_at)) < ?`).run(before).changes;
+    return db.prepare(`
+      WITH live_grants AS (
+        SELECT CASE WHEN json_valid(grant_json) THEN grant_json END AS grant_json
+        FROM vault_delegations
+        WHERE status = 'active' AND (expires_at IS NULL OR expires_at > @now)
+      )
+      DELETE FROM vault_consents
+      WHERE MAX(granted_at, COALESCE(expires_at, granted_at)) < @before
+        AND (
+          id IN (SELECT consent_id FROM vault_consent_revocations)
+          OR id NOT IN (
+            SELECT json_extract(grant_json, '$.consentId')
+            FROM live_grants
+            WHERE json_type(grant_json, '$.consentId') = 'text'
+          )
+        )
+    `).run({ before, now }).changes;
   }
 
   /**
