@@ -1050,6 +1050,7 @@ export const LINK_PATHS = {
   confirm: '/link/v1/confirm',
   connections: '/link/v1/connections',
   connection: '/link/v1/connections/:id',
+  revokeDelegation: '/link/v1/connections/:id/delegations/:jti',
   activate: '/link/v1/connections/:id/activate',
   refresh: '/link/v1/connections/:id/refresh',
   reauth: '/link/v1/connections/:id/reauth',
@@ -1061,9 +1062,9 @@ export const LINK_PATHS = {
 /** A Link route template. */
 export type LinkPath = (typeof LINK_PATHS)[keyof typeof LINK_PATHS];
 
-/** Fill `:id` and `:provider` in a LINK_PATHS template (percent-encoded). Throws if a needed value is missing. */
-export function fillLinkPath(path: LinkPath, params: { id?: string; provider?: string } = {}): string {
-  return path.replace(/:(id|provider)\b/g, (_m, name: 'id' | 'provider') => {
+/** Fill named parameters in a LINK_PATHS template (percent-encoded). Throws if a needed value is missing. */
+export function fillLinkPath(path: LinkPath, params: { id?: string; provider?: string; jti?: string } = {}): string {
+  return path.replace(/:(id|provider|jti)\b/g, (_m, name: 'id' | 'provider' | 'jti') => {
     const v = params[name];
     if (typeof v !== 'string' || v === '') throw new TypeError(`fillLinkPath: missing ${name}`);
     return encodeURIComponent(v);
@@ -1408,6 +1409,17 @@ export interface RevokeConnectionResponse {
    * break the other connection. The local tokens are deleted either way.
    */
   provider_revoked: boolean;
+}
+
+/** Response to DELETE /link/v1/connections/:id/delegations/:jti, status 200. */
+export interface RevokeDelegationResponse {
+  delegation_id: string;
+  /** Counts only delegations newly revoked by this request. */
+  revoked_count: number;
+  revoked_ids: string[];
+  elapsed_ms: number;
+  /** True when the cascade reached its depth bound. */
+  truncated: boolean;
 }
 
 /** POST /link/v1/connections/:id/refresh response ("returns status only"). */
