@@ -25,6 +25,14 @@ describe('exerciseConstraintViolation', () => {
     expect(exerciseConstraintViolation({ key: 'egress', rank: 'internal' }, 'internal')).toBeNull();
   });
 
+  it('requires a registered ordering for a named rank', () => {
+    const constraint = { key: 'constructor', rank: 'standard' };
+    expect(exerciseConstraintViolation(constraint, 'standard')).toMatch(/above rank/);
+    const rankOrderings = { constructor: ['basic', 'standard', 'premium'] };
+    expect(exerciseConstraintViolation(constraint, 'basic', { rankOrderings })).toBeNull();
+    expect(exerciseConstraintViolation(constraint, 'premium', { rankOrderings })).toMatch(/above rank/);
+  });
+
   it('refuses cumulative and unknown types, which are not decided per exercise', () => {
     expect(exerciseConstraintViolation({ key: 'max_calls', max_lifetime: 3 }, 1)).toMatch(/not decided per exercise/);
     expect(exerciseConstraintViolation({ key: 'x', future: 1 }, 1)).toMatch(/not decided per exercise/);
