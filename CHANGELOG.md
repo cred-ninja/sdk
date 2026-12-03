@@ -177,6 +177,7 @@ TOFU proof sent a second time (sign a new one for each request).
   chains: with zero clock skew, a hop is refused at the instant it expires, where it
   was accepted at `now = exp`. Configured clock skew extends the window; the exclusive
   expiry boundary is `exp + clockSkewSeconds`.
+- `@credninja/sdk`: local child receipts expire by their parent's verified deadline.
 - `@credninja/vault`: the `StorageBackend` comment no longer suggests that custom
   backends can be plugged into `CredVault`.
 - TypeScript SDK tests: make the identity key-copy regression deterministic.

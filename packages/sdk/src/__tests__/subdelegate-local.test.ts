@@ -123,8 +123,11 @@ beforeEach(() => {
 });
 
 describe('Cred.subDelegate() local mode', () => {
-  it('issues a child delegation with incremented chain depth', async () => {
+  it('issues a child with incremented chain depth and the parent expiry as its ceiling', async ({ onTestFinished }) => {
     const cred = makeLocalCred();
+    const started = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(started);
+    onTestFinished(() => { clock.mockRestore(); });
 
     mockVault.getAgentByDid = vi.fn()
       .mockResolvedValueOnce({
@@ -174,19 +177,26 @@ describe('Cred.subDelegate() local mode', () => {
       scopes: ['repo', 'read:user'],
     });
 
-    const child = await cred.subDelegate({
+    const hop = {
       parentReceipt: root.receipt!,
       service: 'github',
       userId: 'user-1',
       appClientId: 'local',
       agentDid: 'did:key:z6MkChild',
       scopes: ['repo'],
-    });
+    };
+    clock.mockReturnValue(started + 60_000);
+    const child = await cred.subDelegate(hop);
 
     expect(child.parentDelegationId).toBe(root.delegationId);
     expect(child.chainDepth).toBe(1);
     expect(child.scopes).toEqual(['repo']);
-    expect(child.receipt).toBeDefined();
+    expect(decodeReceiptPayload(child.receipt!).exp).toBe(decodeReceiptPayload(root.receipt!).exp);
+
+    clock.mockReturnValue(started + 3600_000);
+    mockVault.get.mockClear();
+    await expect(cred.subDelegate(hop)).rejects.toMatchObject({ code: 'receipt_expired' });
+    expect(mockVault.get).not.toHaveBeenCalled();
   });
 
   it('rejects scope widening beyond the parent receipt', async () => {
@@ -358,7 +368,7 @@ describe('Cred.subDelegate() local mode — receipt expiry enforcement', () => {
     })).rejects.toMatchObject({ code: 'receipt_expired' });
   });
 
-  it('accepts a legacy parent receipt (no exp claim) within the configured receipt TTL', async () => {
+  it('caps a child of a dated legacy receipt at the legacy TTL bound', async () => {
     const cred = makeLocalCred({ receiptTtlSeconds: 3600 });
 
     mockVault.getPermission = vi.fn().mockResolvedValue({
@@ -403,6 +413,7 @@ describe('Cred.subDelegate() local mode — receipt expiry enforcement', () => {
     });
 
     expect(child.scopes).toEqual(['repo']);
+    expect(decodeReceiptPayload(child.receipt!).exp).toBe(nowSeconds - 5 + 3600);
   });
 });
 
