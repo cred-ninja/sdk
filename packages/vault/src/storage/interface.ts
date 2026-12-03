@@ -147,8 +147,8 @@ export interface StorageBackend {
   getConsentRevocation?(id: string): ConsentRevocation | null | Promise<ConsentRevocation | null>;
   /** Consent records of one subject, agent and service, newest first. */
   findConsents?(filter: { subject: string; agentDid: string; service: string }): ConsentRecord[] | Promise<ConsentRecord[]>;
-  /** Delete consent records whose retention ended before `before` (ISO); returns how many. */
-  purgeConsents?(before: string): number | Promise<number>;
+  /** Delete consents past the retention cutoff if revoked or without a live grant at `now` (ISO). */
+  purgeConsents?(before: string, now?: string): number | Promise<number>;
   getDelegation?(id: string): DelegationRecord | null | Promise<DelegationRecord | null>;
   /**
    * Revoke the seeds and all their descendants, atomically where the
