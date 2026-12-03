@@ -5,7 +5,7 @@ import { test } from 'node:test';
 const matrix = new URL('../../docs/conformance/http-02-matrix.md', import.meta.url);
 const markdown = readFileSync(matrix, 'utf8');
 const baselineLink = /Source and test definitions inspected at SDK commit \[`[0-9a-f]+`\]\(https:\/\/github\.com\/cred-ninja\/sdk\/tree\/([0-9a-f]{40})\)/;
-const sourceLinks = /\]\((?:https:\/\/github\.com\/cred-ninja\/sdk\/blob\/([^/]+)\/|\.\.\/\.\.\/)(packages\/[^#\s)]+)(?:#([^\s)]+))?(?: "([^"]*)")?\)/g;
+const sourceLinks = /\[([^\]\n]+)\]\((?:https:\/\/github\.com\/cred-ninja\/sdk\/blob\/([^/]+)\/|\.\.\/\.\.\/)(packages\/[^#\s)]+)(?:#([^\s)]+))?(?: "([^"]*)")?\)/g;
 const testDeclaration = /^\s*(?:it|test)(?:\.[\w]+)?\(\s*(['"`])((?:\\.|(?!\1).)+)\1\s*,/gm;
 
 test('HTTP conformance source links point to the named evidence', () => {
@@ -13,9 +13,10 @@ test('HTTP conformance source links point to the named evidence', () => {
   assert.ok(baseline, 'Missing SDK evidence baseline');
   const links = [...markdown.matchAll(sourceLinks)];
   assert.ok(links.length > 0, 'Missing conformance source links');
-  for (const [, revision, path, fragment, title] of links) {
+  for (const [, label, revision, path, fragment, title] of links) {
     const source = readFileSync(new URL(`../../${path}`, matrix), 'utf8');
-    if (!revision && !fragment && !title) continue;
+    const namedTests = title ?? /^`([^`]+)`$/.exec(label)?.[1];
+    if (!revision && !fragment && !namedTests) continue;
     const range = fragment ? `${path}#${fragment}` : path;
     if (revision || fragment) {
       assert.equal(revision, baseline, `Pin ${range} to the evidence baseline`);
@@ -25,11 +26,11 @@ test('HTTP conformance source links point to the named evidence', () => {
       assert.ok(Number(first) > 0 && Number(last) >= Number(first), range);
     }
     if (path.endsWith('.test.ts')) {
-      assert.ok(title, `Missing test names for ${range}`);
+      assert.ok(namedTests, `Missing test names for ${range}`);
       const names = new Set([...source.matchAll(testDeclaration)].map(([, , name]) =>
         name.replaceAll('&', '&amp;').replaceAll('"', '&quot;'),
       ));
-      for (const name of title.split(' · ')) {
+      for (const name of namedTests.split(' · ')) {
         assert.ok(names.has(name), `Update the named evidence for ${range}. Missing test: ${name}`);
       }
     }
