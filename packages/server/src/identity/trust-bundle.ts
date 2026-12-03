@@ -13,7 +13,7 @@
  * load time rather than at verification time: private key material, symmetric
  * keys, a kept key without `kid`, and two kept keys sharing one `kid`.
  */
-import { createPublicKey, type JsonWebKey, type KeyObject } from 'node:crypto';
+import { createPublicKey, type KeyObject, type webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 /** One public verification key from a trust bundle. */
@@ -33,7 +33,7 @@ export interface TrustAnchorKeys {
   kids(): string[];
 }
 
-export type TrustBundleInput = { jwks: { keys: JsonWebKey[] } } | { path: string };
+export type TrustBundleInput = { jwks: { keys: webcrypto.JsonWebKey[] } } | { path: string };
 
 export interface TrustBundleOptions {
   /** Required: the JWK `use` value to keep (no default; see module comment). */
@@ -133,7 +133,7 @@ export function loadTrustBundle(input: TrustBundleInput, opts: TrustBundleOption
 }
 
 /** Only the members createPublicKey needs, so stray members cannot change parsing. */
-function publicJwkMembers(jwk: Record<string, unknown>): JsonWebKey {
+function publicJwkMembers(jwk: Record<string, unknown>): webcrypto.JsonWebKey {
   switch (jwk.kty) {
     case 'EC':
       return { kty: 'EC', crv: jwk.crv as string, x: jwk.x as string, y: jwk.y as string };
