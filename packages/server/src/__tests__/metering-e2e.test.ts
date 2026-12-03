@@ -51,7 +51,7 @@ function upstreamReturning(items: number) {
 }
 
 describe('request-side ceilings', () => {
-  it('admits a query at the destination boundary and refuses a same-prefix sibling before dispatch', async () => {
+  it('refuses a call whose method or destination is outside its bounds, before the upstream call', async () => {
     const agent = await newAgent();
     const app = await setup();
     const minted = await delegate(app, agent, [
