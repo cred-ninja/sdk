@@ -366,6 +366,57 @@ describe('Link Delegation Token revocation', () => {
   const revokeEvents = (server: Harness['server']) => server.vault.queryAuditEvents({ limit: 100 })
     .filter((event) => event.action === 'revoke' && event.resource.type === 'token');
 
+  it('observes Link token revocation refusal within 1 second while a sibling stays usable', async () => {
+    const { app, fake } = await harness();
+    const client = await registerClient(app);
+    const connectionId = await connectAndActivate(app, client);
+    const mint = async () => {
+      const res = await delegate(app, { connection_id: connectionId, scopes: ['calendar.readonly'] });
+      expect(res.status).toBe(200);
+      expect(res.body.token_type).toBe('DPoP');
+      const id: unknown = res.body.delegation_id;
+      if (typeof id !== 'string' || !id) throw new Error('Link token issuance did not return a delegation id');
+      return id;
+    };
+    const targetId = await mint();
+    const siblingId = await mint();
+    expect(siblingId).not.toBe(targetId);
+    const targetCall = call(targetId);
+    const siblingCall = { ...call(siblingId), url: `${CALENDAR_URL}?maxResults=2` };
+    expect((await use(app, targetCall)).status).toBe(200);
+    expect((await use(app, siblingCall)).status).toBe(200);
+    const upstreamBefore = fake.upstream.length;
+
+    const started = performance.now();
+    const revoked = await request(app).delete(path(connectionId, targetId)).set('Authorization', client.auth);
+    const acknowledgementMs = performance.now() - started;
+    // The first post-acknowledgement probe bounds when refusal is observable.
+    const [target, sibling] = await Promise.all([
+      use(app, targetCall).then((res) => ({ res, refusalMs: performance.now() - started })),
+      use(app, siblingCall),
+    ]);
+    const upstreamUrls = fake.upstream.slice(upstreamBefore).map(({ url }) => url);
+    if (process.env.CRED_TEST_LOG_REVOCATION === '1') {
+      console.log(JSON.stringify({
+        fixture: 'link-single', acknowledgementMs, handlerMs: revoked.body.elapsed_ms,
+        targetRefusalMs: target.refusalMs, acknowledgementStatus: revoked.status,
+        targetStatus: target.res.status, targetError: target.res.body.error,
+        siblingStatus: sibling.status, revokedCount: revoked.body.revoked_count, upstreamUrls,
+      }));
+    }
+
+    expect(revoked.status).toBe(200);
+    expect(revoked.body).toEqual({
+      delegation_id: targetId, revoked_count: 1, revoked_ids: [targetId],
+      elapsed_ms: expect.any(Number), truncated: false,
+    });
+    expect(target.res.status).toBe(401);
+    expect(target.res.body).toMatchObject({ error: 'delegation_revoked', revoked_ancestor_id: targetId });
+    expect(target.refusalMs).toBeLessThan(1_000);
+    expect(sibling.status).toBe(200);
+    expect(upstreamUrls).toEqual([siblingCall.url]);
+  });
+
   it('revokes only the target and its descendants and preserves sibling use across restart', async () => {
     const hx = await harness();
     const { app, server, fake } = hx;

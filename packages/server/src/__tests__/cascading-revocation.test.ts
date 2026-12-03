@@ -223,6 +223,12 @@ describe('cascading revocation', () => {
     });
     expect(leafEvent?.resource).toEqual({ type: 'token', id: 'google/default' });
     expect(events.some((e) => e.metadata?.delegationId === root.delegation_id)).toBe(false);
+    for (const event of events) {
+      expect(event.metadata?.revocationTime).toBe(event.timestamp.toISOString());
+    }
+    const verification = await request(app).get('/admin/audit/verify').set('Authorization', `Bearer ${TEST_ADMIN_TOKEN}`);
+    expect(verification.status).toBe(200);
+    expect(verification.body.ok).toBe(true);
   });
 
   it('is idempotent and safe against duplicate revocation', async () => {
@@ -265,8 +271,8 @@ describe('cascading revocation', () => {
     expect(leafEvent?.metadata).toMatchObject({ cause: 'agent:agt_mid', revokedAncestorId: mid.delegation_id });
   });
 
-  it('refuses a request already in flight when the revocation lands before the upstream call', async () => {
-    let revokeDuringUse: (() => Promise<unknown>) | null = null;
+  it('refuses an in-flight leaf exercise when HTTP revocation completes during its Guard evaluation', async () => {
+    let revokeDuringUse: (() => Promise<void>) | null = null;
     const revokeMidFlight: CredPolicy = {
       name: 'revoke-mid-flight',
       async evaluate(ctx) {
@@ -274,16 +280,97 @@ describe('cascading revocation', () => {
         return { decision: 'ALLOW', policy: 'revoke-mid-flight' };
       },
     };
-    const { app, vault } = await setup({ guard: new CredGuard({ policies: [revokeMidFlight] }) });
+    const { app } = await setup({ guard: new CredGuard({ policies: [revokeMidFlight] }) });
     const { root, leaf } = await chain(app);
 
-    revokeDuringUse = () => vault.revokeDelegations({ delegationIds: [root.delegation_id] });
+    const acknowledgements: number[] = [];
+    revokeDuringUse = async () => {
+      const revoked = await revokeDelegation(app, root.delegation_id);
+      acknowledgements.push(revoked.status);
+    };
     const fetchSpy = mockUpstream();
     const res = await use(app, leaf);
+    expect(acknowledgements).toEqual([200]);
     expect(res.status).toBe(401);
-    expect(res.body.error).toBe('delegation_revoked');
+    expect(res.body).toMatchObject({ error: 'delegation_revoked', revoked_ancestor_id: root.delegation_id });
     expect(fetchSpy).not.toHaveBeenCalled();
   });
+
+  it('observes root and leaf revocation refusal under concurrent exercise', async () => {
+    const { app, vault } = await setup();
+    const root = await delegateRoot(app);
+    const mid = await child(app, root, MID);
+    const leaf = await child(app, mid, LEAF);
+    const unrelated = await delegateRoot(app, SIBLING);
+
+    // Give the cascade breadth without minting a token for every stored row.
+    const ids = [root.delegation_id, mid.delegation_id, leaf.delegation_id];
+    let parents = [root.delegation_id];
+    for (let depth = 1; depth <= 3; depth++) {
+      const next: string[] = [];
+      for (const parentId of parents) {
+        for (let branch = 0; branch < 3; branch++) {
+          const id = `${parentId}_fixture_${branch}`;
+          await vault.recordDelegation({ id, parentId, service: 'google', userId: 'default', chainDepth: depth });
+          ids.push(id);
+          next.push(id);
+        }
+      }
+      parents = next;
+    }
+
+    const upstream = mockUpstream();
+    for (const delegation of [root, leaf]) expect((await use(app, delegation)).status).toBe(200);
+    expect(upstream).toHaveBeenCalledTimes(2);
+    upstream.mockClear();
+
+    const concurrency = 4;
+    const loadAtUpstream = Promise.withResolvers<void>();
+    const releaseLoad = Promise.withResolvers<void>();
+    upstream.mockImplementation(async () => {
+      if (upstream.mock.calls.length === concurrency) loadAtUpstream.resolve();
+      await releaseLoad.promise;
+      return Response.json({ sub: 'user-1' });
+    });
+    const load = Promise.all(Array.from({ length: concurrency }, () => use(app, unrelated).timeout(10_000)));
+    try {
+      await Promise.race([loadAtUpstream.promise, load]);
+      expect(upstream).toHaveBeenCalledTimes(concurrency);
+
+      const started = performance.now();
+      const revoked = await revokeDelegation(app, root.delegation_id).timeout(5_000);
+      const acknowledgementMs = performance.now() - started;
+      // The two fresh probes run together after the acknowledgement. Their
+      // response times are upper bounds on when refusal became observable.
+      const probe = async (delegation: Issued) => {
+        const res = await use(app, delegation).timeout(5_000);
+        return { res, refusalMs: performance.now() - started };
+      };
+      const [target, descendant] = await Promise.all([probe(root), probe(leaf)]);
+      if (process.env.CRED_TEST_LOG_REVOCATION === '1') {
+        console.log(JSON.stringify({
+          fixture: 'cascade', acknowledgementMs, handlerMs: revoked.body.elapsed_ms,
+          targetRefusalMs: target.refusalMs, descendantRefusalMs: descendant.refusalMs,
+          acknowledgementStatus: revoked.status, targetStatus: target.res.status, descendantStatus: descendant.res.status,
+          revokedCount: revoked.body.revoked_count, upstreamCalls: upstream.mock.calls.length,
+        }));
+      }
+      expect(revoked.status).toBe(200);
+      expect(revoked.body).toMatchObject({ revoked_count: ids.length, truncated: false });
+      expect([...revoked.body.revoked_ids].sort()).toEqual(ids.sort());
+      for (const { res } of [target, descendant]) {
+        expect(res.status).toBe(401);
+        expect(res.body).toMatchObject({ error: 'delegation_revoked', revoked_ancestor_id: root.delegation_id });
+      }
+      expect(target.refusalMs).toBeLessThan(1_000);
+      expect(descendant.refusalMs).toBeLessThan(5_000);
+      expect(upstream).toHaveBeenCalledTimes(concurrency);
+    } finally {
+      releaseLoad.resolve();
+      await load;
+    }
+    expect((await load).map((res) => res.status)).toEqual([200, 200, 200, 200]);
+  }, 12_000);
 
   it('revokes a tree of 1,110 descendants well under 5 seconds', async () => {
     const { app, vault } = await setup();
@@ -314,7 +401,8 @@ describe('cascading revocation', () => {
       status: 'revoked',
       revokedAncestorId: root.delegation_id,
     });
-  });
+    // The watchdog also covers disk-backed fixture setup. The assertions above time revocation alone.
+  }, 30_000);
 
   it('cascades the same way on the file vault backend', async () => {
     const { app, vault } = createServer(makeTestConfig({ vaultStorage: 'file', vaultPath: path.join(tmpDir, 'vault.json'), allowAgentsWithoutPermission: true }));
