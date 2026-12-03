@@ -45,6 +45,7 @@ agent = Agent(
     goal="Manage user's calendar",
     backstory="A calendar assistant using the user's delegated Google access.",
     tools=[google_tool, use_tool],
+    cache=False,
 )
 ```
 
@@ -53,9 +54,12 @@ Cred requires CrewAI 0.95.0 or newer. The minimum exposes the native per-tool
 cache policy and imports using its declared dependencies. Python 3.13 requires
 a CrewAI release that supports it, such as 0.126.0.
 
-Both Cred tools opt out of CrewAI's tool result cache. Each delegation goes
-to Cred, and each brokered call checks the handle before asking Cred to
-authorize and make the request.
+Cred tools never write results to CrewAI's tool cache. CrewAI checks for
+existing cached results before it calls a tool. Start with fresh agents and
+crews when upgrading or replacing tools. Set `cache=False` on each `Agent`
+that uses Cred tools if you supply or reuse a cache handler. Other agents in
+the crew can keep caching enabled. Each uncached delegation and brokered
+request goes to Cred for authorization.
 
 Set `token_format="handle"` to return a brokered delegation id instead of a provider access token. Pair it with `CredUseTool` when the agent needs to call service APIs through Cred.
 

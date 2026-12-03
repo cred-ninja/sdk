@@ -138,14 +138,14 @@ def delegate_args(adapter):
 
 @pytest.fixture
 def wire(monkeypatch):
-    state = {"calls": [], "expires_in": 900}
+    state = {"calls": [], "expires_in": 900, "users": {"alice"}}
 
     def handle(transport, request):
         state["calls"].append(request)
         if request.url.path == "/api/v1/delegate":
             body = json.loads(request.content)
             assert body["service"] == "google"
-            assert body["user_id"] == "alice"
+            assert body["user_id"] in state["users"]
             assert body["appClientId"] == "app"
             assert body["scopes"] == ["calendar.readonly"]
             if body.get("token_format") == "handle":
@@ -337,3 +337,92 @@ def test_crewai_executor_reauthorizes_each_call(token_format, native, wire, monk
         assert cache_writes == [control.name]
         if token_format == "handle":
             assert len({request.headers["DPoP"] for request in wire["calls"]}) == len(expected_paths)
+
+
+@pytest.mark.skipif("crewai" not in ADAPTERS, reason="CrewAI not selected")
+@pytest.mark.parametrize("native", [False, True], ids=["text", "native"])
+@pytest.mark.parametrize("preloaded", [False, True], ids=["shared", "preloaded"])
+def test_crewai_cache_isolation_between_principals(native, preloaded, wire, monkeypatch, tmp_path):
+    monkeypatch.setenv("CREWAI_STORAGE_DIR", str(tmp_path))
+    from importlib.metadata import version
+    from packaging.version import Version
+
+    from crewai import Agent, Crew, Task
+    from crewai.agents.cache.cache_handler import CacheHandler
+    from crewai.tools import BaseTool
+    from cred_crewai import CredTool
+
+    if native and Version(version("crewai")) < Version("1.10.1"):
+        pytest.skip("Native function-call regression covers CrewAI 1.10.1 and newer")
+
+    users = ("alice", "bob")
+    wire["users"] = set(users)
+    reads = []
+    writes = []
+    original_read = CacheHandler.read
+    original_add = CacheHandler.add
+
+    def read(self, tool, input):
+        value = original_read(self, tool, input)
+        reads.append((tool, value is not None))
+        return value
+
+    def add(self, tool, input, output):
+        writes.append(tool)
+        return original_add(self, tool, input, output)
+
+    monkeypatch.setattr(CacheHandler, "read", read)
+    monkeypatch.setattr(CacheHandler, "add", add)
+    control_calls = []
+
+    class CacheableControl(BaseTool):
+        name: str = "cacheable_control"
+        description: str = "Return a synthetic control value."
+
+        def _run(self):
+            control_calls.append(self.name)
+            return "control value"
+
+    def agent_and_task(role, tool, *, cache):
+        if native:
+            action = [{"id": f"offline-{role}", "type": "function",
+                       "function": {"name": tool.name, "arguments": "{}"}}]
+            responses = [action] + ["done"]
+        else:
+            action = f"Thought: Run the tool.\nAction: {tool.name}\nAction Input: {{}}"
+            responses = [action] + ["Thought: Finished.\nFinal Answer: done"]
+        agent = Agent(role=role, goal="test", backstory="test", cache=cache,
+                      llm=crewai_offline_llm(responses, native=native), tools=[tool])
+        task = Task(description="Run the selected tool.", expected_output="done", agent=agent, context=[])
+        return agent, task
+
+    with Cred(agent_token="synthetic-agent", base_url=BASE) as client:
+        delegates = [CredTool(user_id=user, service="google", app_client_id="app",
+                              scopes=["calendar.readonly"], agent_token=None, base_url=None, cred=client)
+                     for user in users]
+        control = CacheableControl()
+        jobs = [agent_and_task(user, delegate, cache=not preloaded)
+                for user, delegate in zip(users, delegates)]
+        jobs.insert(1, agent_and_task("control one", control, cache=True))
+        jobs.append(agent_and_task("control two", control, cache=True))
+        agents, tasks = map(list, zip(*jobs))
+        crew = Crew(agents=agents, tasks=tasks, cache=True)
+        shared = agents[1].cache_handler
+        assert agents[3].cache_handler is shared
+        if preloaded:
+            # Populate the synthetic fixture through the framework cache API.
+            # Older executors use a dict for empty arguments, while newer
+            # executors normalize empty arguments to an empty string.
+            for empty_args in ({}, ""):
+                original_add(shared, delegates[0].name, empty_args, "stale fixture value")
+                assert original_read(shared, delegates[0].name, empty_args) == "stale fixture value"
+        else:
+            assert all(agent.cache_handler is shared for agent in agents)
+
+        assert crew.kickoff().raw == "done"
+        assert [json.loads(request.content)["user_id"] for request in wire["calls"]] == list(users)
+        assert control_calls == [control.name]
+        assert writes == [control.name]
+        assert (control.name, True) in reads
+        credential_reads = [hit for name, hit in reads if name == delegates[0].name]
+        assert credential_reads == ([] if preloaded else [False, False])
