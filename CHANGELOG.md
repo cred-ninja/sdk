@@ -161,6 +161,8 @@ TOFU proof sent a second time (sign a new one for each request).
 - `@credninja/server`: turning `requiresApproval` on for a Permission
   (`PATCH /admin/permissions/:id`) now revokes the delegations already issued under
   it, so a live token stops working instead of lasting until it expires.
+- `cred-auth`: ship the PEP 561 marker so type checkers read the installed SDK's
+  annotations.
 - `@credninja/server`: Guard on `POST /api/v1/use` now receives the Delegation
   Token's DPoP-proven `agentDid`.
 - `@credninja/server`: Web Bot Auth records a nonce only after the signature
