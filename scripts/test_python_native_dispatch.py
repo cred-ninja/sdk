@@ -47,6 +47,27 @@ def verify_proof(request, identity):
     return b64url(hashlib.sha256(canonical_jwk.encode()).digest())
 
 
+def crewai_offline_llm(responses=(), *, native=False):
+    try:
+        from crewai import BaseLLM
+    except ImportError:
+        from crewai import LLM as BaseLLM
+
+    replies = iter(responses)
+
+    class OfflineLLM(BaseLLM):
+        def call(self, *args, **kwargs):
+            return next(replies)
+
+        def supports_function_calling(self):
+            return native
+
+        def supports_stop_words(self):
+            return True
+
+    return OfflineLLM(model="offline")
+
+
 def tools(adapter, client, identity, user="alice", token_format="handle"):
     common = dict(agent_token=None, base_url=None, cred=client, agent_identity=identity)
     if adapter == "langchain":
@@ -57,22 +78,11 @@ def tools(adapter, client, identity, user="alice", token_format="handle"):
     if adapter == "crewai":
         from cred_crewai import CredTool, CredUseTool
         from crewai import Agent
-        try:
-            from crewai import BaseLLM
-        except ImportError:
-            from langchain_core.language_models.fake import FakeListLLM
-            llm = FakeListLLM(responses=[])
-        else:
-            class OfflineLLM(BaseLLM):
-                def call(self, *args, **kwargs):
-                    raise AssertionError("Native tools must not call a model")
-            llm = OfflineLLM(model="offline")
-
         delegate = CredTool(user_id=user, service="google", app_client_id="app",
                             scopes=["calendar.readonly"], token_format=token_format, **common)
         use = CredUseTool(user_id=user, **common)
         agent = Agent(role="test", goal="test", backstory="test",
-                      llm=llm, tools=[delegate, use])
+                      llm=crewai_offline_llm(), tools=[delegate, use])
         assert agent.tools == [delegate, use]
         return {"delegate": delegate, "use": use}
     if adapter == "semantic-kernel":
@@ -112,7 +122,7 @@ async def invoke(adapter, tool, args):
     if adapter == "openai-agents":
         from agents import RunContextWrapper
         return await tool.on_invoke_tool(RunContextWrapper(context=None), json.dumps(args))
-    if adapter == "crewai" and hasattr(tool, "to_structured_tool"):
+    if adapter == "crewai":
         return tool.to_structured_tool().invoke(args)
     return tool.invoke(args)
 
@@ -246,3 +256,84 @@ def test_native_raw_compatibility(adapter, wire):
                 assert (revoke.method, revoke.url.path) == ("DELETE", "/api/v1/connections/google")
                 assert status.url.params["user_id"] == revoke.url.params["user_id"] == "alice"
     asyncio.run(flow())
+
+
+@pytest.mark.skipif("crewai" not in ADAPTERS, reason="CrewAI not selected")
+@pytest.mark.parametrize("native", [False, True], ids=["text", "native"])
+@pytest.mark.parametrize("token_format", ["raw", "handle"])
+def test_crewai_executor_reauthorizes_each_call(token_format, native, wire, monkeypatch):
+    from crewai import Agent, Crew, Task
+    from crewai.agents.cache.cache_handler import CacheHandler
+    from crewai.tools import BaseTool
+    from cred_crewai import CredTool, CredUseTool
+
+    if native:
+        from importlib.metadata import version
+        from packaging.version import Version
+
+        if Version(version("crewai")) < Version("1.10.1"):
+            pytest.skip("Native function-call regression covers CrewAI 1.10.1 and newer")
+
+    cache_writes = []
+    add_to_cache = CacheHandler.add
+
+    def record_cache_write(self, tool, input, output):
+        cache_writes.append(tool)
+        return add_to_cache(self, tool, input, output)
+
+    monkeypatch.setattr(CacheHandler, "add", record_cache_write)
+    control_calls = []
+
+    class CacheableControl(BaseTool):
+        name: str = "cacheable_control"
+        description: str = "Return the same synthetic value."
+
+        def _run(self):
+            control_calls.append(self.name)
+            return "control value"
+
+    identity = generate_agent_identity()
+    wire["identity"] = identity
+    with Cred(agent_token="synthetic-agent", base_url=BASE) as client:
+        common = dict(agent_token=None, base_url=None, cred=client, agent_identity=identity)
+        delegate = CredTool(user_id="alice", service="google", app_client_id="app",
+                            scopes=["calendar.readonly"], token_format=token_format, **common)
+        control = CacheableControl()
+        delegate_call = (delegate.name, {})
+        control_call = (control.name, {})
+        calls = [delegate_call, control_call, delegate_call, control_call]
+        registered = [delegate, control]
+        expected_paths = ["/api/v1/delegate"] * 2
+        if token_format == "handle":
+            use = CredUseTool(user_id="alice", **common)
+            use_args = {"delegation_id": "native-handle", "url": URL, "method": "GET"}
+            use_call = (use.name, use_args)
+            calls = [delegate_call, control_call, use_call, control_call, delegate_call, use_call]
+            registered.append(use)
+            expected_paths = ["/api/v1/delegate", "/api/v1/use"] * 2
+
+        # Interleave actions so CrewAI's consecutive-action guard does not
+        # suppress the repeated calls. The executor cache is shared by them.
+        if native:
+            responses = [
+                [{"id": f"offline-{i}", "type": "function",
+                  "function": {"name": name, "arguments": json.dumps(args)}}]
+                for i, (name, args) in enumerate(calls)
+            ]
+        else:
+            responses = [
+                f"Thought: Run the next tool.\nAction: {name}\nAction Input: {json.dumps(args)}"
+                for name, args in calls
+            ]
+        responses.append("done" if native else "Thought: Finished.\nFinal Answer: done")
+        agent = Agent(role="test", goal="test", backstory="test",
+                      llm=crewai_offline_llm(responses, native=native), tools=registered)
+        task = Task(description="Run the selected tools.", expected_output="done", agent=agent)
+        crew = Crew(agents=[agent], tasks=[task], cache=True)
+
+        assert crew.kickoff().raw == "done"
+        assert [request.url.path for request in wire["calls"]] == expected_paths
+        assert control_calls == [control.name]
+        assert cache_writes == [control.name]
+        if token_format == "handle":
+            assert len({request.headers["DPoP"] for request in wire["calls"]}) == len(expected_paths)

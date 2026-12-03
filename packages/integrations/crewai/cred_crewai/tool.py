@@ -2,25 +2,12 @@
 
 from __future__ import annotations
 
-import time
 import json
 from typing import TYPE_CHECKING, Any, Optional, Type
 
-from crewai import tools as crewai_tools
-
-if hasattr(crewai_tools, "BaseTool"):
-    from crewai.tools import BaseTool
-else:
-    # CrewAI 0.11 uses LangChain tools; newer releases own their tool base.
-    from langchain_core.tools import BaseTool
-
-if hasattr(BaseTool, "model_fields"):
-    from pydantic import BaseModel, Field, PrivateAttr
-else:
-    try:
-        from pydantic.v1 import BaseModel, Field, PrivateAttr
-    except ImportError:  # Pydantic 1 releases before the v1 compatibility namespace
-        from pydantic import BaseModel, Field, PrivateAttr
+from crewai.tools import BaseTool
+from crewai.tools.structured_tool import CrewStructuredTool
+from pydantic import BaseModel, Field, PrivateAttr
 
 from cred import Cred
 from cred.exceptions import ConsentRequiredError  # re-export for convenience
@@ -42,6 +29,24 @@ _remember_delegation_token = _token_store.remember
 _lookup_delegation_token = _token_store.lookup
 
 
+def _never_cache(_arguments: Any, _result: Any) -> bool:
+    """Keep credential results out of CrewAI's tool cache."""
+    return False
+
+
+class _CredentialTool(BaseTool):
+    def __init__(self, **kwargs: Any) -> None:
+        kwargs["cache_function"] = _never_cache
+        super().__init__(**kwargs)
+
+    def to_structured_tool(self) -> CrewStructuredTool:
+        tool = super().to_structured_tool()
+        # Some CrewAI versions check the structured tool but drop the policy
+        # when converting from BaseTool.
+        tool.cache_function = _never_cache
+        return tool
+
+
 class _CredToolInput(BaseModel):
     """Placeholder input — CredTool has no runtime inputs; all params are pre-configured."""
     pass
@@ -55,7 +60,7 @@ class _CredUseInput(BaseModel):
     extra_headers: Optional[dict[str, str]] = Field(default=None, description="Optional service-specific headers")
 
 
-class CredTool(BaseTool):
+class CredTool(_CredentialTool):
     """A CrewAI-compatible tool that delegates credentials for a single service.
 
     Pre-configured at construction time with a specific service, user, and
@@ -95,8 +100,6 @@ class CredTool(BaseTool):
     _scopes: list[str] = PrivateAttr(default_factory=list)
     _token_format: str = PrivateAttr(default="raw")
     _agent_identity: Any = PrivateAttr(default=None)
-    _cached_token: str | None = PrivateAttr(default=None)
-    _cache_expires_at: float = PrivateAttr(default=0.0)
 
     def __init__(
         self,
@@ -146,10 +149,6 @@ class CredTool(BaseTool):
 
     def _run(self, **kwargs: Any) -> str:
         """Delegate credentials and return an access token or brokered handle."""
-        now = time.monotonic()
-        if self._cached_token is not None and self._cache_expires_at > now:
-            return self._cached_token
-
         if self._token_format == "handle":
             result = self._cred.delegate_handle(
                 service=self._service,
@@ -171,21 +170,18 @@ class CredTool(BaseTool):
                 "delegation_id": result.delegation_id,
                 "note": "Pass delegation_id to cred_use to make authenticated API calls.",
             }
-            self._cached_token = json.dumps(output)
-        else:
-            result = self._cred.delegate(
-                service=self._service,
-                user_id=self._user_id,
-                app_client_id=self._app_client_id,
-                scopes=self._scopes if self._scopes else None,
-            )
-            self._cached_token = result.access_token
-        expires_in = getattr(result, "expires_in", None)
-        self._cache_expires_at = now + expires_in - 60 if isinstance(expires_in, int) and expires_in > 60 else 0.0
-        return self._cached_token
+            return json.dumps(output)
+
+        result = self._cred.delegate(
+            service=self._service,
+            user_id=self._user_id,
+            app_client_id=self._app_client_id,
+            scopes=self._scopes if self._scopes else None,
+        )
+        return result.access_token
 
 
-class CredUseTool(BaseTool):
+class CredUseTool(_CredentialTool):
     """CrewAI-compatible brokered API caller for handles returned by CredTool."""
 
     name: str = "cred_use"

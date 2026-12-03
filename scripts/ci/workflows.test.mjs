@@ -29,7 +29,7 @@ test('Python CI runs for every main PR, including docs-only changes', () => {
   const minimums = load('python-ci').jobs['framework-minimum'].strategy.matrix.include;
   assert.deepEqual(minimums.map(({ adapter, framework, python }) => [adapter, framework, python]), [
     ['langchain', 'langchain-core==0.2.0', '3.9'],
-    ['crewai', 'crewai==0.11.0', '3.10'],
+    ['crewai', 'crewai==0.95.0', '3.10'],
     ['openai-agents', 'openai-agents==0.1.0', '3.10'],
     ['autogen', 'autogen-core==0.4.0', '3.10'],
     ['semantic-kernel', 'semantic-kernel==1.0.0', '3.10'],
