@@ -20,9 +20,9 @@ Cred is an agent credential delegation protocol — it lets AI agents receive an
 
 ## Development Setup
 
-**Requirements:** Node.js 22.x, 24.x, or 26+ (develop on 26, see `.nvmrc`), npm 10+.
-The workspace follows GraphQL's runtime range, `^22.0.0 || ^24.0.0 || >=26.0.0`;
-Node 23 and 25 are excluded.
+**Requirements:** Node.js 22.13+, 24.x, or 26+ (develop on 26, see `.nvmrc`), npm 10+.
+The workspace range, `^22.13.0 || ^24.0.0 || >=26.0.0`, is GraphQL's runtime range
+narrowed to ESLint 10's Node 22 floor; Node 23 and 25 are excluded.
 
 ```bash
 # Clone the repo

@@ -8,10 +8,12 @@ deployment.
 
 ### GraphQL compatibility
 
-- Align the workspace, guard, server, MCP and generated server Node engine ranges
-  with GraphQL 17: `^22.0.0 || ^24.0.0 || >=26.0.0`. Node 23 and 25 are no longer
+- Align the guard, server, MCP and generated server Node engine ranges with
+  GraphQL 17: `^22.0.0 || ^24.0.0 || >=26.0.0`. Node 23 and 25 are no longer
   advertised for these consumers; packages without that runtime dependency keep
-  their existing declarations.
+  their existing declarations. The private development workspace requires
+  `^22.13.0 || ^24.0.0 || >=26.0.0`, the same range narrowed to ESLint 10's
+  Node 22 floor.
 - Adopt GraphQL 17's empty-selection grammar. Empty queries still require a query
   grant, Linear empty mutations still require `write`, and GitHub empty mutations
   remain unmapped. Provider schema validation is not performed by the classifier.
