@@ -294,25 +294,39 @@ describe('startup heal of unfinished activations', () => {
     const second = await newConnection(hx, client, 'user-b');
     const tid2 = await crashActivation(hx, client, second, 'before-move');
 
-    hx.fake.revokeDelayMs = 300;
-    const next = await hx.restart();
-    expect((await next.link!.ready).outcomes).toEqual([{ tid: tid1, outcome: 'reverted' }, { tid: tid2, outcome: 'reverted' }]);
-    const res = await request(next.app).post(`/link/v1/connections/${second.connection_id}/reauth`).set('Authorization', client.auth)
-      .send({ subject: 'user-b', agent_id: 'server-agent' });
-    expect(res.status).toBe(201);
-    const browser = new Browser();
-    const page = await callback(next.app, browser, await toProvider(next.app, browser, res.body.request_uri), 'google', 'auth-code-3');
-    const result = resultOf(await confirm(next.app, browser, page.text, ['calendar.readonly', 'gmail.send']));
-    if (result.outcome !== 'success') throw new Error('reauth failed');
-    expect((await activate(next.app, client, second.connection_id, result.code, 'user-b')).body.status).toBe('active');
-    const live = await next.link!.context.secrets.get(second.connection_id as never);
+    const revocation = hx.fake.pauseNextGoogleRevocation();
+    let next;
+    let live;
+    try {
+      next = await hx.restart();
+      const link = next.link!;
+      expect((await link.ready).outcomes).toEqual([{ tid: tid1, outcome: 'reverted' }, { tid: tid2, outcome: 'reverted' }]);
+      await Promise.race([
+        revocation.started,
+        link.healed.then(() => { throw new Error('background heal finished before the first provider revocation'); }),
+      ]);
+      const res = await request(next.app).post(`/link/v1/connections/${second.connection_id}/reauth`).set('Authorization', client.auth)
+        .send({ subject: 'user-b', agent_id: 'server-agent' });
+      expect(res.status).toBe(201);
+      const browser = new Browser();
+      const page = await callback(next.app, browser, await toProvider(next.app, browser, res.body.request_uri), 'google', 'auth-code-3');
+      const result = resultOf(await confirm(next.app, browser, page.text, ['calendar.readonly', 'gmail.send']));
+      if (result.outcome !== 'success') throw new Error('reauth failed');
+      expect((await activate(next.app, client, second.connection_id, result.code, 'user-b')).body.status).toBe('active');
+      live = await link.context.secrets.get(second.connection_id as never);
+    } finally {
+      revocation.release();
+      await next?.link?.healed;
+    }
 
-    const done = await next.link!.healed;
+    const link = next.link!;
+    const done = await link.healed;
     expect(done.follow_ups).toEqual([{ tid: tid1, outcome: 'revoked' }, { tid: tid2, outcome: 'skipped_stale' }]);
-    expect(hx.fake.revocations).toHaveLength(1);
-    expect(await next.link!.context.store.getConnection(second.connection_id)).toMatchObject({ status: 'active' });
-    expect(await next.link!.context.secrets.get(second.connection_id as never)).toEqual(live);
-    expect(await next.link!.context.store.listUnsettledActivations()).toEqual([]);
+    expect(hx.fake.revocations).toEqual([{ provider: 'google', token: 'rt-1' }]);
+    expect(await link.context.store.getConnection(second.connection_id)).toMatchObject({ status: 'active' });
+    expect(live).not.toBeNull();
+    expect(await link.context.secrets.get(second.connection_id as never)).toEqual(live);
+    expect(await link.context.store.listUnsettledActivations()).toEqual([]);
   });
 
   it('a Link request during the heal is served after it; other routes are not delayed', async () => {

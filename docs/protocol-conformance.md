@@ -2,11 +2,10 @@
 
 > Status: **first-pass map**, maintained alongside [`cred-ninja/protocol`](https://github.com/cred-ninja/protocol).
 > This SDK is named as the protocol's reference implementation. This document maps
-> what the SDK actually implements to the protocol's capabilities and the six RFCs
-> it profiles, and tracks the gaps. It should be reconciled with the protocol
-> repo's formal conformance section as that stabilizes. The spec is at
-> [`draft-sweeney-wimse-credential-delegation-01`](https://datatracker.ietf.org/doc/draft-sweeney-wimse-credential-delegation/)
-> (posted 2026-10-13; individual I-D, not yet adopted). Its offline companion is
+> what the SDK implements against the protocol's capabilities and the RFCs it
+> profiles. The spec is at
+> [`draft-sweeney-wimse-credential-delegation-02`](https://datatracker.ietf.org/doc/html/draft-sweeney-wimse-credential-delegation-02)
+> (posted 2026-10-30; individual I-D). Its offline companion is
 > `draft-asor-wimse-agent-delegation-chain`, and the WIMSE WG has since adopted
 > `draft-ietf-wimse-aims` (AI Identity Management System, formerly
 > draft-klrc-aiagent-auth), whose Section 10.3 claim conventions this document
@@ -36,13 +35,13 @@ The protocol README advertises these capabilities. Against the SDK:
 | Fast revocation (<5s propagation) | **Implemented** (one server process over one vault database) | Cascading revocation: every issued delegation is recorded with its parent (`vault_delegations`), and `DELETE /api/v1/delegations/:delegationId` or an agent revocation revokes the whole subtree in one SQLite transaction (iterative, cycle-safe, bounded walk in `packages/vault/src/delegation-revocation.ts`). `/api/v1/use` answers `401 delegation_revoked` for a revoked handle, including one already in flight, and one `revoke` audit event per delegation names the revoked ancestor. Tests assert 1,111 descendants revoke in under 5 s (measured around 12 ms). Raw tokens already handed out and delegations issued before this release are not reached. Before that: revoke endpoints exist (`/api/v1/agents/:agentId/revoke-all`, `DELETE /api/token/:provider`, `DELETE /api/v1/connections/:provider`). `/api/v1/subdelegate` checks the status of *every* ancestor agent in the delegation chain — not just the immediate parent — before minting a child receipt. The check walks a `lineage` claim (ancestor DIDs, root first) that each receipt carries and that is extended and re-signed by the trusted issuer at every hop; a requesting agent cannot forge or truncate it. This closes the "revoke a grandparent, an still-active parent keeps minting new descendants" gap, *as long as every receipt in that chain was minted after this claim was introduced* — receipts minted before it carry no lineage and degrade to a parent-only check for that hop, until they age out under `RECEIPT_TTL_SECONDS`. One test measures a single revocation and its next refused use at under 1 s (`packages/server/src/__tests__/dpop.test.ts`); latency under load is not measured. Limits: a revocation is checked when a call arrives and again before the upstream call, and a call already dispatched is not recalled. Running more than one server process is not supported: processes with separate databases do not share revocation, and processes sharing one database still keep replay caches, single-use grants and pending approvals each in their own memory. A restart forgets that in-memory state, so a proof or assertion already seen can be accepted once more until it expires. Ancestor receipts' signatures are re-verified only when the caller sends them. A cascade that reaches its depth bound stops and reports `truncated`. The file storage backend keeps no delegation records and has no cascade. A single Cred Link Delegation Token cannot yet be revoked by its id ([#95](https://github.com/cred-ninja/sdk/issues/95)). |
 | Tamper-evident audit log | **Implemented** (SQLite storage) | Each audit row carries an HMAC-SHA256 over the previous row's hash and its own stored fields, under a key derived from the vault passphrase and never stored (`packages/vault/src/storage/sqlite.ts`, `auditChainHash` in `audit.ts`). `CredVault.verifyAuditChain()` and `GET /admin/audit/verify` report the first missing, edited or reordered entry; a copy of the database cannot be re-chained without the passphrase. Truncating the newest entries is detected only against a head recorded earlier outside the host (`auditChainHead()`). Rows written before this release are reported as unchained; their number is bound into the first chained entry, so an unchained row added later is reported as a break. The file storage backend keeps no audit log. |
 | Cumulative constraints with a single writer (`max_lifetime`, `max_subtree`) | **Implemented** | `packages/vault/src/cumulative-ledger.ts` (`SqliteCumulativeLedger`). `/api/v1/use` debits the delegation's own `max_lifetime` and every `max_subtree` held by it or an ancestor in one transaction before the upstream call; quantities are measured by the server (`packages/server/src/metering.ts`), never declared by the agent; response-side totals are debited after the response, which is withheld past a bound; a delegation whose ancestors the ledger does not hold is refused. |
-| Per-exercise ceilings (`max`, `min`, `one_of`, `not_one_of`, `prefix`, `rank`) | **Implemented** | Decided at `/api/v1/use` from server measurements (`packages/server/src/metering.ts`, `exerciseConstraintViolation` in `packages/attenuation/src/constraints.ts`): request-side keys before the upstream call, response-side keys after it (an over-limit response is withheld); a catalogue listing's page size is capped at an item bound up front. A key with no meter is denied (`unmetered_constraint`). Withholding a response does not undo an upstream write, cost or read the provider already accepted; the per-key metering table is tracked in [#111](https://github.com/cred-ninja/sdk/issues/111). |
+| Per-exercise ceilings (`max`, `min`, `one_of`, `not_one_of`, `prefix`, `rank`) | **Implemented** | Decided at `/api/v1/use` from server measurements (`packages/server/src/metering.ts`, `exerciseConstraintViolation` in `packages/attenuation/src/constraints.ts`): request-side keys before the upstream call, response-side keys after it (an over-limit response is withheld); a supported catalogue listing can clamp page size before dispatch. A key with no meter is denied (`unmetered_constraint`). Withholding a response does not undo an upstream write, cost or read the provider already accepted; see the [per-key metering table](conformance/http-02-matrix.md#exercise-meters) and remaining coverage in [#111](https://github.com/cred-ninja/sdk/issues/111). |
 | Signed receipts behind a signer interface | **Implemented** | `packages/attenuation/src/jws.ts` (`JwsSigner`, EdDSA default, ES256 by key, `kid` in the header), `packages/server/src/receipt-signing.ts`. Verifiers hold an accepted-algorithm list; the header `alg` must equal the resolved key's algorithm. |
 | Principal in `sub`, agent in `client_id` and `act.sub` | **Implemented** | Receipt claim layout `draft-02` (default): `sub` = principal, `client_id` = `act.sub` = agent, ancestors as nested `act`, `jti`, `cnf.jkt` from the agent's did:key (`packages/attenuation/src/receipt-claims.ts`, `did-key.ts`). Old-layout receipts are still read. |
 | Sub-Delegation Exchange (single-use grant) | **Partial** | `exchange: "grant"` on `/api/v1/subdelegate`, then `POST /api/v1/token` (RFC 8693) with the grant as `subject_token` and an RFC 7523 `actor_token` signed by the receiving agent's did:key (`packages/server/src/delegation-grants.ts`). Second redemption and wrong actor are rejected. Proof of possession is the actor token, not DPoP: the draft also requires a DPoP proof by the receiving agent at issuance, which the exchange does not yet check ([#115](https://github.com/cred-ninja/sdk/issues/115)). |
 | Chain-Verifiable Profile | **Implemented** | `token_profile: "agent_delegation"` on `/api/v1/delegate` and `/api/v1/subdelegate` mints an asor -02 token unchanged (`mintAgentDelegationToken`); `verifyAgentDelegationChain` checks one offline. The receipt records the token's `jti` and the scope mapping. Not yet accepted at `/api/v1/use`. |
 | Cross-provider interoperability | **Implemented** | OAuth provider adapters in `packages/oauth/src/adapters` (Google, GitHub, Slack, Notion, Salesforce, Linear, HubSpot, …) |
-| Protocol-version handshake | **Implemented** | `packages/sdk/src/protocol.ts` (`CRED_PROTOCOL_VERSION`, `CRED_PROTOCOL_VERSION_HEADER`, supported-version set); SDK advertises via `Cred.headers()`, server selects/rejects via early middleware. See section below. |
+| Protocol-version handshake | **Implemented** | `packages/sdk/src/protocol.ts` (`CRED_PROTOCOL_VERSION`, `CRED_PROTOCOL_VERSION_HEADER`, supported-version set); TypeScript and Python SDK clients advertise on HTTP requests. The server advertises before parsing and rejects unsupported versions after parsing. See section below. |
 
 ## RFC profile conformance
 
@@ -70,7 +69,7 @@ delegation token format:
 |---|---|---|---|
 | Delegation token / attenuation proof | Ed25519 audit receipts + signed TOFU payloads | **biscuit** tokens | **Divergent** — decide whether the reference impl adopts biscuit, or the protocol admits both token profiles. |
 | Identity document | `did:key` + agent records | SVID minting | Map `did:key` ↔ SVID claims. |
-| Authorization enforcement | `@credninja/guard` (fail-closed, scope attenuation) | Guard component (fail-closed, monotonic attenuation) | Aligned in spirit; converge the attenuation algebra. |
+| Authorization enforcement | `@credninja/guard` (scope attenuation). Policy errors deny by default. `onError` can change error handling, and a Guard with no policies allows. See [Guard policy chain behavior](../packages/guard/README.md#policy-chain-behavior) and [configuration](../packages/guard/README.md#guardconfig). | Guard component (fail-closed, monotonic attenuation) | Converge the attenuation algebra. |
 
 ## Protocol-version handshake — Implemented
 
@@ -83,25 +82,29 @@ via the `Cred-Protocol-Version` HTTP header. The protocol repo now fixes
   `@credninja/sdk` (`packages/sdk/src/protocol.ts`).
 - **Supported set / floor:** `CRED_PROTOCOL_SUPPORTED_VERSIONS = ['0.1.0']` and
   `CRED_PROTOCOL_VERSION_MINIMUM = '0.1.0'`.
-- **Advertise (SDK client):** `@credninja/sdk` sends `Cred-Protocol-Version: 0.1.0`
-  on every outbound request via `Cred.headers()`.
-- **Select (server):** `@credninja/server` sets `Cred-Protocol-Version: 0.1.0` on
-  every response through an early middleware registered after JSON parsing.
+- **Advertise (SDK client):** `@credninja/sdk` and the Python SDK's `Cred` and
+  `AsyncCred` send `Cred-Protocol-Version: 0.1.0` on outbound requests.
+- **Select (server):** `@credninja/server` sets `Cred-Protocol-Version: 0.1.0`
+  before JSON parsing, so parser errors carry the header. The server checks
+  the requested version after parsing and before route authorization.
 - **Reject explicit unsupported versions:** the server returns HTTP 426 with
   `error: protocol_version_unsupported`, `requested_version`,
   `supported_versions`, `minimum_version`, and `current_version` when a request
   explicitly advertises a version outside the supported set. Missing request
   headers are still accepted during the `0.1.0` compatibility window because
   there is no earlier wire version to downgrade to.
-- **Client selected-version check:** the SDK rejects a response that selects a
-  version outside the SDK-supported set, surfacing the same
-  `protocol_version_unsupported` code.
+- **Client selected-version check:** TypeScript and Python report
+  `protocol_version_unsupported` when a JSON response selects an unsupported
+  version. Python also checks 204 responses. Headerless responses remain
+  compatible.
 - **Future daemon path:** the daemon's ACRP server can advertise the same header,
   giving one negotiation path across all three implementations.
 
 ## Open questions / next steps
 
-- [ ] Reconcile this table against the protocol repo's formal conformance section (needs that repo in scope, or its `CONFORMANCE` doc).
+- [x] Compare the [protocol conformance snapshot](https://github.com/cred-ninja/protocol/blob/a32a03187d60a31cc3d745ab8ac4de36adfdade2/CONFORMANCE.md)
+  with the draft and the SDK's [HTTP evidence](conformance/http-02-matrix.md).
+- [ ] Complete the [draft -02 HTTP requirement-to-test matrix](conformance/http-02-matrix.md) and its verification tracked in [#118](https://github.com/cred-ninja/sdk/issues/118).
 - [ ] Decide biscuit vs Ed25519-receipt token profile (SDK ↔ daemon convergence).
 - [x] Fix the canonical `CRED_PROTOCOL_VERSION` string and wire the handshake. *(Done — `0.1.0` with explicit unsupported-version rejection.)*
 - [x] Decide whether RAR (`authorization_details`) replaces or augments scope strings. *(Augments: a Delegation Token carries `authorization_details` of type `cred_delegation`, whose operations are the granted scopes or catalogue operations; scopes stay on the stored connection.)*
@@ -156,11 +159,24 @@ via the `Cred-Protocol-Version` HTTP header. The protocol repo now fixes
 
 ## WIMSE composition tracking
 
-- [ ] Track the AIMS example composing Sections 10.4.3, 10.5, 10.8, and
-  10.6: require re-verification at every hop, monotonic narrowing, preserved
-  delegated subject and accurate actor attribution, and reconstructable
-  evidence for Section 11. RFC 8693 Section 4.1's `act` is an attribution
-  carrier; it does not establish delegated authority.
+[AIMS -00](https://datatracker.ietf.org/doc/html/draft-ietf-wimse-aims-00)
+describes a protected agent (§10.4.3), reduced authority for a transaction
+(§10.5), and a tool calling a service (§10.8). In a single trust domain, a
+protected agent can request a Cred brokered delegation for a verified user and
+then use that delegation to read a file through Cred. The server checks the
+workload proof on each request. A required Txn-Token further limits the user,
+operation and scope of the brokered request. The audit record carries the
+verified workload and transaction when present.
+
+The [transaction enforcement](../packages/server/src/__tests__/txn-token-enforcement.test.ts)
+and [audit attribution](../packages/server/src/__tests__/audit-attribution.test.ts)
+fixtures cover these boundaries. For SDK receipt handoffs, each child must
+preserve the subject, narrow or retain authority, and record the new actor
+under a signed parent commitment. An RFC 8693 `act` claim supplies attribution.
+Verified proof and standing supply authority.
+
+- [ ] Verify the §10.6 cross-domain handoff and §11 evidence reconstruction
+  across independently operated authorization servers.
 - [ ] Reconcile the Oct 1 `instance_bound` test-vector note. The original
   Oct 1 sweep text was not recovered; this item is reconstructed from the
   Oct 6 report's one-line summary and records only that a note about an
@@ -189,7 +205,7 @@ Against `draft-asor-wimse-agent-delegation-chain-02` sections 4.2, 4.3 and
 - [x] Producer rule: `max` is per action only; issuance refuses a new `max` on
   a running-count key (`max_calls`).
 - [x] DS-side atomic check-and-debit for cumulative constraints.
-- [ ] Per-action constraint evaluation at `/api/v1/use`.
+- [x] Per-action constraint evaluation at `/api/v1/use` for delegations that carry ceilings. See the [metering table](conformance/http-02-matrix.md#exercise-meters) for enforcement points and the remaining coverage tracked in [#111](https://github.com/cred-ninja/sdk/issues/111).
 - [ ] Breaking, next wire version: mandatory `cnf` and
   `client_id`; one closed `agent_delegation` detail; reject legacy malformed
   scopes and label `rank` without `order`.

@@ -1,6 +1,6 @@
 # Interop: wimsey
 
-Recorded 2026-11-13 (runs repeated at `c75e4c1`). Raw output: [`wimsey-run-2026-11-13.txt`](wimsey-run-2026-11-13.txt). Reproduce with `WIMSEY=<binary> scripts/hackathon/interop/wimsey/run.sh`.
+Recorded 2026-11-13 (runs repeated at `c75e4c1`). Raw output: [`wimsey-run-2026-11-13.txt`](wimsey-run-2026-11-13.txt). Reproduce with `WIMSEY=<binary> scripts/hackathon/interop/wimsey/run.sh` at `ab86141`.
 
 | | |
 |---|---|
@@ -27,7 +27,7 @@ The Ed25519 run used wimsey's `Ed25519` algorithm name in the WIT header and `cn
 
 ## Cred signs a response, and wimsey's response profile verifies it: PASS
 
-With `externalIdentity.responseSigning` holding Cred's own WIT (`spiffe://domain-b.example/cred/final-hop`), a request carrying `wimse-sign-response` got a signed `200`. A small Rust program (`scripts/hackathon/interop/wimsey/verify-response`) pinned to wimsey `56b0705` checked it with wimsey's `verify` under `wimse_response_profile`, `expected_req_nonce` set to the request's nonce, and the key from the response WIT's `cnf.jwk`. The result: OK, covering `@status`, `workload-identity-token`, `content-type`, `content-digest`, `@method;req`, `@path;req` and `@query;req`, and the Content-Digest matched the body. `wimsey wit verify` accepted Cred's WIT. Flipping one body byte makes the check fail (exit 1).
+With `externalIdentity.responseSigning` holding Cred's own WIT (`spiffe://domain-b.example/cred/final-hop`), a request carrying `wimse-sign-response` got a signed `200`. A small Rust program (`scripts/hackathon/interop/wimsey/verify-response` at `ab86141`) pinned to wimsey `56b0705` checked it with wimsey's `verify` under `wimse_response_profile`, `expected_req_nonce` set to the request's nonce, and the key from the response WIT's `cnf.jwk`. The result: OK, covering `@status`, `workload-identity-token`, `content-type`, `content-digest`, `@method;req`, `@path;req` and `@query;req`, and the Content-Digest matched the body. `wimsey wit verify` accepted Cred's WIT. Flipping one body byte makes the check fail (exit 1).
 
 ## Cred to wimsey: PASS
 

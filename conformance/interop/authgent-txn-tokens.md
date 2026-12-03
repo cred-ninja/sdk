@@ -1,6 +1,6 @@
 # Interop: Txn-Tokens from authgent's Transaction Token Service
 
-Recorded 2026-11-13 (runs repeated at `c75e4c1`). Raw output: [`authgent-txn-run-2026-11-13.txt`](authgent-txn-run-2026-11-13.txt). Reproduce with `AUTHGENT=<authgent-server> scripts/hackathon/interop/authgent/run.sh`.
+Recorded 2026-11-13 (runs repeated at `c75e4c1`). Raw output: [`authgent-txn-run-2026-11-13.txt`](authgent-txn-run-2026-11-13.txt). Reproduce with `AUTHGENT=<authgent-server> scripts/hackathon/interop/authgent/run.sh` at `ab86141`.
 
 | | |
 |---|---|

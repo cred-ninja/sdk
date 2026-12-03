@@ -1,6 +1,6 @@
 # Interop runs
 
-Recorded runs of Cred (`hackathon/ietf127`) against other WIMSE and Transaction Token implementations, all on 2026-11-13. Each run has a write-up, the raw output, and a script under `scripts/hackathon/interop/` that reproduces it.
+Recorded runs of Cred (`hackathon/ietf127`) against other WIMSE and Transaction Token implementations, all on 2026-11-13. Each run has a write-up, the raw output, and a script under `scripts/hackathon/interop/` that reproduces it. The scripts are in this repository's history, last at `ab86141`: check that commit out to run them.
 
 | Implementation | What was tested | Result |
 |---|---|---|

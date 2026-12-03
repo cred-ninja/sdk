@@ -103,6 +103,12 @@ export async function makeHarness(overrides: Partial<ServerConfig> = {}): Promis
 
 type RefreshMode = 'ok' | 'invalid_grant' | 'error';
 
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
 export class FakeProviders {
   spy: MockInstance<typeof fetch> | null = null;
   exchanges: Array<{ provider: string; params: Record<string, string> }> = [];
@@ -123,6 +129,19 @@ export class FakeProviders {
   revokeDelayMs = 0;
   refreshDelayMs = 0;
   private issued = 0;
+  private nextGoogleRevocation?: {
+    started: () => void;
+    wait: Promise<void>;
+    completed: () => void;
+  };
+
+  pauseNextGoogleRevocation() {
+    const started = deferred();
+    const released = deferred();
+    const completed = deferred();
+    this.nextGoogleRevocation = { started: started.resolve, wait: released.promise, completed: completed.resolve };
+    return { started: started.promise, release: released.resolve, completed: completed.promise };
+  }
 
   install(): void {
     this.spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => this.handle(input, init));
@@ -176,8 +195,15 @@ export class FakeProviders {
       return this.json(200, { sub: this.googleSub, email: this.googleEmail });
     }
     if (url === 'https://oauth2.googleapis.com/revoke') {
+      const gate = this.nextGoogleRevocation;
+      this.nextGoogleRevocation = undefined;
       if (this.revokeDelayMs > 0) await new Promise((r) => setTimeout(r, this.revokeDelayMs));
+      if (gate) {
+        gate.started();
+        await gate.wait;
+      }
       this.revocations.push({ provider: 'google', token: params.token });
+      gate?.completed();
       return new Response('', { status: 200 });
     }
     if (url === 'https://slack.com/api/oauth.v2.access') {

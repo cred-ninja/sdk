@@ -443,6 +443,38 @@ describe('review regressions', () => {
     expect((await withCeiling([{ key: 'request_bytes', max: 500 }])).status).toBe(200);
   });
 
+  it('requires fresh approval when a reusable consent expires', async () => {
+    const agent = await newAgent();
+    const { app, vault } = await setup(agent, 'subject', { cibaConsentTtlSeconds: 60 });
+    const hooks = mockNetwork();
+    const initial = await poll(app, agent, await approved(app, agent, hooks));
+    expect(initial.status).toBe(200);
+    const consentId = claimsOf(initial.body.access_token).consent_id;
+    const consent = await vault.getConsent(consentId);
+    const expiresAt = Date.parse(consent?.expiresAt ?? '');
+    expect(Number.isFinite(expiresAt)).toBe(true);
+
+    vi.useFakeTimers({ toFake: ['Date'], now: expiresAt - 1 });
+    try {
+      const reused = await delegate(app, agent);
+      expect(reused.status).toBe(200);
+      expect(claimsOf(reused.body.access_token).consent_id).toBe(consentId);
+
+      vi.setSystemTime(expiresAt);
+      const expired = await delegate(app, agent);
+      expect(expired.status).toBe(403);
+      expect(expired.body).toMatchObject({ error: 'approval_required', backchannel_authentication_endpoint: `${BASE}/bc-authorize` });
+      expect(expired.body).not.toHaveProperty('access_token');
+
+      const renewed = await poll(app, agent, await approved(app, agent, hooks));
+      expect(renewed.status).toBe(200);
+      expect(hooks).toHaveLength(2);
+      expect(claimsOf(renewed.body.access_token).consent_id).not.toBe(consentId);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('refuses to redeem once the Permission is removed, and a security event ends unredeemed approvals', async () => {
     const agent = await newAgent();
     const { app, vault } = await setup(agent, 'subject');

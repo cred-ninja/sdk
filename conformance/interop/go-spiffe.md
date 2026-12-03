@@ -1,6 +1,6 @@
 # Interop: go-spiffe v2.7.0 (experimental WIT-SVID)
 
-Recorded 2026-11-13 (runs repeated at `c75e4c1`). Raw output: [`go-spiffe-run-2026-11-13.txt`](go-spiffe-run-2026-11-13.txt). Reproduce with `scripts/hackathon/interop/go-spiffe/run.sh`.
+Recorded 2026-11-13 (runs repeated at `c75e4c1`). Raw output: [`go-spiffe-run-2026-11-13.txt`](go-spiffe-run-2026-11-13.txt). Reproduce with `scripts/hackathon/interop/go-spiffe/run.sh` at `ab86141`.
 
 | | |
 |---|---|
@@ -8,7 +8,7 @@ Recorded 2026-11-13 (runs repeated at `c75e4c1`). Raw output: [`go-spiffe-run-20
 | Cred | branch `hackathon/ietf127` @ `c75e4c1` (re-run after the review fixes) |
 | Toolchain | go1.27.1 darwin/arm64, Node 26.8.1 |
 
-go-spiffe v2.7.0 parses and validates WIT-SVIDs but does not mint them; minting is the SPIRE server's job. The harness (`scripts/hackathon/interop/go-spiffe/main.go`) therefore does three things:
+go-spiffe v2.7.0 parses and validates WIT-SVIDs but does not mint them; minting is the SPIRE server's job. The harness (`scripts/hackathon/interop/go-spiffe/main.go` at `ab86141`) therefore does three things:
 
 - It writes the trust bundle with go-spiffe's own `spiffebundle.FromWITAuthorities(…).Marshal()`.
 - It signs a WIT with go-jose, the JOSE library go-spiffe uses.
@@ -24,7 +24,7 @@ go-spiffe v2.7.0 parses and validates WIT-SVIDs but does not mint them; minting 
 - No WIMSE header reached the provider.
 - The audit lines name `spiffe://domain-b.example/ns/agents/sa/planner` with proof `wpt`, then `http-sig`.
 
-**Cred demo issuer to go-spiffe: PASS.** A WIT from Cred's demo issuer (`scripts/hackathon/lib/issuers.mjs`), together with its bundle file, gave `go-spiffe witsvid.ParseAndValidate: OK id=spiffe://domain-b.example/ns/agents/sa/planner kid=domain-b.example-wit-1`.
+**Cred demo issuer to go-spiffe: PASS.** A WIT from Cred's demo issuer (`scripts/hackathon/lib/issuers.mjs` at `ab86141`), together with its bundle file, gave `go-spiffe witsvid.ParseAndValidate: OK id=spiffe://domain-b.example/ns/agents/sa/planner kid=domain-b.example-wit-1`.
 
 ## Notes
 

@@ -20,6 +20,8 @@ from .wimse import RequestSigner
 from .models import BrokeredUseResult, Connection, DelegationHandleResult, DelegationResult
 
 _LOCALHOSTS = {"localhost", "127.0.0.1", "::1"}
+_PROTOCOL_VERSION_HEADER = "Cred-Protocol-Version"
+_PROTOCOL_VERSION = "0.1.0"
 
 
 def _parse_expires_at(raw_value: Any, expires_in: int) -> datetime:
@@ -89,6 +91,7 @@ class _CredBase:
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
+            _PROTOCOL_VERSION_HEADER: _PROTOCOL_VERSION,
         }
         if self._agent_token:
             headers["Authorization"] = f"Bearer {self._agent_token}"
@@ -276,6 +279,15 @@ class _CredBase:
         return body, str(message), error_code
 
     def _handle_response(self, response: httpx.Response) -> Any:
+        selected_version = response.headers.get(_PROTOCOL_VERSION_HEADER)
+        if selected_version and selected_version != _PROTOCOL_VERSION:
+            raise CredError(
+                f"Cred Protocol version {selected_version} is not supported by this SDK. "
+                f"Supported versions: {_PROTOCOL_VERSION}; minimum version: {_PROTOCOL_VERSION}.",
+                "protocol_version_unsupported",
+                response.status_code,
+            )
+
         if response.status_code == 204:
             return {}
 
@@ -451,8 +463,7 @@ class Cred(_CredBase):
 
     def _request_no_content(self, method: str, path: str, body: Optional[dict[str, Any]] = None) -> None:
         response = self._client.request(method, path, json=body)
-        if response.status_code != 204:
-            self._handle_response(response)
+        self._handle_response(response)
 
     def close(self) -> None:
         self._client.close()
@@ -601,8 +612,7 @@ class AsyncCred(_CredBase):
 
     async def _request_no_content(self, method: str, path: str, body: Optional[dict[str, Any]] = None) -> None:
         response = await self._client.request(method, path, json=body)
-        if response.status_code != 204:
-            self._handle_response(response)
+        self._handle_response(response)
 
     async def close(self) -> None:
         await self._client.aclose()
