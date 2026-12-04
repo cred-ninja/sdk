@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { canonicalJson } from '@credninja/attenuation';
-import { createHash, generateKeyPairSync, verify as verifySignature } from 'node:crypto';
+import { createHash, createPublicKey, generateKeyPairSync, verify as verifySignature } from 'node:crypto';
 import {
   CRED_PROTOCOL_VERSION_UNSUPPORTED_ERROR,
   Cred,
@@ -348,6 +348,7 @@ describe('Cred.delegateHandle() and use()', () => {
     expect(redeemed).toMatchObject({ tokenType: 'DPoP', token: 'dt.child', jkt: 'jkt_child', chainDepth: 1, parentDelegationId: 'del_root' });
     const [redeemUrl, redeemInit] = mockFetch.mock.calls[1];
     expect(redeemUrl).toBe(`${BASE_URL}/api/v1/token`);
+    expect(redeemInit.headers.Authorization).toBe(`Bearer ${TOKEN}`);
     const redeemBody = JSON.parse(redeemInit.body);
     expect(redeemBody).toMatchObject({
       grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
@@ -355,7 +356,12 @@ describe('Cred.delegateHandle() and use()', () => {
       actor_token_type: 'urn:ietf:params:oauth:token-type:jwt',
     });
     expect(JSON.parse(Buffer.from(redeemBody.actor_token.split('.')[1], 'base64url').toString('utf8')))
-      .toMatchObject({ iss: child.did, aud: `${BASE_URL}/api/v1/token` });
+      .toMatchObject({ iss: child.did, sub: child.did, aud: redeemUrl });
+    const [header, claims, signature] = redeemInit.headers.DPoP.split('.');
+    const jwk = { kty: 'OKP', crv: 'Ed25519', x: Buffer.from(child.publicKey).toString('base64url') };
+    expect(JSON.parse(Buffer.from(header, 'base64url').toString('utf8'))).toMatchObject({ typ: 'dpop+jwt', alg: 'EdDSA', jwk });
+    expect(JSON.parse(Buffer.from(claims, 'base64url').toString('utf8'))).toMatchObject({ htm: 'POST', htu: redeemUrl });
+    expect(verifySignature(null, Buffer.from(`${header}.${claims}`), createPublicKey({ key: jwk, format: 'jwk' }), Buffer.from(signature, 'base64url'))).toBe(true);
   });
 
   it('sends requested capabilities as authorization_details', async () => {
@@ -1015,7 +1021,6 @@ describe('subDelegate() caller identity', () => {
     expect(claims).toMatchObject({ iss: delegator.did, sub: delegator.did, aud: `${BASE_URL}/api/v1/subdelegate` });
     expect(claims.exp - claims.iat).toBeLessThanOrEqual(300);
     const spki = Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(delegator.publicKey)]);
-    const { createPublicKey } = await import('node:crypto');
     expect(verifySignature(null, Buffer.from(`${h}.${p}`), createPublicKey({ key: spki, format: 'der', type: 'spki' }), Buffer.from(sig, 'base64url'))).toBe(true);
   });
 

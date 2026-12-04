@@ -115,6 +115,7 @@ export interface ServerConfig {
   cumulativeLedgerPath?: string;
 
   requireAgentIdentity?: boolean;
+  requireExchangeDpop?: boolean;
 
   consentRetentionDays?: number;
 
@@ -276,6 +277,7 @@ export function loadConfig(): ServerConfig {
   else if (allowRawTokensRaw === 'false' || allowRawTokensRaw === '0') allowRawTokens = false;
   else if (allowRawTokensRaw !== '') throw new Error('CRED_ALLOW_RAW_TOKENS must be true or false');
   const allowAgentsWithoutPermission = booleanEnv('CRED_ALLOW_AGENTS_WITHOUT_PERMISSION');
+  const requireExchangeDpop = booleanEnv('CRED_REQUIRE_EXCHANGE_DPOP');
   const allowRedelegationAfterRevocation = booleanEnv('CRED_ALLOW_REDELEGATION_AFTER_REVOCATION');
   const allowUnclassifiedBrokerCalls = booleanEnv('CRED_ALLOW_UNCLASSIFIED_BROKER_CALLS');
   const retentionRaw = (process.env.CONSENT_RETENTION_DAYS ?? '').trim();
@@ -352,6 +354,7 @@ export function loadConfig(): ServerConfig {
     ...(receiptClaimLayoutRaw ? { receiptClaimLayout: receiptClaimLayoutRaw as 'draft-02' | 'legacy' } : {}),
     ...(cumulativeLedgerPath ? { cumulativeLedgerPath } : {}),
     ...(requireAgentIdentity !== undefined ? { requireAgentIdentity } : {}),
+    ...(requireExchangeDpop !== undefined ? { requireExchangeDpop } : {}),
     ...(consentRetentionDays !== undefined ? { consentRetentionDays } : {}),
     ...(cibaConsentTtlSeconds !== undefined ? { cibaConsentTtlSeconds } : {}),
     ...(process.env.CRED_APPROVAL_WEBHOOK_URL?.trim() ? { approvalWebhookUrl: process.env.CRED_APPROVAL_WEBHOOK_URL.trim() } : {}),

@@ -223,7 +223,8 @@ describe('the revocation opt-out is marked wherever it lets a call through', () 
     });
     const own = await ask(server, child);
     await revokeDelegation(server, own.body.delegation_id);
-    const redeemed = await request(server.app).post('/api/v1/token').set('Authorization', `Bearer ${BEARER}`).send({
+    const redeemed = await request(server.app).post('/api/v1/token').set('Authorization', `Bearer ${BEARER}`)
+      .set('DPoP', createDpopProof(child, 'POST', 'http://localhost:3456/api/v1/token')).send({
       grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange', subject_token: issued.body.delegation_grant,
       subject_token_type: 'urn:credninja:params:oauth:token-type:delegation-grant',
       actor_token: actorTokenFor(child, '/api/v1/token'), actor_token_type: 'urn:ietf:params:oauth:token-type:jwt',

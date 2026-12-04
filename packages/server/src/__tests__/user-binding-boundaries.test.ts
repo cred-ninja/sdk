@@ -204,7 +204,8 @@ describe('a caller bound to one user', () => {
       actor_token: actorTokenFor(parent, '/api/v1/subdelegate'),
     });
     expect(minted.status, JSON.stringify(minted.body)).toBe(200);
-    const redeemed = await request(app).post('/api/v1/token').set(as('alice')).send({
+    const redeemed = await request(app).post('/api/v1/token').set(as('alice'))
+      .set('DPoP', createDpopProof(child, 'POST', `${BASE}/api/v1/token`)).send({
       grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
       subject_token: minted.body.delegation_grant,
       subject_token_type: 'urn:credninja:params:oauth:token-type:delegation-grant',

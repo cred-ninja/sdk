@@ -377,7 +377,8 @@ describe('sticky revocation', () => {
     expect(issued.status).toBe(200);
     const childOwn = await delegate(app, child);
     await revokeDelegation(app, childOwn.body.delegation_id);
-    const redeemed = await request(app).post('/api/v1/token').set('Authorization', `Bearer ${BEARER}`).send({
+    const redeemed = await request(app).post('/api/v1/token').set('Authorization', `Bearer ${BEARER}`)
+      .set('DPoP', createDpopProof(child, 'POST', 'http://localhost:3456/api/v1/token')).send({
       grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
       subject_token: issued.body.delegation_grant,
       subject_token_type: 'urn:credninja:params:oauth:token-type:delegation-grant',

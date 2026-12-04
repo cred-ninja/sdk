@@ -424,7 +424,8 @@ describe('DPoP across sub-delegation', () => {
     const parent = await delegateAs(app, root);
     const grant = await subdelegate(app, parent.body.receipt, root, child.did, { exchange: 'grant' });
     expect(grant.status).toBe(200);
-    const issued = await request(app).post('/api/v1/token').set('Authorization', `Bearer ${TEST_TOKEN}`).type('form').send({
+    const issued = await request(app).post('/api/v1/token').set('Authorization', `Bearer ${TEST_TOKEN}`)
+      .set('DPoP', createDpopProof(child, 'POST', `${BASE}/api/v1/token`)).type('form').send({
       grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
       subject_token: grant.body.delegation_grant,
       subject_token_type: 'urn:credninja:params:oauth:token-type:delegation-grant',

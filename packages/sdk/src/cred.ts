@@ -621,18 +621,22 @@ export class Cred {
   /**
    * Step 2 of the Sub-Delegation Exchange: the receiving agent redeems the
    * grant from subDelegateGrant() for its own Delegation Token (RFC 8693),
-   * proving its did:key with an RFC 7523 actor token.
+   * proving its did:key with an RFC 7523 actor token and a DPoP proof.
    */
   async redeemDelegationGrant(params: { delegationGrant: string; agentIdentity: DpopSigningIdentity }): Promise<SubDelegationHandleResult> {
     if (this.isLocal) {
       throw new CredError('redeemDelegationGrant() is only supported with a Cred server.', 'local_mode_unsupported', 0);
     }
-    const data = await this.post<DelegationTokenWire & { chain_depth: number; parent_delegation_id: string }>('/api/v1/token', {
+    const path = '/api/v1/token';
+    const endpoint = `${this.baseUrl}${path}`;
+    const data = await this.post<DelegationTokenWire & { chain_depth: number; parent_delegation_id: string }>(path, {
       grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
       subject_token: params.delegationGrant,
       subject_token_type: 'urn:credninja:params:oauth:token-type:delegation-grant',
-      actor_token: createActorToken(params.agentIdentity, `${this.baseUrl}/api/v1/token`),
+      actor_token: createActorToken(params.agentIdentity, endpoint),
       actor_token_type: 'urn:ietf:params:oauth:token-type:jwt',
+    }, {
+      DPoP: createDpopProof(params.agentIdentity, 'POST', endpoint),
     });
     return {
       ...delegationTokenResult(data, data.user_id ?? ''),
