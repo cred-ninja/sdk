@@ -209,6 +209,17 @@ describe('required agent user binding', () => {
     }
   });
 
+  it.each([
+    'urn:openid:params:grant-type:ciba',
+    'urn:ietf:params:oauth:grant-type:token-exchange',
+  ])('checks the user binding before looking up redemption state for %s', async (grantType) => {
+    const config = { requireBoundAgentUser: true };
+    const { app } = await server(config);
+    const res = await agent(request(app).post('/api/v1/token').send({ grant_type: grantType }));
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe('agent_user_binding_required');
+  });
+
   it('uses the verifier subject and preserves the admin and unscoped agent routes', async () => {
     const verifier: AgentRequestVerifier = (req) => {
       if (req.get('Authorization') !== `Bearer ${AGENT_TOKEN}`) return { ok: false };

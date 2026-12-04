@@ -499,6 +499,9 @@ export function createServer(config: ServerConfig) {
 
   const singleUserMode = config.singleUserMode === true;
   const requireBoundAgentUser = config.requireBoundAgentUser === true;
+  if (requireBoundAgentUser && !config.agentRequestVerifier) {
+    console.warn('[cred] requireBoundAgentUser is enabled without a user-bound agent verifier. Configure agentRequestVerifier before using subject-scoped agent routes.');
+  }
   if (requireBoundAgentUser) {
     console.log('[cred] User-scoped agent routes require a principal with a verified user binding');
   } else {
@@ -678,6 +681,11 @@ export function createServer(config: ServerConfig) {
   const USER_ID_REQUIRED_MESSAGE =
     'user_id is required: send the user_id of the user this call is for, or set SINGLE_USER_MODE=true on the server to act on the shared "default" user when user_id is omitted.';
 
+  const AGENT_USER_BINDING_REQUIRED = {
+    error: 'agent_user_binding_required',
+    message: 'This route requires an authenticated agent principal with a user binding',
+  } as const;
+
   /** A user_id value as given, trimmed; undefined when absent, not a string, or blank. */
   function explicitUserIdValue(value: unknown): string | undefined {
     if (typeof value !== 'string') return undefined;
@@ -714,8 +722,7 @@ export function createServer(config: ServerConfig) {
       return {
         ok: false,
         status: 403,
-        error: 'agent_user_binding_required',
-        message: 'This route requires an authenticated agent principal with a user binding',
+        ...AGENT_USER_BINDING_REQUIRED,
       };
     }
     if (input.explicit !== undefined) return { ok: true, userId: input.explicit };
@@ -8437,14 +8444,23 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
     const correlationId = crypto.randomUUID();
     try {
       const body = (req.body ?? {}) as Record<string, unknown>;
-      if (body.grant_type === CIBA_GRANT_TYPE) {
+      const grantType = body.grant_type;
+      if (grantType !== CIBA_GRANT_TYPE && grantType !== TOKEN_EXCHANGE_GRANT_TYPE) {
+        res.status(400).json({ error: 'unsupported_grant_type' });
+        return;
+      }
+      const boundUser = principalBoundUserId(req);
+      if (requireBoundAgentUser && boundUser === undefined) {
+        res.status(403).json(AGENT_USER_BINDING_REQUIRED);
+        return;
+      }
+      if (grantType === CIBA_GRANT_TYPE) {
         const pending = typeof body.auth_req_id === 'string' ? approvals.get(body.auth_req_id) : null;
         if (!pending) {
           res.status(400).json({ error: 'invalid_grant', error_description: 'Unknown auth_req_id' });
           return;
         }
-        const boundCibaUser = principalBoundUserId(req);
-        if (boundCibaUser !== undefined && boundCibaUser !== pending.subject) {
+        if (boundUser !== undefined && boundUser !== pending.subject) {
           res.status(403).json({ error: 'user_id_mismatch' });
           return;
         }
@@ -8455,10 +8471,6 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
           return;
         }
         await issueApprovedDelegation(polled.request, res);
-        return;
-      }
-      if (body.grant_type !== TOKEN_EXCHANGE_GRANT_TYPE) {
-        res.status(400).json({ error: 'unsupported_grant_type' });
         return;
       }
       if (body.subject_token_type !== DELEGATION_GRANT_TOKEN_TYPE || typeof body.subject_token !== 'string') {
@@ -8490,8 +8502,7 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
         res.status(401).json({ error: 'invalid_client', error_description: actor.message });
         return;
       }
-      const boundUserId = principalBoundUserId(req);
-      if (boundUserId !== undefined && boundUserId !== pending.userId) {
+      if (boundUser !== undefined && boundUser !== pending.userId) {
         res.status(403).json({ error: 'user_id_mismatch' });
         return;
       }

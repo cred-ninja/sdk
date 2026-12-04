@@ -6,9 +6,8 @@
   brokered use check the configured workload, user, and effective grant. (#199)
 - Require Node 22.13 or later on the Node 22 line for the private development
   workspace to match ESLint 10. Node 24 and 26 support is unchanged. (#165)
-
 - Add the opt-in `requireBoundAgentUser` server setting. User-scoped agent
-  routes outside Cred Link require an authenticated user binding when enabled.
+  routes outside Cred Link require an authenticated user binding when enabled. (#201)
 
 ## [2.2.0] - 2026-12-04
 

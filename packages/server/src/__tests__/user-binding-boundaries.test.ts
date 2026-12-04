@@ -190,7 +190,7 @@ describe('a caller bound to one user', () => {
   });
 
   it('cannot redeem a delegation grant minted for the other user', async () => {
-    const { app } = await setup();
+    const { app } = await setup({ requireBoundAgentUser: true });
     const parent = await newAgent();
     const child = await newAgent();
     await grant(app, parent, { delegatable: true, maxDelegationDepth: 2 });
@@ -218,7 +218,7 @@ describe('a caller bound to one user', () => {
 
   it('cannot redeem an approval the other user was asked for (CIBA poll)', async () => {
     const hooks: Array<Record<string, unknown>> = [];
-    const { app } = await setup({ approvalWebhookUrl: 'https://hooks.example/approvals' });
+    const { app } = await setup({ requireBoundAgentUser: true, approvalWebhookUrl: 'https://hooks.example/approvals' });
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
       hooks.push(JSON.parse(String(init?.body)));
       return new Response(null, { status: 204 });
