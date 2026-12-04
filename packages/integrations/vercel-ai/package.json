@@ -49,7 +49,7 @@
   },
   "devDependencies": {
     "@credninja/sdk": "^2.2.0",
-    "@types/node": "^26.6.7",
+    "@types/node": "^26.6.11",
     "ai": "^7.0.77",
     "fast-check": "^4.10.2",
     "typescript": "^5.3.3",
