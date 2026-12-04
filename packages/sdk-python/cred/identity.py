@@ -177,6 +177,31 @@ def _compact_json(value: dict[str, object]) -> bytes:
     return json.dumps(value, separators=(",", ":")).encode("utf-8")
 
 
+def _sign_compact_jws(
+    private_key: Ed25519PrivateKey, header: dict[str, object], claims: dict[str, object],
+) -> str:
+    signing_input = f"{_base64url_encode(_compact_json(header))}.{_base64url_encode(_compact_json(claims))}"
+    signature = private_key.sign(signing_input.encode("ascii"))
+    return f"{signing_input}.{_base64url_encode(signature)}"
+
+
+def create_actor_token(identity: DpopSigningIdentity, audience: str) -> str:
+    """Sign a fresh RFC 7523 assertion for the exchange endpoint."""
+    now = int(time.time())
+    return _sign_compact_jws(
+        Ed25519PrivateKey.from_private_bytes(identity.private_key),
+        {"alg": "EdDSA", "typ": "JWT"},
+        {
+            "iss": identity.did,
+            "sub": identity.did,
+            "aud": audience,
+            "iat": now,
+            "exp": now + 120,
+            "jti": str(uuid.uuid4()),
+        },
+    )
+
+
 def dpop_ath(handle: str) -> str:
     """``ath`` for a delegation handle: base64url SHA-256 of the handle id."""
     return _base64url_encode(hashlib.sha256(handle.encode("ascii")).digest())
@@ -246,9 +271,7 @@ def create_dpop_proof(
     if request_body is not None:
         claims["cred_req"] = dpop_request_hash(request_body)
 
-    signing_input = f"{_base64url_encode(_compact_json(header))}.{_base64url_encode(_compact_json(claims))}"
-    signature = private_key_obj.sign(signing_input.encode("ascii"))
-    return f"{signing_input}.{_base64url_encode(signature)}"
+    return _sign_compact_jws(private_key_obj, header, claims)
 
 
 def _base64url_decode(s: str) -> bytes:

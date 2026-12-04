@@ -62,7 +62,7 @@ npm run dev
 | POST | `/api/v1/delegate` | Bearer + DPoP | Primary v1 delegation endpoint. A Delegation Token is issued to the did:key in `agent_did`, which proves its key with a `DPoP` proof (see Delegation Tokens below). Returns `access_token`, `token_type: "DPoP"` and `cnf.jkt`. `"token_format": "raw"` gets `403 raw_token_disabled` unless the server runs with `CRED_ALLOW_RAW_TOKENS=true`; a service with no brokered-use path can then only be reached with that setting (`400 brokered_format_unsupported` otherwise). An agent that holds no Permission gets `403 permission_required`, and one whose access was revoked gets `403 agent_access_revoked`, see [Agent access](#agent-access) |
 | POST | `/api/v1/subdelegate` | Bearer + actor token | Sub-delegate from a verified parent receipt; the delegator's `actor_token` is always required. Always returns a brokered Delegation Token (never the raw provider token), or with `exchange: "grant"` a single-use grant, regardless of the requested `token_format` — see note below |
 | POST | `/api/v1/use` | `Authorization: DPoP <token>` + DPoP | Broker an upstream API call with a Delegation Token, with a `DPoP` proof by the key the token is bound to (no `delegation_id` in the body). Under a cumulative constraint the call is debited against the running totals first (see below) |
-| POST | `/api/v1/token` | Bearer + actor token | Sub-Delegation Exchange step 2: RFC 8693 token exchange redeeming a single-use delegation grant from `/api/v1/subdelegate` with `exchange: "grant"` |
+| POST | `/api/v1/token` | Bearer + actor token (+ DPoP when required) | Sub-Delegation Exchange step 2: RFC 8693 token exchange redeeming a single-use delegation grant from `/api/v1/subdelegate` with `exchange: "grant"` |
 | DELETE | `/api/v1/delegations/:delegationId`, `/delegation/:delegationId` | Bearer | Revoke a delegation and every delegation derived from it, see [Cascading revocation](#cascading-revocation). The second path is the one the Internet-Draft names; the id is the receipt `jti` |
 | POST | `/admin/permissions/:id/restore` | Admin | End the holds on this Permission's agent and keep its limits, see [Agent access](#agent-access) |
 | GET | `/admin/agent-holds` | Admin | List the revocations holding agents out |
@@ -192,6 +192,11 @@ npm run dev
 > `aud` = `<REDIRECT_BASE_URI>/api/v1/token`, `exp` at most `iat` + 300, a fresh `jti`). A second
 > redemption is `invalid_grant`; an actor token for another DID is `401 invalid_client` and leaves
 > the grant redeemable by the right agent.
+>
+> Current SDKs send a fresh DPoP proof for the token endpoint using the same key as the actor
+> assertion. The server verifies supplied proofs before consuming the grant. After exchange
+> clients send the proof, set `CRED_REQUIRE_EXCHANGE_DPOP=true` or `requireExchangeDpop: true`
+> to require it. A refused proof leaves the grant available for a fresh actor assertion and proof.
 
 > **Chain-Verifiable Profile.** `"token_profile": "agent_delegation"` on `/api/v1/delegate` or
 > `/api/v1/subdelegate` (optional `audience`, and `max_depth` on a root) also returns

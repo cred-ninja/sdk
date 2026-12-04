@@ -351,7 +351,8 @@ describe('Delegation Token sub-delegation', () => {
       provider: 'google', userId: 'alice', accessToken: 'ya29.refreshed',
       expiresAt: new Date(Date.now() + 3600 * 1000), scopes: ['openid', 'email'],
     });
-    const exchanged = await request(app).post('/api/v1/token').set('Authorization', `Bearer ${TEST_TOKEN}`).send({
+    const exchanged = await request(app).post('/api/v1/token').set('Authorization', `Bearer ${TEST_TOKEN}`)
+      .set('DPoP', createDpopProof(child, 'POST', `${BASE}/api/v1/token`)).send({
       grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
       subject_token: authorized.body.delegation_grant,
       subject_token_type: authorized.body.subject_token_type,
@@ -373,7 +374,8 @@ describe('Delegation Token sub-delegation', () => {
       agent_did: child.did, service: 'google', user_id: 'alice', scopes: ['openid'], exchange: 'grant',
     });
     expect(authorized.status).toBe(200);
-    const exchanged = await request(app).post('/api/v1/token').set('Authorization', `Bearer ${TEST_TOKEN}`).send({
+    const exchanged = await request(app).post('/api/v1/token').set('Authorization', `Bearer ${TEST_TOKEN}`)
+      .set('DPoP', createDpopProof(child, 'POST', `${BASE}/api/v1/token`)).send({
       grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
       subject_token: authorized.body.delegation_grant,
       subject_token_type: authorized.body.subject_token_type,

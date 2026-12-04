@@ -156,6 +156,52 @@ class TestCreateDpopProof:
 
 
 class TestClientSendsDpop:
+    @pytest.mark.parametrize("asynchronous", [False, True])
+    @respx.mock
+    def test_redeem_grant_signs_actor_token_and_dpop_with_recipient_key(self, asynchronous):
+        identity = generate_agent_identity()
+        endpoint = f"{BASE_URL}/api/v1/token"
+        route = respx.post(endpoint).mock(return_value=httpx.Response(200, json=HANDLE_RESPONSE))
+
+        async def redeem_async():
+            async with AsyncCred(agent_token=TOKEN, base_url=BASE_URL) as cred:
+                return await cred.redeem_delegation_grant("grant_fixture", agent_identity=identity)
+
+        if asynchronous:
+            result = asyncio.run(redeem_async())
+        else:
+            with Cred(agent_token=TOKEN, base_url=BASE_URL) as cred:
+                result = cred.redeem_delegation_grant("grant_fixture", agent_identity=identity)
+
+        assert result.token == DELEGATION_TOKEN
+        assert result.jkt == HANDLE_RESPONSE["cnf"]["jkt"]
+        request = route.calls[0].request
+        assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+        body = json.loads(request.read())
+        actor = body.pop("actor_token")
+        assert body == {
+            "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+            "subject_token": "grant_fixture",
+            "subject_token_type": "urn:credninja:params:oauth:token-type:delegation-grant",
+            "actor_token_type": "urn:ietf:params:oauth:token-type:jwt",
+        }
+        proof = request.headers["DPoP"]
+        actor_header, actor_claims, _ = decode_proof(actor)
+        proof_header, proof_claims, _ = decode_proof(proof)
+        assert actor_header == {"typ": "JWT", "alg": "EdDSA"}
+        assert actor_claims["iss"] == actor_claims["sub"] == identity.did
+        assert actor_claims["aud"] == endpoint
+        assert 0 < actor_claims["exp"] - actor_claims["iat"] <= 300
+        assert proof_header["typ"] == "dpop+jwt"
+        assert b64url_decode(proof_header["jwk"]["x"]) == identity.public_key
+        assert proof_claims["htm"] == "POST"
+        assert proof_claims["htu"] == endpoint
+        assert actor_claims["jti"] != proof_claims["jti"]
+        key = Ed25519PublicKey.from_public_bytes(identity.public_key)
+        for jws in (actor, proof):
+            header, claims, signature = jws.split(".")
+            key.verify(b64url_decode(signature), f"{header}.{claims}".encode("ascii"))
+
     @respx.mock
     def test_delegate_handle_sends_agent_did_and_proof(self):
         identity = generate_agent_identity()

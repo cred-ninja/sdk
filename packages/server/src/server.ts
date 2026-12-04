@@ -7740,13 +7740,14 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
    *                       URL, exp at most iat + 300, a fresh jti
    *   actor_token_type    urn:ietf:params:oauth:token-type:jwt
    *
-   * The server checks the actor token names the DID the grant names, then
-   * consumes the grant (a second redemption is `invalid_grant`), re-checks
-   * the status of every agent in the chain, and issues the child as a
-   * brokered handle with the receipt signed at authorization.
+   * The server verifies the actor token and any supplied DPoP proof against
+   * the DID in the grant before consuming it. With requireExchangeDpop, the
+   * proof is required. A second redemption is `invalid_grant`.
+   * It re-checks the status of every agent in the chain and issues the child
+   * as a brokered handle with the receipt signed at authorization.
    *
    * Auth: Bearer cred_at_<token> (the deployment's agent auth), plus the
-   * actor token above as proof of the receiving agent's key.
+   * receiving agent's actor token and a fresh DPoP header for this POST.
    */
 
   const approvals = new ApprovalStore();
@@ -8280,6 +8281,11 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
         res.status(403).json({ error: 'user_id_mismatch' });
         return;
       }
+      if ((config.requireExchangeDpop || req.headers.dpop !== undefined) && !checkDpop(req, res, {
+        agentDid: pending.agentDid,
+        path: '/api/v1/token',
+        resource: { type: 'token', id: `${pending.service}/${pending.userId}` },
+      })) return;
       const grant = delegationGrants.redeem(body.subject_token);
       if (!grant) {
         res.status(400).json({ error: 'invalid_grant', error_description: 'The delegation grant is unknown, expired, or already redeemed' });

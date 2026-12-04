@@ -10,10 +10,10 @@
  *    single-use delegation grant bound to the receiving agent's DID, the
  *    receipt, and a short expiry. No handle exists yet.
  * 2. Issuance: the receiving agent calls POST /api/v1/token, an RFC 8693
- *    token exchange with the grant as `subject_token` and an RFC 7523 JWT
- *    it signed with its own did:key as `actor_token`. The server checks the
- *    actor token names the DID the grant names, then consumes the grant
- *    (a second redemption is rejected) and issues the child.
+ *    token exchange with the grant as `subject_token`, an RFC 7523 JWT as
+ *    `actor_token`, and a DPoP header. It signs both proofs with its own
+ *    did:key. The server verifies both against the grant's DID before
+ *    consuming the grant and issuing the child.
  *
  * Grants are 256-bit random strings; the store keeps only their SHA-256.
  * Redemption is check-and-delete in one synchronous step, so two concurrent

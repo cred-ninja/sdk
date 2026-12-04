@@ -15,13 +15,14 @@ from .exceptions import (
     RateLimitException,
     ScopeCeilingException,
 )
-from .identity import DpopSigningIdentity, create_dpop_proof
+from .identity import DpopSigningIdentity, create_actor_token, create_dpop_proof
 from .wimse import RequestSigner
 from .models import BrokeredUseResult, Connection, DelegationHandleResult, DelegationResult
 
 _LOCALHOSTS = {"localhost", "127.0.0.1", "::1"}
 _PROTOCOL_VERSION_HEADER = "Cred-Protocol-Version"
 _PROTOCOL_VERSION = "0.1.0"
+_TOKEN_EXCHANGE_PATH = "/api/v1/token"
 
 
 def _parse_expires_at(raw_value: Any, expires_in: int) -> datetime:
@@ -154,6 +155,19 @@ class _CredBase:
             body["scopes"] = scopes
         headers = {"DPoP": create_dpop_proof(agent_identity, "POST", f"{self._base_url}/api/v1/delegate")}
         return body, headers
+
+    def _redeem_delegation_grant_request(
+        self, delegation_grant: str, agent_identity: DpopSigningIdentity,
+    ) -> tuple[dict[str, str], dict[str, str]]:
+        endpoint = f"{self._base_url}{_TOKEN_EXCHANGE_PATH}"
+        headers = {"DPoP": create_dpop_proof(agent_identity, "POST", endpoint)}
+        return {
+            "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+            "subject_token": delegation_grant,
+            "subject_token_type": "urn:credninja:params:oauth:token-type:delegation-grant",
+            "actor_token": create_actor_token(agent_identity, endpoint),
+            "actor_token_type": "urn:ietf:params:oauth:token-type:jwt",
+        }, headers
 
     def _use_request(
         self,
@@ -389,6 +403,14 @@ class Cred(_CredBase):
         data = self._request_json("POST", "/api/v1/delegate", body, headers)
         return self._build_delegation_handle_result(data)
 
+    def redeem_delegation_grant(
+        self, delegation_grant: str, *, agent_identity: DpopSigningIdentity,
+    ) -> DelegationHandleResult:
+        """Redeem a single-use delegation grant with the receiving agent's key."""
+        body, headers = self._redeem_delegation_grant_request(delegation_grant, agent_identity)
+        data = self._request_json("POST", _TOKEN_EXCHANGE_PATH, body, headers)
+        return self._build_delegation_handle_result(data)
+
     def use(
         self,
         token: str,
@@ -536,6 +558,14 @@ class AsyncCred(_CredBase):
             service, user_id, app_client_id, scopes, agent_did, agent_identity,
         )
         data = await self._request_json("POST", "/api/v1/delegate", body, headers)
+        return self._build_delegation_handle_result(data)
+
+    async def redeem_delegation_grant(
+        self, delegation_grant: str, *, agent_identity: DpopSigningIdentity,
+    ) -> DelegationHandleResult:
+        """Redeem a single-use delegation grant with the receiving agent's key."""
+        body, headers = self._redeem_delegation_grant_request(delegation_grant, agent_identity)
+        data = await self._request_json("POST", _TOKEN_EXCHANGE_PATH, body, headers)
         return self._build_delegation_handle_result(data)
 
     async def use(

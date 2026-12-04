@@ -18,6 +18,7 @@ import {
   verifyAgentDelegationChain,
   type KnownDelegationConstraint,
 } from '@credninja/attenuation';
+import { createDpopProof } from '@credninja/sdk';
 import { createServer } from '../server.js';
 import type { ServerConfig } from '../config.js';
 import { newAgent, delegateAs, exerciseAs, type AgentIdentity } from './token-helpers.js';
@@ -147,8 +148,15 @@ function use(app: Parameters<typeof request>[0], agent: Agent, token: string, qu
   }, { base: BASE });
 }
 
-function exchange(app: Parameters<typeof request>[0], grant: string, actor: string) {
-  return request(app).post('/api/v1/token').set('Authorization', `Bearer ${TEST_TOKEN}`).type('form').send({
+function exchange(
+  app: Parameters<typeof request>[0],
+  grant: string,
+  actor: string,
+  proof: string | null = createDpopProof(CHILD, 'POST', `${BASE}/api/v1/token`),
+) {
+  const req = request(app).post('/api/v1/token').set('Authorization', `Bearer ${TEST_TOKEN}`).type('form');
+  if (proof !== null) req.set('DPoP', proof);
+  return req.send({
     grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
     subject_token: grant,
     subject_token_type: 'urn:credninja:params:oauth:token-type:delegation-grant',
@@ -472,8 +480,8 @@ describe('child exercise ceilings', () => {
 });
 
 describe('Sub-Delegation Exchange', () => {
-  async function grantFor(agent: Agent) {
-    const { app, vault } = await setup();
+  async function grantFor(agent: Agent, overrides?: Partial<ServerConfig>) {
+    const { app, vault } = await setup(overrides);
     const root = await delegateRoot(app);
     const res = await subdelegate(app, root.body.receipt, agent, { exchange: 'grant' });
     expect(res.status).toBe(200);
@@ -516,6 +524,46 @@ describe('Sub-Delegation Exchange', () => {
     const wrongDid = await exchange(app, res.body.delegation_grant, actorToken(SIBLING));
     expect(wrongDid.status).toBe(401);
     expect((await exchange(app, res.body.delegation_grant, actorToken(CHILD))).status).toBe(200);
+  });
+
+  it.each([
+    { label: 'missing', proof: () => null },
+    { label: 'signed by another key', proof: () => createDpopProof(SIBLING, 'POST', `${BASE}/api/v1/token`) },
+    { label: 'for another endpoint', proof: () => createDpopProof(CHILD, 'POST', `${BASE}/api/v1/delegate`) },
+    { label: 'for another method', proof: () => createDpopProof(CHILD, 'GET', `${BASE}/api/v1/token`) },
+  ])('rejects a DPoP proof that is $label without consuming the grant', async ({ proof }) => {
+    const { app, res } = await grantFor(CHILD, { requireExchangeDpop: true });
+    const grant = res.body.delegation_grant;
+    const denied = await exchange(app, grant, actorToken(CHILD), proof());
+    expect(denied.status).toBe(401);
+    expect(denied.body).toMatchObject({ error: 'invalid_dpop_proof' });
+    expect(denied.body.access_token).toBeUndefined();
+    expect(denied.headers['www-authenticate']).toMatch(/^DPoP error="invalid_dpop_proof"/);
+    expect((await exchange(app, grant, actorToken(CHILD))).status).toBe(200);
+  });
+
+  it('honors legacy actor-only exchange by default and verifies proofs that clients send', async () => {
+    const { app, res } = await grantFor(CHILD);
+    const grant = res.body.delegation_grant;
+    const unrelatedProof = createDpopProof(SIBLING, 'POST', `${BASE}/api/v1/token`);
+    expect((await exchange(app, grant, actorToken(CHILD), unrelatedProof)).body.error).toBe('invalid_dpop_proof');
+    expect((await exchange(app, grant, actorToken(CHILD), null)).status).toBe(200);
+  });
+
+  it('rejects a used DPoP proof with a fresh actor token and leaves the new grant redeemable', async () => {
+    const { app, res } = await grantFor(CHILD);
+    const proof = createDpopProof(CHILD, 'POST', `${BASE}/api/v1/token`);
+    expect((await exchange(app, res.body.delegation_grant, actorToken(CHILD), proof)).status).toBe(200);
+
+    const root = await delegateRoot(app);
+    const second = await subdelegate(app, root.body.receipt, CHILD, { exchange: 'grant' });
+    expect(second.status).toBe(200);
+    const grant = second.body.delegation_grant;
+    const denied = await exchange(app, grant, actorToken(CHILD), proof);
+    expect(denied.status).toBe(401);
+    expect(denied.body).toMatchObject({ error: 'invalid_dpop_proof', message: 'DPoP proof jti was already used' });
+    expect(denied.body.access_token).toBeUndefined();
+    expect((await exchange(app, grant, actorToken(CHILD))).status).toBe(200);
   });
 
   it('rejects a replayed, over-long, or wrongly addressed actor token', async () => {
