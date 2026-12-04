@@ -13,6 +13,7 @@ import type { KeyObject } from 'node:crypto';
 import type { JwsSigner, JwsVerificationKey } from '@credninja/attenuation';
 import type { ExternalIdentitySource, ExternalIdentityMapping } from './identity/types.js';
 import type { TxnTokenTrust } from './identity/txn-token.js';
+import { isCibaSigningAlgorithm, type ExternalCibaProvider } from './ciba.js';
 
 export interface ProviderConfig {
   slug: BuiltinAdapterSlug;
@@ -118,12 +119,7 @@ export interface ServerConfig {
   consentRetentionDays?: number;
 
   approvalWebhookUrl?: string;
-  cibaProvider?: {
-    backchannelAuthenticationEndpoint: string;
-    tokenEndpoint: string;
-    clientId: string;
-    clientSecret: string;
-  };
+  cibaProvider?: ExternalCibaProvider;
   cibaConsentTtlSeconds?: number;
 
   allowRawTokens?: boolean;
@@ -291,10 +287,16 @@ export function loadConfig(): ServerConfig {
     tokenEndpoint: process.env.CRED_CIBA_TOKEN_ENDPOINT?.trim() ?? '',
     clientId: process.env.CRED_CIBA_CLIENT_ID?.trim() ?? '',
     clientSecret: process.env.CRED_CIBA_CLIENT_SECRET ?? '',
+    issuer: process.env.CRED_CIBA_ISSUER?.trim() ?? '',
+    jwksUri: process.env.CRED_CIBA_JWKS_URI?.trim() ?? '',
   };
+  const cibaSigningAlgorithm = process.env.CRED_CIBA_ID_TOKEN_SIGNING_ALG?.trim() || undefined;
   const cibaSet = Object.values(cibaEnv).filter((v) => v !== '').length;
-  if (cibaSet > 0 && cibaSet < 4) {
-    throw new Error('CRED_CIBA_BACKCHANNEL_ENDPOINT, CRED_CIBA_TOKEN_ENDPOINT, CRED_CIBA_CLIENT_ID and CRED_CIBA_CLIENT_SECRET must be set together');
+  if ((cibaSet > 0 || cibaSigningAlgorithm) && cibaSet !== 6) {
+    throw new Error('CRED_CIBA_BACKCHANNEL_ENDPOINT, CRED_CIBA_TOKEN_ENDPOINT, CRED_CIBA_CLIENT_ID, CRED_CIBA_CLIENT_SECRET, CRED_CIBA_ISSUER and CRED_CIBA_JWKS_URI must be set together');
+  }
+  if (cibaSigningAlgorithm !== undefined && !isCibaSigningAlgorithm(cibaSigningAlgorithm)) {
+    throw new Error('CRED_CIBA_ID_TOKEN_SIGNING_ALG must be RS256, PS256, or ES256');
   }
   if ((process.env.CRED_REQUIRE_DPOP ?? '').trim() !== '') {
     console.warn('[cred] CRED_REQUIRE_DPOP is ignored: every delegation, Cred Link\'s included, is a Delegation Token bound to the agent\'s key (DPoP). Remove the setting.');
@@ -353,7 +355,7 @@ export function loadConfig(): ServerConfig {
     ...(consentRetentionDays !== undefined ? { consentRetentionDays } : {}),
     ...(cibaConsentTtlSeconds !== undefined ? { cibaConsentTtlSeconds } : {}),
     ...(process.env.CRED_APPROVAL_WEBHOOK_URL?.trim() ? { approvalWebhookUrl: process.env.CRED_APPROVAL_WEBHOOK_URL.trim() } : {}),
-    ...(cibaSet === 4 ? { cibaProvider: cibaEnv } : {}),
+    ...(cibaSet === 6 ? { cibaProvider: { ...cibaEnv, ...(cibaSigningAlgorithm ? { idTokenSigningAlg: cibaSigningAlgorithm } : {}) } } : {}),
     ...(allowRawTokens !== undefined ? { allowRawTokens } : {}),
     ...(allowAgentsWithoutPermission !== undefined ? { allowAgentsWithoutPermission } : {}),
     ...(allowRedelegationAfterRevocation !== undefined ? { allowRedelegationAfterRevocation } : {}),

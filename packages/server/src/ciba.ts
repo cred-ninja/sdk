@@ -11,6 +11,7 @@
  * Provider's own CIBA endpoint. Requests are held in this process.
  */
 import crypto from 'crypto';
+import { createRemoteJWKSet, customFetch, jwtVerify } from 'jose';
 import type { PermissionApprover } from '@credninja/vault';
 
 export const CIBA_GRANT_TYPE = 'urn:openid:params:grant-type:ciba';
@@ -240,6 +241,9 @@ export class ApprovalStore {
 
 /** How long one call to an external provider may take. */
 const PROVIDER_TIMEOUT_MS = 10_000;
+const ID_TOKEN_IAT_SKEW_SECONDS = 30;
+
+export type CibaSigningAlgorithm = 'RS256' | 'PS256' | 'ES256';
 
 /** An external OpenID Provider's CIBA endpoints, used to ask the subject. */
 export interface ExternalCibaProvider {
@@ -247,49 +251,106 @@ export interface ExternalCibaProvider {
   tokenEndpoint: string;
   clientId: string;
   clientSecret: string;
+  issuer: string;
+  jwksUri: string;
+  idTokenSigningAlg?: CibaSigningAlgorithm;
+}
+
+export function isCibaSigningAlgorithm(value: unknown): value is CibaSigningAlgorithm {
+  return value === 'RS256' || value === 'PS256' || value === 'ES256';
+}
+
+function providerUrl(value: string, field: string): URL {
+  const url = URL.parse(value);
+  const loopback = url && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (!url || (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback))
+    || url.username || url.password || url.hash) {
+    throw new Error(`External CIBA ${field} must be an HTTPS URL (HTTP is allowed on loopback)`);
+  }
+  return url;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 /**
- * Ask the subject through an external OpenID Provider (CIBA poll mode, as
- * its client): start the request, then poll until it decides. Resolves to
- * the decision; the caller records it.
+ * Ask the subject through the configured OpenID Provider in CIBA poll mode.
+ * Share the provider's JWKS cache across approvals.
  */
-export async function askExternalProvider(
+export function createExternalCibaClient(
   provider: ExternalCibaProvider,
-  request: Pick<ApprovalRequest, 'subject' | 'bindingMessage' | 'expiresAt'>,
   opts: { fetchImpl?: typeof fetch; sleep?: (ms: number) => Promise<void> } = {},
-): Promise<'approve' | 'deny' | 'expired'> {
+) {
+  const backchannel = providerUrl(provider.backchannelAuthenticationEndpoint, 'backchannelAuthenticationEndpoint');
+  const tokenEndpoint = providerUrl(provider.tokenEndpoint, 'tokenEndpoint');
+  const issuer = provider.issuer;
+  if (providerUrl(issuer, 'issuer').search) throw new Error('External CIBA issuer cannot contain a query');
+  const audience = provider.clientId;
+  if (!audience || !provider.clientSecret) throw new Error('External CIBA client credentials are required');
+  const algorithm = provider.idTokenSigningAlg ?? 'RS256';
+  if (!isCibaSigningAlgorithm(algorithm)) throw new Error('Invalid external CIBA ID token signing algorithm');
+  const keys = createRemoteJWKSet(providerUrl(provider.jwksUri, 'jwksUri'), {
+    timeoutDuration: PROVIDER_TIMEOUT_MS,
+    ...(opts.fetchImpl ? { [customFetch]: opts.fetchImpl } : {}),
+  });
   const doFetch = opts.fetchImpl ?? fetch;
   const sleep = opts.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
-  const auth = `Basic ${Buffer.from(`${encodeURIComponent(provider.clientId)}:${encodeURIComponent(provider.clientSecret)}`).toString('base64')}`;
-  const form = (fields: Record<string, string>) => new URLSearchParams(fields).toString();
-  const started = await doFetch(provider.backchannelAuthenticationEndpoint, {
+  const auth = `Basic ${Buffer.from(`${encodeURIComponent(audience)}:${encodeURIComponent(provider.clientSecret)}`).toString('base64')}`;
+  const post = (url: URL, fields: Record<string, string>) => doFetch(url, {
     method: 'POST',
+    redirect: 'error',
     signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
     headers: { Authorization: auth, 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: form({
+    body: new URLSearchParams(fields),
+  });
+
+  return async function askExternalProvider(
+    request: Pick<ApprovalRequest, 'subject' | 'bindingMessage' | 'createdAt' | 'expiresAt'>,
+  ): Promise<'approve' | 'deny' | 'expired'> {
+    const started = await post(backchannel, {
       scope: 'openid',
       login_hint: request.subject,
       ...(request.bindingMessage ? { binding_message: request.bindingMessage } : {}),
-    }),
-  });
-  if (!started.ok) return 'deny';
-  const { auth_req_id: authReqId, interval } = await started.json() as { auth_req_id?: string; interval?: number };
-  if (typeof authReqId !== 'string') return 'deny';
-  let wait = Math.max(1, typeof interval === 'number' ? interval : DEFAULT_CIBA_INTERVAL_SECONDS);
-  while (Date.now() < request.expiresAt) {
-    await sleep(wait * 1000);
-    const polled = await doFetch(provider.tokenEndpoint, {
-      method: 'POST',
-      signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
-      headers: { Authorization: auth, 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: form({ grant_type: CIBA_GRANT_TYPE, auth_req_id: authReqId }),
     });
-    if (polled.ok) return 'approve';
-    const { error } = await polled.json().catch(() => ({})) as { error?: string };
-    if (error === 'authorization_pending') continue;
-    if (error === 'slow_down') { wait += 5; continue; }
-    return error === 'expired_token' ? 'expired' : 'deny';
-  }
-  return 'expired';
+    if (!started.ok) return 'deny';
+    const acknowledgment: unknown = await started.json();
+    if (!isRecord(acknowledgment) || typeof acknowledgment.auth_req_id !== 'string' || !acknowledgment.auth_req_id) return 'deny';
+    const { auth_req_id: authReqId, interval } = acknowledgment;
+    let wait = typeof interval === 'number' && Number.isSafeInteger(interval) && interval > 0
+      ? interval : DEFAULT_CIBA_INTERVAL_SECONDS;
+    while (Date.now() + wait * 1000 < request.expiresAt) {
+      await sleep(wait * 1000);
+      if (Date.now() >= request.expiresAt) return 'expired';
+      const polled = await post(tokenEndpoint, { grant_type: CIBA_GRANT_TYPE, auth_req_id: authReqId });
+      const reply: unknown = await polled.json().catch(() => null);
+      if (polled.ok) {
+        if (!isRecord(reply) || typeof reply.id_token !== 'string' || reply.id_token.length > 16_384) {
+          throw new Error('External CIBA ID token is missing or invalid');
+        }
+        const { payload } = await jwtVerify(reply.id_token, keys, {
+          algorithms: [algorithm],
+          issuer,
+          audience,
+          subject: request.subject,
+          requiredClaims: ['iat', 'exp'],
+        });
+        const aud = Array.isArray(payload.aud) && payload.aud.length === 1 ? payload.aud[0] : payload.aud;
+        const now = Math.floor(Date.now() / 1000);
+        const oldestIssuedAt = Math.floor(request.createdAt / 1000) - ID_TOKEN_IAT_SKEW_SECONDS;
+        if (aud !== audience || (payload.azp !== undefined && payload.azp !== audience)
+          || typeof payload.iat !== 'number' || !Number.isSafeInteger(payload.iat)
+          || payload.iat < oldestIssuedAt || payload.iat > now + ID_TOKEN_IAT_SKEW_SECONDS
+          || typeof payload.exp !== 'number' || !Number.isSafeInteger(payload.exp) || payload.exp <= payload.iat) {
+          throw new Error('External CIBA ID token claims are invalid');
+        }
+        return Date.now() < request.expiresAt ? 'approve' : 'expired';
+      }
+      const error = isRecord(reply) ? reply.error : undefined;
+      if (error === 'authorization_pending') continue;
+      if (error === 'slow_down') { wait += 5; continue; }
+      return error === 'expired_token' ? 'expired' : 'deny';
+    }
+    return 'expired';
+  };
 }

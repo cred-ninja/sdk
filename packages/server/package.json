@@ -48,7 +48,8 @@
     "@types/express": "^5.0.5",
     "better-sqlite3": "^13.2.0",
     "express": "^5.2.1",
-    "express-rate-limit": "^8.7.5"
+    "express-rate-limit": "^8.7.5",
+    "jose": "^6.2.12"
   },
   "devDependencies": {
     "@types/node": "^26.6.7",
