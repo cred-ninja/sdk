@@ -4,6 +4,7 @@ import { createJtiReplayCache } from './delegation-grants.js';
 const NONCE_LIFETIME_SECONDS = 60;
 
 interface UseNonceBinding {
+  path: '/api/v1/use' | '/exercise';
   ath: string;
   requestHash: string;
 }
@@ -13,8 +14,8 @@ export function createUseDpopNonce() {
   const key = randomBytes(32);
   const spent = createJtiReplayCache();
 
-  function mac(value: string, { ath, requestHash }: UseNonceBinding): string {
-    return createHmac('sha256', key).update(`${value}.${ath}.${requestHash}`).digest('base64url');
+  function mac(value: string, { path, ath, requestHash }: UseNonceBinding): string {
+    return createHmac('sha256', key).update(`${value}.${path}.${ath}.${requestHash}`).digest('base64url');
   }
 
   return {

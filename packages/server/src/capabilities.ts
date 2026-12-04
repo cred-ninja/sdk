@@ -49,12 +49,21 @@ const DRIVE_WRITE = ['drive', 'drive.file'];
 const GH = 'https://api.github.com';
 const DRIVE = 'https://www.googleapis.com/drive/v3';
 
+const GITHUB_ISSUE_GET = {
+  name: 'github.issues.get',
+  provider: 'github',
+  method: 'GET',
+  url: `${GH}/repos/{owner}/{repo}/issues/{number}`,
+  scopes: GITHUB_REPO_READ_SCOPES,
+  resource: REPO,
+} satisfies CatalogueOperation & { method: 'GET' };
+
 export const OPERATION_CATALOGUE: readonly CatalogueOperation[] = [
   { name: 'github.user.get', provider: 'github', method: 'GET', url: `${GH}/user`, scopes: ['read:user', 'user'] },
   { name: 'github.repos.get', provider: 'github', method: 'GET', url: `${GH}/repos/{owner}/{repo}`, scopes: GITHUB_REPO_READ_SCOPES, resource: REPO },
   { name: 'github.contents.get', provider: 'github', method: 'GET', url: `${GH}/repos/{owner}/{repo}/contents/{path+}`, scopes: GITHUB_REPO_READ_SCOPES, resource: REPO },
   { name: 'github.issues.list', provider: 'github', method: 'GET', url: `${GH}/repos/{owner}/{repo}/issues`, scopes: GITHUB_REPO_READ_SCOPES, resource: REPO, page: { param: 'per_page', max: 100 } },
-  { name: 'github.issues.get', provider: 'github', method: 'GET', url: `${GH}/repos/{owner}/{repo}/issues/{number}`, scopes: GITHUB_REPO_READ_SCOPES, resource: REPO },
+  GITHUB_ISSUE_GET,
   { name: 'github.issues.create', provider: 'github', method: 'POST', url: `${GH}/repos/{owner}/{repo}/issues`, scopes: GITHUB_REPO_SCOPES, resource: REPO },
   { name: 'github.issues.comment', provider: 'github', method: 'POST', url: `${GH}/repos/{owner}/{repo}/issues/{number}/comments`, scopes: GITHUB_REPO_SCOPES, resource: REPO },
   { name: 'github.pulls.list', provider: 'github', method: 'GET', url: `${GH}/repos/{owner}/{repo}/pulls`, scopes: GITHUB_REPO_READ_SCOPES, resource: REPO, page: { param: 'per_page', max: 100 } },
@@ -69,6 +78,30 @@ const BY_NAME = new Map(OPERATION_CATALOGUE.map((op) => [op.name, op]));
 
 export function catalogueOperation(name: string): CatalogueOperation | undefined {
   return BY_NAME.get(name);
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Resolve the supported typed exercise using the same template as capability matching. */
+export function resolveOperationExercise(input: unknown): Pick<CatalogueOperation, 'provider' | 'method' | 'url'> | null {
+  if (!isObject(input) || Object.keys(input).length !== 3) return null;
+  const { operation, resource, parameters } = input;
+  if (operation !== GITHUB_ISSUE_GET.name || !isObject(resource) || !isObject(parameters)
+    || Object.keys(resource).length !== 2 || Object.keys(parameters).length !== 1) return null;
+  const { owner, repo } = resource;
+  const { number } = parameters;
+  if (typeof owner !== 'string' || !/^[A-Za-z0-9-]{1,39}$/.test(owner)
+    || typeof repo !== 'string' || !/^[A-Za-z0-9._-]{1,100}$/.test(repo) || repo === '.' || repo === '..'
+    || typeof number !== 'number' || !Number.isSafeInteger(number) || number < 1) return null;
+
+  const { provider, method, url } = GITHUB_ISSUE_GET;
+  return {
+    provider,
+    method,
+    url: url.replace('{owner}', owner).replace('{repo}', repo).replace('{number}', String(number)),
+  };
 }
 
 /** Whether `granted` (a delegation's scopes) makes the catalogue operation available. */

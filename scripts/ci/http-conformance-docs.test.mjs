@@ -40,7 +40,12 @@ test('HTTP conformance source links point to the named evidence', () => {
 test('the matrix names registered SDK routes', () => {
   const source = readFileSync(new URL('../../packages/server/src/server.ts', import.meta.url), 'utf8');
   const registered = new Set();
-  for (const [, method, paths] of source.matchAll(/^\s*app\.(get|post|delete)\(\s*(\[[^\]]+\]|'[^']+')\s*,/gm)) {
+  const registrations = /^\s*app\.(get|post|delete)\(\s*(\[[^\]]+\]|'[^']+'|\/\^(?:\\\/|[a-z0-9-])+\$\/)\s*,/gm;
+  for (const [, method, paths] of source.matchAll(registrations)) {
+    if (paths.startsWith('/^')) {
+      registered.add(method.toUpperCase() + ' ' + paths.slice(2, -2).replaceAll('\\/', '/'));
+      continue;
+    }
     for (const [, path] of paths.matchAll(/'([^']+)'/g)) {
       registered.add(`${method.toUpperCase()} ${path}`);
     }

@@ -22,7 +22,7 @@ const code = (d: ReturnType<typeof decideTxnToken>) => (d.ok ? 'ok' : d.code);
 
 describe('isCredentialRoute', () => {
   it('names the credential routes, ignoring case, query and trailing slash', () => {
-    for (const p of ['/api/v1/delegate', '/api/v1/use/', '/API/V1/SUBDELEGATE?x=1', '/api/v1/token', '/bc-authorize', '/api/token/google']) {
+    for (const p of ['/api/v1/delegate', '/api/v1/use/', '/exercise', '/API/V1/SUBDELEGATE?x=1', '/api/v1/token', '/bc-authorize', '/api/token/google']) {
       expect(isCredentialRoute(p)).toBe(true);
     }
     for (const p of ['/api/v1/connections', '/api/v1/audit', '/api/v1/delegations/x/revoke']) expect(isCredentialRoute(p)).toBe(false);

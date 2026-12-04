@@ -13,7 +13,7 @@ import { validateWorkloadIdentifier } from './wimse.js';
 export function isCredentialRoute(path: string): boolean {
   const p = path.split('?')[0].replace(/\/+$/, '').toLowerCase();
   return p === '/api/v1/delegate' || p === '/api/v1/subdelegate' || p === '/api/v1/token' || p === '/bc-authorize'
-    || p === '/api/v1/use' || p.startsWith('/api/token/');
+    || p === '/api/v1/use' || p === '/exercise' || p.startsWith('/api/token/');
 }
 
 /** The trust domain configuration whose Txn-Tokens `agentDid` must present, if any. */
