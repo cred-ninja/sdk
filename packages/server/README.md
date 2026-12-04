@@ -303,6 +303,16 @@ This decides whether the broker forwards a call, not what the provider allows: a
 token still needs the scope at the provider. The URL allowlist and Google API
 family check still apply in front of it.
 
+An `authorization_details` entry can set `expires` to a UTC RFC 3339 timestamp
+ending in `Z`, with up to three fractional-second digits. Cred stops accepting
+calls under that capability at the deadline. The token and stored credential
+lifetimes still bound the call. A different matching capability can still
+authorize the operation until its own deadline. The deadline applies when Cred
+dispatches a call. An admitted call can finish after that time. A child capability
+inherits the latest deadline among parent entries that cover its requested
+operations and resources when it omits `expires`. An explicit child deadline
+cannot extend that authority.
+
 ## Audit attribution
 
 Each `/api/v1/use` event names its agent as `actor.id` (the did:key, then the

@@ -69,6 +69,31 @@ describe('capabilities at issuance', () => {
     expect(claimsOf(res.body.access_token).authorization_details).toEqual(fileOnly('abc'));
   });
 
+  it('carries a UTC capability deadline and rejects invalid deadlines', async () => {
+    const agent = await newAgent();
+    const app = await setup();
+    const expires = new Date(Date.now() + 60_000).toISOString();
+    for (const value of [
+      expires,
+      '2026-02-30T00:00:00Z',
+      '2030-01-01T24:00:00Z',
+      '2030-01-01T00:00:00+01:00',
+      '2030-01-01T00:00:00.1234Z',
+      2_000_000_000,
+    ]) {
+      const details = [{ ...fileOnly('abc')[0], expires: value }];
+      const res = await delegateAs(app, agent, { service: 'google', user_id: 'alice', scopes: [DRIVE], authorization_details: details }, { bearer: TOKEN, base: BASE });
+      if (value === expires) {
+        expect(res.status).toBe(200);
+        expect(claimsOf(res.body.access_token).authorization_details).toEqual(details);
+      } else {
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe('invalid_authorization_details');
+        expect(res.body.access_token).toBeUndefined();
+      }
+    }
+  });
+
   it('refuses an unknown operation or an unsupported resource kind', async () => {
     const agent = await newAgent();
     const app = await setup();
@@ -84,6 +109,21 @@ describe('capabilities at issuance', () => {
 });
 
 describe('capabilities at exercise', () => {
+  it('refuses an expired capability on a live delegation token', async () => {
+    const agent = await newAgent();
+    const app = await setup();
+    const expired = { ...fileOnly('abc')[0], expires: new Date(Date.now() - 1000).toISOString() };
+    const delegated = await delegateAs(app, agent, {
+      service: 'google', user_id: 'alice', scopes: [DRIVE], authorization_details: [expired, ...fileOnly('xyz')],
+    }, { bearer: TOKEN, base: BASE });
+    expect(delegated.status).toBe(200);
+    const token = delegated.body.access_token;
+    expect(claimsOf(token).exp * 1000).toBeGreaterThan(Date.now());
+    const response = await exerciseAs(app, agent, token, { url: FILE_URL('abc'), method: 'GET' }, { base: BASE });
+    expect(response.status).toBe(403);
+    expect(response.body.error).toBe('capability_denied');
+  });
+
   it('allows the named operation on the named file only', async () => {
     const agent = await newAgent();
     const app = await setup();
@@ -141,6 +181,35 @@ describe('capabilities across sub-delegation', () => {
     expect(claimsOf(sub.body.access_token).authorization_details).toEqual(fileOnly('abc'));
     mockUpstream();
     expect((await exerciseAs(app, child, sub.body.access_token, { url: FILE_URL('xyz'), method: 'GET' }, { base: BASE })).status).toBe(403);
+  });
+
+  it('inherits an omitted deadline and refuses a later deadline through multiple hops', async () => {
+    const [root, child, grandchild] = await Promise.all([newAgent(), newAgent(), newAgent()]);
+    const app = await setup([child, grandchild]);
+    const base = fileOnly('abc')[0];
+    const now = Date.now();
+    const expires = new Date(now + 60_000).toISOString();
+    const ancestor = await delegateAs(app, root, {
+      service: 'google', user_id: 'alice', scopes: [DRIVE], authorization_details: [
+        { ...base, expires },
+        { ...base, expires: new Date(now + 30_000).toISOString() },
+        { ...fileOnly('xyz')[0], expires: new Date(now + 90_000).toISOString() },
+      ],
+    }, { bearer: TOKEN, base: BASE });
+    expect(ancestor.status).toBe(200);
+    const inherited = await subdelegate(app, ancestor.body.receipt, root, child, { authorization_details: [base] });
+    expect(inherited.status).toBe(200);
+    expect(claimsOf(inherited.body.access_token).authorization_details).toEqual([{ ...base, expires }]);
+
+    const later = new Date(Date.parse(expires) + 1000).toISOString();
+    const widened = await subdelegate(app, inherited.body.receipt, child, grandchild, { authorization_details: [{ ...base, expires: later }] });
+    expect(widened.status).toBe(403);
+    expect(widened.body.error).toBe('capability_escalation_denied');
+
+    const earlier = new Date(Date.parse(expires) - 1000).toISOString();
+    const narrowed = await subdelegate(app, inherited.body.receipt, child, grandchild, { authorization_details: [{ ...base, expires: earlier }] });
+    expect(narrowed.status).toBe(200);
+    expect(claimsOf(narrowed.body.access_token).authorization_details).toEqual([{ ...base, expires: earlier }]);
   });
 
   it('refuses a destination prefix that only extends its parent\'s mid-segment', async () => {
