@@ -4949,6 +4949,14 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     }
   }
 
+  function markLegacyTokenRouteDeprecated(_req: Request, res: Response, next: NextFunction): void {
+    res.setHeader('Deprecation', `@${Date.UTC(2026, 11, 3) / 1000}`);
+    res.links({
+      deprecation: 'https://github.com/cred-ninja/sdk/blob/main/packages/server/README.md#legacy-token-routes',
+    });
+    next();
+  }
+
   /**
    * GET /api/token/:provider — Delegation endpoint (agent-facing)
    *
@@ -5068,7 +5076,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     subdelegateRouteHandlers.push(attachParentReceiptClaimsForGuard, assignProviderFromBody, guardMiddleware);
   }
 
-  app.get('/api/token/:provider', ...tokenRouteHandlers, async (req: Request, res: Response) => {
+  app.get('/api/token/:provider', markLegacyTokenRouteDeprecated, ...tokenRouteHandlers, async (req: Request, res: Response) => {
     try {
       const slug = routeParam(req.params.provider);
       if (!slug) {
@@ -8400,7 +8408,7 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
    * Deletes the provider's tokens from the vault.
    * Auth: Bearer cred_at_<token>
    */
-  app.delete('/api/token/:provider', revokeRateLimiter, requireAgentAuth, verifyWebBotAuth, async (req: Request, res: Response) => {
+  app.delete('/api/token/:provider', markLegacyTokenRouteDeprecated, revokeRateLimiter, requireAgentAuth, verifyWebBotAuth, async (req: Request, res: Response) => {
     try {
       const slug = routeParam(req.params.provider);
       if (!slug) {

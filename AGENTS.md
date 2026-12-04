@@ -184,8 +184,8 @@ back to `default` on its own.
 | POST | `/connect/:provider/start` | Admin | JSON `{ user_id, scopes }`: mint a single-use connect request, answers `{ url }` |
 | DELETE | `/connect/:provider` | Admin | Disconnect a provider connection |
 | GET | `/connect/:provider/callback` | None | OAuth callback |
-| GET | `/api/token/:provider` | Bearer | Compatibility delegation route |
-| DELETE | `/api/token/:provider` | Bearer | Revoke stored credentials (compatibility route) |
+| GET | `/api/token/:provider` | Bearer | Deprecated raw-token route. Use `POST /api/v1/delegate` with brokered exercise |
+| DELETE | `/api/token/:provider` | Bearer | Deprecated connection revocation. Use `DELETE /api/v1/connections/:provider` |
 | GET | `/api/v1/providers` | Bearer | List configured provider slugs |
 | GET | `/api/v1/connections` | Bearer | List stored connections |
 | DELETE | `/api/v1/connections/:provider` | Bearer | Revoke a stored connection |

@@ -73,8 +73,8 @@ npm run dev
 | POST | `/api/v1/web-bot-auth/keys` | Bearer | Register or import a Web Bot Auth public key |
 | POST | `/api/v1/web-bot-auth/keys/:agentId/rotate` | Bearer + verified identity | Rotate a registered Web Bot Auth key — see [Security](#security) |
 | POST | `/api/v1/agents/:agentId/revoke-all` | Bearer + verified identity | Revoke a stored agent record — see [Security](#security) |
-| GET | `/api/token/:provider` | Bearer | Compatibility delegation route |
-| DELETE | `/api/token/:provider` | Bearer | Revoke stored credentials |
+| GET | `/api/token/:provider` | Bearer | Deprecated raw-token route. See [Legacy token routes](#legacy-token-routes) |
+| DELETE | `/api/token/:provider` | Bearer | Deprecated connection revocation. Use `DELETE /api/v1/connections/:provider` |
 | POST | `/admin/link/clients` | Admin | Register a Cred Link client, see [Cred Link](#cred-link-phase-1) |
 | GET | `/admin/link/clients` | Admin | List Cred Link clients |
 | POST | `/admin/link/clients/:client_id/disable` | Admin | Disable a Cred Link client (its connections stop working) |
@@ -201,6 +201,19 @@ npm run dev
 > root first, as `agent_delegation_chain`. The agent must be an Ed25519 or P-256 did:key so the
 > token can carry `cnf`. The receipt records the token's `jti` and the scope mapping
 > (`chain_profile`).
+
+### Legacy token routes
+
+Both methods on `/api/token/:provider` are deprecated as of December 3, 2026.
+Their responses include the [Deprecation header](https://www.rfc-editor.org/rfc/rfc9745.html)
+and link here. A removal date has yet to be set.
+
+- For agent access, request a brokered delegation using `POST /api/v1/delegate`.
+  Use the returned Delegation Token with `POST /api/v1/use`. Clients that consume
+  the raw provider token must migrate their provider calls to the broker.
+  The legacy GET still requires the existing `CRED_ALLOW_RAW_TOKENS` opt-in.
+- For connection revocation, use `DELETE /api/v1/connections/:provider` with
+  the same provider and user selection.
 
 ## Operation enforcement
 
