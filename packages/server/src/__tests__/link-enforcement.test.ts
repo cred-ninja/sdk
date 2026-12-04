@@ -5,6 +5,7 @@ import { createDpopProof } from '@credninja/sdk';
 import { CredGuard, clientGrantPolicy } from '@credninja/guard';
 import type { CredPolicy, GuardContext } from '@credninja/guard';
 import { LINK_OPAQUE_FAILURE_BODY } from '@credninja/protocol';
+import { createActorToken } from '@credninja/sdk';
 import { createServer } from '../server.js';
 import {
   ADMIN_TOKEN,
@@ -66,6 +67,21 @@ describe('Link delegation enforcement without a Guard', () => {
       .send(body);
     expect(retry.status, JSON.stringify(retry.body)).toBe(200);
     expect(fake.upstream).toHaveLength(1);
+  });
+
+  it('requires the root assertion on the Link branch when enabled', async () => {
+    const { app } = await harness({ requireRootAssertion: true, allowRawTokens: true });
+    const client = await registerClient(app, { allow_raw_tokens: true });
+    const connectionId = await connectAndActivate(app, client);
+    const body = { connection_id: connectionId, scopes: ['calendar.readonly'] };
+    expect((await delegate(app, body)).body.error).toBe('invalid_client');
+    expect((await delegate(app, { ...body, token_format: 'raw' })).body.error).toBe('invalid_client');
+    const assertion = createActorToken(await agentFor(app), `${BASE}/api/v1/delegate`);
+    const signed = { ...body, client_assertion: assertion, client_assertion_type: 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer' };
+    const authorized = await delegate(app, signed);
+    expect(authorized.status).toBe(200);
+    expect(authorized.body.token_type).toBe('DPoP');
+    expect((await delegate(app, signed)).body.error).toBe('invalid_client');
   });
 
   it('hands out no Link raw token while CRED_ALLOW_RAW_TOKENS is off, even with the client flag', async () => {

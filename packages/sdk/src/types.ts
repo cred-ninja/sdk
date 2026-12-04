@@ -179,11 +179,10 @@ export interface DelegateParams {
   /** Agent's DID (did:key:...). If provided, Cred returns a signed receipt. */
   agentDid?: string;
   /**
-   * The agent's identity, for `delegateHandle()`. The handle is issued to
-   * `agentIdentity.did` and bound to its key: the client proves the key with
-   * a DPoP proof (RFC 9449), and every `use()` of the handle needs the same
-   * identity. A server that binds handles to agent keys (the default)
-   * refuses a handle request without one.
+   * The agent's cloud signing identity. `delegateHandle()` requires it and
+   * every `use()` of the resulting handle needs the same key. Cloud
+   * `delegate()` also accepts it when requesting a raw token as a did:key.
+   * Both send a DPoP proof and an endpoint-specific RFC 7523 assertion.
    */
   agentIdentity?: DpopSigningIdentity;
   /** Optional trusted claims embedded into a local delegation receipt. */

@@ -59,6 +59,8 @@ import crypto, { createPrivateKey, createPublicKey, sign, verify } from 'node:cr
 
 const DEFAULT_LOCAL_RECEIPT_TTL_SECONDS = 3600;
 const LEGACY_LOCAL_RECEIPT_ISSUER = 'did:key:local-cred';
+const ROOT_DELEGATION_PATH = '/api/v1/delegate';
+const JWT_BEARER_ASSERTION_TYPE = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
 
 /**
  * Type helpers for dynamic imports (avoids requiring these at module load).
@@ -1597,6 +1599,17 @@ export class Cred {
     return Buffer.from(spki.slice(-32)).toString('hex');
   }
 
+  private addRootProofs(body: Record<string, unknown>, identity: DpopSigningIdentity, namedDid?: string): Record<string, string> {
+    if (namedDid && namedDid !== identity.did) {
+      throw new CredError('agentDid and agentIdentity.did name different agents', 'invalid_config', 0);
+    }
+    const endpoint = `${this.baseUrl}${ROOT_DELEGATION_PATH}`;
+    body.agent_did = identity.did;
+    body.client_assertion_type = JWT_BEARER_ASSERTION_TYPE;
+    body.client_assertion = createActorToken(identity, endpoint);
+    return { DPoP: createDpopProof(identity, 'POST', endpoint) };
+  }
+
   private async delegateCloud(params: DelegateParams): Promise<DelegationResult> {
     if (!params.appClientId) {
       throw new CredError('appClientId is required for cloud mode delegation', 'invalid_config', 0);
@@ -1614,6 +1627,7 @@ export class Cred {
     if (params.agentDid) {
       body.agent_did = params.agentDid;
     }
+    const headers = params.agentIdentity ? this.addRootProofs(body, params.agentIdentity, params.agentDid) : undefined;
 
     const data = await this.post<{
       access_token: string;
@@ -1623,7 +1637,7 @@ export class Cred {
       scopes: string[];
       delegation_id: string;
       receipt?: string;
-    }>('/api/v1/delegate', body);
+    }>(ROOT_DELEGATION_PATH, body, headers);
 
     const DEFAULT_TTL_SECONDS = 900;
     const expiresIn = data.expires_in ?? DEFAULT_TTL_SECONDS;
@@ -1656,20 +1670,11 @@ export class Cred {
     }
     if (params.constraints !== undefined) body.constraints = params.constraints;
     if (params.authorizationDetails !== undefined) body.authorization_details = params.authorizationDetails;
-    if (params.agentIdentity && params.agentDid && params.agentDid !== params.agentIdentity.did) {
-      throw new CredError('agentDid and agentIdentity.did name different agents', 'invalid_config', 0);
-    }
-    const agentDid = params.agentIdentity?.did ?? params.agentDid;
-    if (agentDid) {
-      body.agent_did = agentDid;
-    }
-
     if (!params.agentIdentity) {
       throw new CredError('delegateHandle() needs agentIdentity: the Delegation Token is bound to the agent\'s key', 'invalid_config', 0);
     }
-    const data = await this.post<DelegationTokenWire>('/api/v1/delegate', body, {
-      DPoP: createDpopProof(params.agentIdentity, 'POST', `${this.baseUrl}/api/v1/delegate`),
-    });
+    const headers = this.addRootProofs(body, params.agentIdentity, params.agentDid);
+    const data = await this.post<DelegationTokenWire>(ROOT_DELEGATION_PATH, body, headers);
     return delegationTokenResult(data, params.userId);
   }
 

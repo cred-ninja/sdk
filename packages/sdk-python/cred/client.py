@@ -25,6 +25,8 @@ _LOCALHOSTS = {"localhost", "127.0.0.1", "::1"}
 _PROTOCOL_VERSION_HEADER = "Cred-Protocol-Version"
 _PROTOCOL_VERSION = "0.1.0"
 _TOKEN_EXCHANGE_PATH = "/api/v1/token"
+_ROOT_DELEGATION_PATH = "/api/v1/delegate"
+_JWT_BEARER_ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 _USE_PATH = "/api/v1/use"
 # RFC 9449 NQCHAR, excluding comma so coalesced nonce headers are rejected.
 _DPOP_NONCE = re.compile(r"[\x21\x23-\x2B\x2D-\x5B\x5D-\x7E]{1,1024}")
@@ -166,7 +168,7 @@ class _CredBase:
         The server issues a Delegation Token bound to the agent's key, so an
         ``agent_identity`` is required: the token is issued to (and bound to
         the key of) that identity's did:key, and the request carries a DPoP
-        proof of possession of it.
+        proof of possession and an RFC 7523 client assertion by that key.
         """
         if agent_identity is None:
             raise CredError(
@@ -177,17 +179,20 @@ class _CredBase:
             )
         if agent_did and agent_did != agent_identity.did:
             raise CredError("agent_did and agent_identity.did name different agents", "invalid_config", 0)
+        endpoint = f"{self._base_url}{_ROOT_DELEGATION_PATH}"
         body: dict[str, Any] = {
             "service": service,
             "user_id": user_id,
             "token_format": "handle",
             "agent_did": agent_identity.did,
+            "client_assertion_type": _JWT_BEARER_ASSERTION_TYPE,
+            "client_assertion": create_actor_token(agent_identity, endpoint),
         }
         if app_client_id:
             body["appClientId"] = app_client_id
         if scopes:
             body["scopes"] = scopes
-        headers = {"DPoP": create_dpop_proof(agent_identity, "POST", f"{self._base_url}/api/v1/delegate")}
+        headers = {"DPoP": create_dpop_proof(agent_identity, "POST", endpoint)}
         return body, headers
 
     def _redeem_delegation_grant_request(
@@ -448,7 +453,7 @@ class Cred(_CredBase):
         body, headers = self._delegate_handle_request(
             service, user_id, app_client_id, scopes, agent_did, agent_identity,
         )
-        data = self._request_json("POST", "/api/v1/delegate", body, headers)
+        data = self._request_json("POST", _ROOT_DELEGATION_PATH, body, headers)
         return self._build_delegation_handle_result(data)
 
     def redeem_delegation_grant(
@@ -606,7 +611,7 @@ class AsyncCred(_CredBase):
         body, headers = self._delegate_handle_request(
             service, user_id, app_client_id, scopes, agent_did, agent_identity,
         )
-        data = await self._request_json("POST", "/api/v1/delegate", body, headers)
+        data = await self._request_json("POST", _ROOT_DELEGATION_PATH, body, headers)
         return self._build_delegation_handle_result(data)
 
     async def redeem_delegation_grant(
