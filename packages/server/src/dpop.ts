@@ -28,7 +28,7 @@ export const DPOP_MAX_AGE_SECONDS = 120;
 /** How far in the future a proof's `iat` may be (clock skew). */
 export const DPOP_CLOCK_SKEW_SECONDS = 60;
 
-export type DpopResult = { ok: true; jkt: string; jti: string } | { ok: false; message: string };
+export type DpopResult = { ok: true; jkt: string; jti: string; nonce?: string } | { ok: false; message: string };
 
 /** `ath` for an access token: base64url SHA-256 of the token (RFC 9449 Section 4.2). */
 export function dpopAth(token: string): string {
@@ -162,7 +162,12 @@ export function verifyDpopProof(
   if (opts.seenJti(`${expectedJkt}:${claims.jti}`, claims.iat + DPOP_MAX_AGE_SECONDS)) {
     return { ok: false, message: 'DPoP proof jti was already used' };
   }
-  return { ok: true, jkt: expectedJkt, jti: claims.jti };
+  return {
+    ok: true,
+    jkt: expectedJkt,
+    jti: claims.jti,
+    ...(typeof claims.nonce === 'string' ? { nonce: claims.nonce } : {}),
+  };
 }
 
 /**

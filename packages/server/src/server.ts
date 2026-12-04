@@ -87,6 +87,7 @@ import { capabilitiesSubsumed, inheritCapabilityExpirations, matchedPageParam, m
 import { ITEM_KEYS, REQUEST_METERS, RESPONSE_METERS, countItems, destinationWithinPrefix, meterSide } from './metering.js';
 import { ApprovalCapacityError, ApprovalStore, CIBA_GRANT_TYPE, createExternalCibaClient, type ApprovalRequest } from './ciba.js';
 import { DPOP_ACCEPTED_ALGS, dpopBindingFor, dpopRequestHash, readDpopHeader, verifyDpopProof } from './dpop.js';
+import { createUseDpopNonce } from './dpop-nonce.js';
 import { IdentityRefusal, mappedAgentDid, type ExternalIdentityKind, type IdentityRequest, type VerifiedExternalIdentity } from './identity/types.js';
 import { signWimseResponse, WIMSE_PROBLEM_TYPES, WIMSE_SIGNATURE_TAG } from './identity/http-signature.js';
 import { parseDictionary } from './identity/structured-fields.js';
@@ -462,6 +463,7 @@ export function createServer(config: ServerConfig) {
   const delegationGrants = createDelegationGrantStore();
   const actorTokenJtiSeen = createJtiReplayCache();
   const dpopJtiSeen = createJtiReplayCache();
+  const useDpopNonce = config.useDpopNonceMode === 'single-process' ? createUseDpopNonce() : null;
   const tofuProofSeen = createJtiReplayCache();
   const allowRawTokens = config.allowRawTokens ?? false;
   const webBotAuthMaxLifetimeSeconds = config.webBotAuthMaxSignatureLifetimeSeconds ?? 300;
@@ -4040,9 +4042,14 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     });
   }
 
-  function refuseDpop(res: Response, status: 400 | 401, error: string, message: string): void {
+  function refuseDpop(
+    res: Response,
+    status: 400 | 401,
+    error: 'agent_key_required' | 'invalid_dpop_proof' | 'use_dpop_nonce',
+    message: string,
+  ): void {
     if (status === 401) {
-      res.set('WWW-Authenticate', `DPoP error="${error === 'agent_key_required' ? 'invalid_request' : 'invalid_dpop_proof'}", algs="${DPOP_ACCEPTED_ALGS.join(' ')}"`);
+      res.set('WWW-Authenticate', `DPoP error="${error === 'agent_key_required' ? 'invalid_request' : error}", algs="${DPOP_ACCEPTED_ALGS.join(' ')}"`);
     }
     res.status(status).json({ error, message });
   }
@@ -4054,7 +4061,13 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
   function checkDpop(
     req: Request,
     res: Response,
-    input: { agentDid: string | undefined; path: string; ath?: string; req?: string; resource: { type: 'token' | 'connection'; id: string } },
+    input: {
+      agentDid: string | undefined;
+      resource: { type: 'token' | 'connection'; id: string };
+    } & (
+      | { path: '/api/v1/use'; ath: string; req: string }
+      | { path: '/api/v1/delegate' | '/bc-authorize' | '/api/v1/token'; ath?: never; req?: never }
+    ),
   ): boolean {
     if (!input.agentDid || !dpopBindingFor(input.agentDid)) {
       refuseDpop(res, 400, 'agent_key_required', 'A brokered handle is issued only to a did:key agent (agent_did) that proves its key with a DPoP proof (RFC 9449)');
@@ -4071,8 +4084,20 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         ...(input.req !== undefined ? { req: input.req } : {}),
         seenJti: dpopJtiSeen,
       });
-    if (result.ok) return true;
-    const reason = input.path === '/api/v1/use' ? result.message.split(input.agentDid).join('the bound agent') : result.message;
+    const isUse = input.path === '/api/v1/use';
+    if (result.ok) {
+      if (!useDpopNonce || !isUse) return true;
+      const binding = { ath: input.ath, requestHash: input.req };
+      const nonce = useDpopNonce.consume(result.nonce, binding);
+      if (nonce === 'accepted') return true;
+      if (nonce === 'required') {
+        res.set({ 'DPoP-Nonce': useDpopNonce.issue(binding), 'Cache-Control': 'no-store' });
+        refuseDpop(res, 401, 'use_dpop_nonce', 'A fresh DPoP nonce is required for this request');
+        return false;
+      }
+    }
+    const failure = result.ok ? 'DPoP nonce was already used' : result.message;
+    const reason = isUse ? failure.split(input.agentDid).join('the bound agent') : failure;
     writeAuditEventIfSupported({
       id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
       timestamp: new Date(),
@@ -4084,7 +4109,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       errorMessage: 'invalid_dpop_proof',
       metadata: { path: input.path, reason },
     });
-    refuseDpop(res, 401, 'invalid_dpop_proof', input.path === '/api/v1/use' ? 'DPoP proof is missing or invalid for this handle' : result.message);
+    refuseDpop(res, 401, 'invalid_dpop_proof', isUse ? 'DPoP proof is missing or invalid for this handle' : failure);
     return false;
   }
 

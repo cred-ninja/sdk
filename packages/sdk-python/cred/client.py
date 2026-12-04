@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+import re
 from typing import Any, Callable, Optional
 from urllib.parse import urlencode, urlparse
 
@@ -23,6 +25,38 @@ _LOCALHOSTS = {"localhost", "127.0.0.1", "::1"}
 _PROTOCOL_VERSION_HEADER = "Cred-Protocol-Version"
 _PROTOCOL_VERSION = "0.1.0"
 _TOKEN_EXCHANGE_PATH = "/api/v1/token"
+_USE_PATH = "/api/v1/use"
+# RFC 9449 NQCHAR, excluding comma so coalesced nonce headers are rejected.
+_DPOP_NONCE = re.compile(r"[\x21\x23-\x2B\x2D-\x5B\x5D-\x7E]{1,1024}")
+_AUTH_PARAM = re.compile(
+    r"""(?:^|,)[ \t]*([\w!#$%&'*+.^`|~-]+)[ \t]*=[ \t]*("[^"\\]*(?:\\.[^"\\]*)*"|[\w!#$%&'*+.^`|~-]+)[ \t]*""",
+    re.ASCII,
+)
+
+
+def _dpop_challenge_nonce(response: httpx.Response) -> Optional[str]:
+    if response.status_code != 401:
+        return None
+    nonces = response.headers.get_list("DPoP-Nonce")
+    if len(nonces) != 1 or not _DPOP_NONCE.fullmatch(nonces[0]):
+        return None
+    challenge = re.fullmatch(r"DPoP[ \t]+(.+)", response.headers.get("WWW-Authenticate", ""), re.IGNORECASE)
+    if not challenge:
+        return None
+
+    # Parse one DPoP challenge. A quoted comma is part of the parameter value.
+    error = None
+    end = 0
+    params = challenge[1]
+    for param in _AUTH_PARAM.finditer(params):
+        if param.start() != end:
+            return None
+        end = param.end()
+        if param[1].lower() == "error":
+            if error is not None:
+                return None
+            error = param[2]
+    return nonces[0] if end == len(params) and error in ("use_dpop_nonce", '"use_dpop_nonce"') else None
 
 
 def _parse_expires_at(raw_value: Any, expires_in: int) -> datetime:
@@ -177,8 +211,8 @@ class _CredBase:
         body: Optional[dict[str, Any]],
         extra_headers: Optional[dict[str, str]],
         agent_identity: Optional[DpopSigningIdentity],
-    ) -> tuple[dict[str, Any], dict[str, str]]:
-        """Body and extra headers for POST /api/v1/use.
+    ) -> tuple[dict[str, Any], Callable[[Optional[str]], dict[str, str]]]:
+        """Snapshot the broker request and build fresh headers for each attempt.
 
         Authenticates with ``Authorization: DPoP <token>`` (overriding the
         client's default Bearer header for this call) and a DPoP proof that
@@ -199,16 +233,20 @@ class _CredBase:
             "method": method,
         }
         if body is not None:
-            request_body["body"] = body
+            request_body["body"] = deepcopy(body)
         if extra_headers:
-            request_body["extra_headers"] = extra_headers
-        headers = {
-            "Authorization": f"DPoP {token}",
-            "DPoP": create_dpop_proof(
-                agent_identity, "POST", f"{self._base_url}/api/v1/use", token, request_body,
-            ),
-        }
-        return request_body, headers
+            request_body["extra_headers"] = extra_headers.copy()
+        identity = agent_identity
+
+        def proof_headers(nonce: Optional[str]) -> dict[str, str]:
+            return {
+                "Authorization": f"DPoP {token}",
+                "DPoP": create_dpop_proof(
+                    identity, "POST", f"{self._base_url}{_USE_PATH}", token, request_body, nonce=nonce,
+                ),
+            }
+
+        return request_body, proof_headers
 
     @staticmethod
     def _build_delegation_result(data: dict[str, Any]) -> DelegationResult:
@@ -292,7 +330,8 @@ class _CredBase:
         error_code = str(body.get("error", "unknown"))
         return body, str(message), error_code
 
-    def _handle_response(self, response: httpx.Response) -> Any:
+    @staticmethod
+    def _assert_selected_protocol_version(response: httpx.Response) -> None:
         selected_version = response.headers.get(_PROTOCOL_VERSION_HEADER)
         if selected_version and selected_version != _PROTOCOL_VERSION:
             raise CredError(
@@ -301,6 +340,9 @@ class _CredBase:
                 "protocol_version_unsupported",
                 response.status_code,
             )
+
+    def _handle_response(self, response: httpx.Response) -> Any:
+        self._assert_selected_protocol_version(response)
 
         if response.status_code == 204:
             return {}
@@ -320,6 +362,12 @@ class _CredBase:
             raise RateLimitException(message)
 
         raise CredError(message, error_code, response.status_code)
+
+    def _json_object(self, response: httpx.Response) -> dict[str, Any]:
+        payload = self._handle_response(response)
+        if not isinstance(payload, dict):
+            raise CredError("Expected JSON object response", "invalid_response", response.status_code)
+        return payload
 
     def get_consent_url(
         self,
@@ -428,11 +476,15 @@ class Cred(_CredBase):
         (``invalid_config`` otherwise). Sent as ``Authorization: DPoP <token>``
         with a DPoP proof bound to the token and this exact body.
         """
-        request_body, headers = self._use_request(
+        request_body, proof_headers = self._use_request(
             token, url, method, body, extra_headers, agent_identity,
         )
-        data = self._request_json("POST", "/api/v1/use", request_body, headers)
-        return self._build_brokered_use_result(data)
+        response = self._client.post(_USE_PATH, json=request_body, headers=proof_headers(None))
+        nonce = _dpop_challenge_nonce(response)
+        if nonce is not None:
+            self._assert_selected_protocol_version(response)
+            response = self._client.post(_USE_PATH, json=request_body, headers=proof_headers(nonce))
+        return self._build_brokered_use_result(self._json_object(response))
 
     def list_connections(
         self,
@@ -478,10 +530,7 @@ class Cred(_CredBase):
         headers: Optional[dict[str, str]] = None,
     ) -> dict[str, Any]:
         response = self._client.request(method, path, json=body, headers=headers)
-        payload = self._handle_response(response)
-        if not isinstance(payload, dict):
-            raise CredError("Expected JSON object response", "invalid_response", response.status_code)
-        return payload
+        return self._json_object(response)
 
     def _request_no_content(self, method: str, path: str, body: Optional[dict[str, Any]] = None) -> None:
         response = self._client.request(method, path, json=body)
@@ -585,11 +634,15 @@ class AsyncCred(_CredBase):
         (``invalid_config`` otherwise). Sent as ``Authorization: DPoP <token>``
         with a DPoP proof bound to the token and this exact body.
         """
-        request_body, headers = self._use_request(
+        request_body, proof_headers = self._use_request(
             token, url, method, body, extra_headers, agent_identity,
         )
-        data = await self._request_json("POST", "/api/v1/use", request_body, headers)
-        return self._build_brokered_use_result(data)
+        response = await self._client.post(_USE_PATH, json=request_body, headers=proof_headers(None))
+        nonce = _dpop_challenge_nonce(response)
+        if nonce is not None:
+            self._assert_selected_protocol_version(response)
+            response = await self._client.post(_USE_PATH, json=request_body, headers=proof_headers(nonce))
+        return self._build_brokered_use_result(self._json_object(response))
 
     async def list_connections(
         self,
@@ -635,10 +688,7 @@ class AsyncCred(_CredBase):
         headers: Optional[dict[str, str]] = None,
     ) -> dict[str, Any]:
         response = await self._client.request(method, path, json=body, headers=headers)
-        payload = self._handle_response(response)
-        if not isinstance(payload, dict):
-            raise CredError("Expected JSON object response", "invalid_response", response.status_code)
-        return payload
+        return self._json_object(response)
 
     async def _request_no_content(self, method: str, path: str, body: Optional[dict[str, Any]] = None) -> None:
         response = await self._client.request(method, path, json=body)

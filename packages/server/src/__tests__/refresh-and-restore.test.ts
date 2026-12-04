@@ -18,6 +18,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import crypto from 'node:crypto';
+import { createDpopProof } from '@credninja/sdk';
 import { createServer } from '../server.js';
 import { actorTokenFor, delegateAs, exerciseAs, newAgent, type AgentIdentity } from './token-helpers.js';
 import type { ServerConfig } from '../config.js';
@@ -91,7 +92,10 @@ async function serverWithConnection(dir: string, expiresAt: Date) {
  */
 type Issuer = Awaited<ReturnType<typeof serverWithConnection>>;
 
-async function restoredWorld(beforeRestart?: (issuer: Issuer, agent: AgentIdentity, permissionId: string) => Promise<void>) {
+async function restoredWorld(
+  beforeRestart?: (issuer: Issuer, agent: AgentIdentity, permissionId: string) => Promise<void>,
+  restartConfig?: Partial<ServerConfig>,
+) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cred-refresh-restore-'));
   tmpDirs.push(dir);
   const issuer = await serverWithConnection(dir, new Date(Date.now() + 3_600_000));
@@ -116,12 +120,29 @@ async function restoredWorld(beforeRestart?: (issuer: Issuer, agent: AgentIdenti
     expiresAt: new Date(Date.now() - 60_000),
   });
   await beforeRestart?.(issuer, agent, permission.id);
-  const restarted = createServer(config(dir));
+  const restarted = createServer({ ...config(dir), ...restartConfig });
   await restarted.vault.init();
   return { restarted, agent, token: issued.body.access_token as string };
 }
 
 describe('cold restore on /api/v1/use waits for the bound key before refreshing', () => {
+  it('waits for the resource nonce before restoring or refreshing a handle', async () => {
+    const { restarted, token, agent } = await restoredWorld(undefined, { useDpopNonceMode: 'single-process' });
+    const calls = provider();
+    const body = { url: GMAIL_READ_URL, method: 'GET' };
+    const challenge = await exerciseAs(restarted.app, agent, token, body, { base: BASE });
+    expect(challenge.status).toBe(401);
+    expect(challenge.body.error).toBe('use_dpop_nonce');
+    expect(calls).toEqual({ refresh: 0, upstream: [] });
+
+    const result = await request(restarted.app).post('/api/v1/use')
+      .set('Authorization', `DPoP ${token}`)
+      .set('DPoP', createDpopProof(agent, 'POST', `${BASE}/api/v1/use`, token, body, challenge.headers['dpop-nonce']))
+      .send(body);
+    expect(result.status).toBe(200);
+    expect(calls).toEqual({ refresh: 1, upstream: [`Bearer ${REFRESHED_TOKEN}`] });
+  });
+
   it('refreshes nothing for a proof by a different key', async () => {
     const world = await restoredWorld();
     const intruder: AgentIdentity = await newAgent();
@@ -206,6 +227,59 @@ describe('cold restore on /api/v1/use waits for the bound key before refreshing'
     expect(response.status, JSON.stringify(response.body)).toBe(200);
     expect(calls.refresh).toBe(1);
     expect(calls.upstream).toEqual([`Bearer ${REFRESHED_TOKEN}`]);
+  });
+
+  it('skips credential refresh on a fresh replica after the parent has been revoked', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cred-refresh-revoked-parent-'));
+    tmpDirs.push(dir);
+    const issuer = await serverWithConnection(dir, new Date(Date.now() + 3_600_000));
+    const [parent, child] = await Promise.all([newAgent(), newAgent()]);
+    for (const agent of [parent, child]) {
+      await issuer.vault.createPermission({
+        agentId: agent.did,
+        connectionId: 'google',
+        allowedScopes: ['gmail.readonly'],
+        requiresApproval: false,
+        delegatable: true,
+        maxDelegationDepth: 3,
+        createdBy: 'test',
+      });
+    }
+    const root = await delegateAs(issuer.app, parent, { service: 'google', user_id: 'alice', scopes: ['gmail.readonly'] }, { bearer: BEARER, base: BASE });
+    expect(root.status).toBe(200);
+    const hop = await request(issuer.app).post('/api/v1/subdelegate').set('Authorization', `Bearer ${BEARER}`).send({
+      parent_receipt: root.body.receipt,
+      actor_token: actorTokenFor(parent, '/api/v1/subdelegate', BASE),
+      agent_did: child.did,
+      service: 'google',
+      user_id: 'alice',
+      scopes: ['gmail.readonly'],
+    });
+    expect(hop.status).toBe(200);
+
+    const replica = createServer(config(dir));
+    await replica.vault.init();
+    await issuer.vault.store({
+      provider: 'google',
+      userId: 'alice',
+      accessToken: ISSUED_TOKEN,
+      refreshToken: 'synthetic-stored-refresh',
+      scopes: ['gmail.readonly', 'gmail.send'],
+      expiresAt: new Date(Date.now() - 60_000),
+    });
+    const revoked = await request(issuer.app).delete(`/api/v1/delegations/${root.body.delegation_id}`)
+      .set('Authorization', `Bearer ${BEARER}`)
+      .query({ user_id: 'alice' });
+    expect(revoked.status).toBe(200);
+    expect(revoked.body.revoked_ids).toContain(hop.body.delegation_id);
+
+    const calls = provider();
+    const result = await exerciseAs(replica.app, child, hop.body.access_token, { url: GMAIL_READ_URL, method: 'GET' }, { base: BASE });
+    expect(result.status).toBe(401);
+    expect(result.body).toMatchObject({ error: 'delegation_revoked', revoked_ancestor_id: root.body.delegation_id });
+    expect(calls).toEqual({ refresh: 0, upstream: [] });
+    const stored = await replica.vault.getStored({ provider: 'google', userId: 'alice' });
+    expect(stored?.refreshToken).toBe('synthetic-stored-refresh');
   });
 });
 

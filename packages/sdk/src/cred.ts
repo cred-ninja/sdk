@@ -54,6 +54,7 @@ import {
 } from './protocol.js';
 import { createWebBotAuthSigner, WebBotAuthSigner } from './web-bot-auth.js';
 import { createActorToken, createDpopProof, didKeyForPublicKey } from './identity.js';
+import { dpopChallengeNonce } from './dpop-nonce.js';
 import crypto, { createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
 
 const DEFAULT_LOCAL_RECEIPT_TTL_SECONDS = 3600;
@@ -690,7 +691,8 @@ export class Cred {
       );
     }
 
-    if (!params.token || !params.agentIdentity) {
+    const { token, agentIdentity } = params;
+    if (!token || !agentIdentity) {
       throw new CredError('use() needs the Delegation Token and the identity of the agent it was issued to', 'invalid_config', 0);
     }
     const requestBody = JSON.parse(JSON.stringify({
@@ -699,10 +701,24 @@ export class Cred {
       ...(params.body !== undefined ? { body: params.body } : {}),
       ...(params.extraHeaders ? { extra_headers: params.extraHeaders } : {}),
     })) as Record<string, unknown>;
-    return this.post<BrokeredUseResult>('/api/v1/use', requestBody, {
-      Authorization: `DPoP ${params.token}`,
-      DPoP: createDpopProof(params.agentIdentity, 'POST', `${this.baseUrl}/api/v1/use`, params.token, requestBody),
+    const path = '/api/v1/use';
+    const url = `${this.baseUrl}${path}`;
+    const payload = JSON.stringify(requestBody);
+    const send = async (nonce?: string): Promise<Response> => fetch(url, {
+      method: 'POST',
+      headers: await this.requestHeaders(path, 'POST', {
+        Authorization: `DPoP ${token}`,
+        DPoP: createDpopProof(agentIdentity, 'POST', url, token, requestBody, nonce),
+      }, payload),
+      body: payload,
+      ...(nonce !== undefined ? { redirect: 'manual' } : {}),
     });
+    const response = await send();
+    const nonce = dpopChallengeNonce(response);
+    if (nonce === null) return this.handleResponse<BrokeredUseResult>(response);
+    this.assertSelectedProtocolVersion(response);
+    await response.body?.cancel();
+    return this.handleResponse<BrokeredUseResult>(await send(nonce));
   }
 
   private validateConstraints(value: unknown) {

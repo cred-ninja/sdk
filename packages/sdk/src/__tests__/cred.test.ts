@@ -429,6 +429,56 @@ describe('Cred.delegateHandle() and use()', () => {
     expect(claims.cred_req).toBe(createHash('sha256').update(canonicalJson(sent), 'utf8').digest('base64url'));
   });
 
+  it('retries one resource challenge with a fresh proof and the same signed body', async () => {
+    const nonce = 'fixture.nonce';
+    const challenge = () => mockResponse(401, { error: 'use_dpop_nonce' }, {
+      'WWW-Authenticate': 'DPoP realm="fixture, broker", Error="use_dpop_nonce", algs="EdDSA"',
+      'DPoP-Nonce': nonce,
+    });
+    mockFetch.mockResolvedValueOnce(challenge()).mockResolvedValueOnce(challenge());
+    const token = 'dt.jwt.token';
+    const url = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
+    const agentIdentity = await generateAgentIdentity();
+    await expect(cred.use({ token, url, method: 'POST', body: { summary: 'Fixture' }, agentIdentity }))
+      .rejects.toMatchObject({ code: 'use_dpop_nonce', statusCode: 401 });
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    const [[firstUrl, first], [retryUrl, retry]] = mockFetch.mock.calls;
+    expect(retryUrl).toBe(firstUrl);
+    expect(retry.body).toBe(first.body);
+    expect(retry.headers.Authorization).toBe(first.headers.Authorization);
+    expect(retry.redirect).toBe('manual');
+    const claims = (proof: string) => JSON.parse(Buffer.from(proof.split('.')[1]!, 'base64url').toString('utf8'));
+    const original = claims(first.headers.DPoP);
+    const challenged = claims(retry.headers.DPoP);
+    expect(original.nonce).toBeUndefined();
+    expect(challenged).toEqual({
+      ...original,
+      iat: expect.any(Number),
+      jti: expect.any(String),
+      nonce,
+    });
+    expect(challenged.jti).not.toBe(original.jti);
+  });
+
+  it.each([
+    ['Bearer error="use_dpop_nonce"', 'fixture.nonce'],
+    ['DPoP error="invalid_dpop_proof"', 'fixture.nonce'],
+    ['DPoP error_description="use_dpop_nonce"', 'fixture.nonce'],
+    ['DPoP error="use_dpop_nonce"', 'fixture.nonce, duplicate.nonce'],
+    ['DPoP error="use_dpop_nonce"', ''],
+  ])('does not retry a 401 with challenge %s and nonce %j', async (challenge, nonce) => {
+    mockFetch.mockResolvedValue(mockResponse(401, { error: 'invalid_dpop_proof' }, {
+      'WWW-Authenticate': challenge,
+      'DPoP-Nonce': nonce,
+    }));
+    await expect(cred.use({
+      token: 'dt.jwt.token', url: 'https://api.example.com/items', method: 'POST',
+      body: {}, agentIdentity: await generateAgentIdentity(),
+    })).rejects.toMatchObject({ code: 'invalid_dpop_proof', statusCode: 401 });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
   it('signs brokered server requests when Web Bot Auth is configured', async () => {
     const { privateKey } = generateKeyPairSync('ed25519');
     const pkcs8 = privateKey.export({ type: 'pkcs8', format: 'der' }) as Buffer;

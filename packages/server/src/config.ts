@@ -131,6 +131,9 @@ export interface ServerConfig {
 
   allowUnclassifiedBrokerCalls?: boolean;
 
+  /** Require a resource-server DPoP nonce on /api/v1/use in a single process. */
+  useDpopNonceMode?: 'single-process';
+
   delegationGrantTtlSeconds?: number;
 
   guard?: CredGuard;
@@ -280,6 +283,10 @@ export function loadConfig(): ServerConfig {
   const requireExchangeDpop = booleanEnv('CRED_REQUIRE_EXCHANGE_DPOP');
   const allowRedelegationAfterRevocation = booleanEnv('CRED_ALLOW_REDELEGATION_AFTER_REVOCATION');
   const allowUnclassifiedBrokerCalls = booleanEnv('CRED_ALLOW_UNCLASSIFIED_BROKER_CALLS');
+  const useDpopNonceMode = process.env.CRED_USE_DPOP_NONCE_MODE?.trim().toLowerCase() || 'off';
+  if (useDpopNonceMode !== 'off' && useDpopNonceMode !== 'single-process') {
+    throw new Error('CRED_USE_DPOP_NONCE_MODE must be off or single-process');
+  }
   const retentionRaw = (process.env.CONSENT_RETENTION_DAYS ?? '').trim();
   const consentRetentionDays = retentionRaw === '' ? undefined : Number(retentionRaw);
   const cibaTtlRaw = (process.env.CRED_CIBA_CONSENT_TTL_SECONDS ?? '').trim();
@@ -363,6 +370,7 @@ export function loadConfig(): ServerConfig {
     ...(allowAgentsWithoutPermission !== undefined ? { allowAgentsWithoutPermission } : {}),
     ...(allowRedelegationAfterRevocation !== undefined ? { allowRedelegationAfterRevocation } : {}),
     ...(allowUnclassifiedBrokerCalls !== undefined ? { allowUnclassifiedBrokerCalls } : {}),
+    ...(useDpopNonceMode === 'single-process' ? { useDpopNonceMode } : {}),
     webBotAuthMode,
     webBotAuthNonceStore,
     webBotAuthNoncePath,
