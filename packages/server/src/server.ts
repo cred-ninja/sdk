@@ -85,7 +85,7 @@ import { verifyReceiptChain } from './receipt-chain.js';
 import { auditOriginAndRoute, createRefusalAggregator } from './audit-route.js';
 import { capabilitiesAllow, capabilitiesSubsumed, matchedPageParam, validateCapabilities } from './capabilities.js';
 import { ITEM_KEYS, REQUEST_METERS, RESPONSE_METERS, countItems, destinationWithinPrefix, meterSide } from './metering.js';
-import { ApprovalCapacityError, ApprovalStore, CIBA_GRANT_TYPE, askExternalProvider, type ApprovalRequest } from './ciba.js';
+import { ApprovalCapacityError, ApprovalStore, CIBA_GRANT_TYPE, createExternalCibaClient, type ApprovalRequest } from './ciba.js';
 import { DPOP_ACCEPTED_ALGS, dpopBindingFor, dpopRequestHash, readDpopHeader, verifyDpopProof } from './dpop.js';
 import { IdentityRefusal, mappedAgentDid, type ExternalIdentityKind, type IdentityRequest, type VerifiedExternalIdentity } from './identity/types.js';
 import { signWimseResponse, WIMSE_PROBLEM_TYPES, WIMSE_SIGNATURE_TAG } from './identity/http-signature.js';
@@ -366,6 +366,7 @@ export function createServer(config: ServerConfig) {
     throw new Error('Either agentToken or agentRequestVerifier is required');
   }
   assertLinkConfig(config);
+  const askExternalProvider = config.cibaProvider ? createExternalCibaClient(config.cibaProvider) : undefined;
 
   const app = express();
   const invalidConstraintJson = new WeakSet<object>();
@@ -7772,12 +7773,12 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
 
   /** Tell the subject's channel about a request needing their approval. */
   async function askSubject(request: ApprovalRequest): Promise<void> {
-    if (config.cibaProvider) {
-      void askExternalProvider(config.cibaProvider, request).then((decision) => {
+    if (askExternalProvider) {
+      void askExternalProvider(request).then((decision) => {
         if (decision !== 'expired') approvals.decide(request.authReqId, 'subject', decision, `oidc:${request.subject}`);
-      }).catch((err) => {
+      }).catch(() => {
         approvals.decide(request.authReqId, 'subject', 'deny', 'channel_failure');
-        console.error('[ciba] external provider failed:', err instanceof Error ? err.message : err);
+        console.error('[ciba] external provider failed');
       });
       return;
     }
@@ -7898,7 +7899,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         return;
       }
       const approver = permission.approver ?? 'subject';
-      if (approver !== 'admin' && !config.cibaProvider && !config.approvalWebhookUrl) {
+      if (approver !== 'admin' && !askExternalProvider && !config.approvalWebhookUrl) {
         res.status(503).json({ error: 'approval_unavailable', error_description: 'No channel is configured to ask the subject (CRED_APPROVAL_WEBHOOK_URL or an external CIBA provider)' });
         return;
       }

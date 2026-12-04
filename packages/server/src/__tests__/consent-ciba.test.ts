@@ -10,6 +10,9 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import crypto, { generateKeyPairSync, sign } from 'crypto';
+import { createServer as createHttpServer } from 'node:http';
+import { once } from 'node:events';
+import { exportJWK, SignJWT } from 'jose';
 import { createDpopProof } from '@credninja/sdk';
 import { CredGuard, scopeFilterPolicy } from '@credninja/guard';
 import { createServer } from '../server.js';
@@ -86,6 +89,98 @@ async function approveViaLink(app: App, approveUrl: string, decision: 'approve' 
 }
 
 const claimsOf = (jws: string) => JSON.parse(Buffer.from(jws.split('.')[1]!, 'base64url').toString('utf8'));
+
+describe('external CIBA over HTTP', () => {
+  const key = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const otherKey = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const clientId = 'approval-client';
+  const clientSecret = 'fixture-client-secret';
+  const tokenCases = [
+    { name: 'valid ID token', valid: true },
+    { name: 'missing ID token', missing: true },
+    { name: 'different subject', claims: { sub: 'another-user' } },
+    { name: 'different audience', claims: { aud: 'another-client' } },
+    { name: 'different authorized party', claims: { azp: 'another-client' } },
+    { name: 'different issuer', claims: { iss: 'https://other.example' } },
+    { name: 'expired ID token', claims: { exp: 1 } },
+    { name: 'stale issuance', claims: { iat: 1 } },
+    { name: 'untrusted signing key', untrusted: true },
+  ];
+
+  it.each(tokenCases)('handles $name before recording approval', async (testCase) => {
+    const jwk = { ...await exportJWK(key.publicKey), kid: 'fixture-rsa', use: 'sig', alg: 'RS256' };
+    const requests: Array<{ url: string | undefined; body: URLSearchParams; authorization: string | undefined }> = [];
+    let idToken: string | undefined;
+    const op = createHttpServer(async (req, res) => {
+      req.setEncoding('utf8');
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      requests.push({ url: req.url, body: new URLSearchParams(body), authorization: req.headers.authorization });
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url === '/bc') res.end(JSON.stringify({ auth_req_id: 'op-request', expires_in: 30, interval: 1 }));
+      else if (req.url === '/token') res.end(JSON.stringify({ id_token: idToken }));
+      else if (req.url === '/keys') res.end(JSON.stringify({ keys: [jwk] }));
+      else { res.statusCode = 404; res.end('{}'); }
+    });
+    op.listen(0, '127.0.0.1');
+    await once(op, 'listening');
+    try {
+      const address = op.address();
+      if (!address || typeof address === 'string') throw new Error('Missing OP fixture port');
+      const issuer = `http://127.0.0.1:${address.port}`;
+      const agent = await newAgent();
+      const { app, vault } = await setup(agent, 'subject', {
+        approvalWebhookUrl: undefined,
+        cibaProvider: {
+          backchannelAuthenticationEndpoint: `${issuer}/bc`,
+          tokenEndpoint: `${issuer}/token`,
+          jwksUri: `${issuer}/keys`,
+          issuer,
+          clientId,
+          clientSecret,
+        },
+      });
+      if (!testCase.missing) {
+        const now = Math.floor(Date.now() / 1000);
+        idToken = await new SignJWT({ iss: issuer, sub: 'alice', aud: clientId, iat: now, exp: now + 60, ...testCase.claims })
+          .setProtectedHeader({ alg: 'RS256', kid: jwk.kid })
+          .sign(testCase.untrusted ? otherKey.privateKey : key.privateKey);
+      }
+
+      const asked = await bcAuthorize(app, agent);
+      expect(asked.status).toBe(200);
+      const authReqId = asked.body.auth_req_id;
+      const issued = await vi.waitFor(async () => {
+        const result = await poll(app, agent, authReqId);
+        if (testCase.valid) expect(result.body.token_type).toBe('DPoP');
+        else expect(result.body.error).toBe('access_denied');
+        return result;
+      }, { interval: 100, timeout: 4_000 });
+
+      if (testCase.valid) {
+        const consent = await vault.getConsent(claimsOf(issued.body.access_token).consent_id);
+        expect(consent).toMatchObject({ source: 'ciba', subject: 'alice', agentDid: agent.did });
+        expect((await poll(app, agent, authReqId)).body.error).toBe('invalid_grant');
+      } else {
+        expect(issued.body.access_token).toBeUndefined();
+        expect((await delegate(app, agent)).body.error).toBe('approval_required');
+      }
+      const [start, token] = requests;
+      const clientAuth = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`;
+      expect(start).toMatchObject({ url: '/bc', authorization: clientAuth });
+      expect(Object.fromEntries(start.body)).toEqual({ scope: 'openid', login_hint: 'alice', binding_message: 'K7-42' });
+      expect(token).toMatchObject({ url: '/token', authorization: clientAuth });
+      expect(Object.fromEntries(token.body)).toEqual({ grant_type: 'urn:openid:params:grant-type:ciba', auth_req_id: 'op-request' });
+      expect(requests.filter((r) => r.url === '/keys')).toEqual(testCase.missing ? [] : [
+        expect.objectContaining({ authorization: undefined }),
+      ]);
+    } finally {
+      const closed = once(op, 'close');
+      op.close();
+      await closed;
+    }
+  });
+});
 
 describe('approval-required permissions', () => {
   it('refuse a direct delegation and point at the CIBA endpoint', async () => {

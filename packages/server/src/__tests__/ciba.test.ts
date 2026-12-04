@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
-import { ApprovalCapacityError, ApprovalStore, askExternalProvider, CIBA_GRANT_TYPE } from '../ciba.js';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { ApprovalCapacityError, ApprovalStore, createExternalCibaClient } from '../ciba.js';
+import { loadConfig } from '../config.js';
 
 const base = {
   subject: 'alice', agentDid: 'did:key:z6MkAgent', jkt: 'jkt_a', service: 'github', appClientId: 'local',
@@ -89,30 +90,54 @@ describe('ApprovalStore', () => {
   });
 });
 
-describe('askExternalProvider', () => {
-  const provider = { backchannelAuthenticationEndpoint: 'https://op.example/bc', tokenEndpoint: 'https://op.example/token', clientId: 'cred', clientSecret: 's3cret' };
+describe('external CIBA client', () => {
+  const provider = {
+    backchannelAuthenticationEndpoint: 'https://op.example/bc',
+    tokenEndpoint: 'https://op.example/token',
+    issuer: 'https://op.example',
+    jwksUri: 'https://op.example/keys',
+    clientId: 'cred',
+    clientSecret: 's3cret',
+  };
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-
-  it('asks the OP as its CIBA client and resolves on approval', async () => {
-    const calls: Array<{ url: string; body: string; auth: string | null }> = [];
-    const replies = [json({ auth_req_id: 'op_1', interval: 1 }), json({ error: 'authorization_pending' }, 400), json({ access_token: 'x' })];
-    const fetchImpl = (async (url: string, init: RequestInit) => {
-      calls.push({ url, body: String(init.body), auth: new Headers(init.headers).get('authorization') });
-      return replies.shift()!;
-    }) as unknown as typeof fetch;
-    const decision = await askExternalProvider(provider, { subject: 'alice', bindingMessage: 'A1', expiresAt: Date.now() + 60_000 }, { fetchImpl, sleep: async () => {} });
-    expect(decision).toBe('approve');
-    expect(calls[0]!.url).toBe('https://op.example/bc');
-    expect(new URLSearchParams(calls[0]!.body).get('login_hint')).toBe('alice');
-    expect(calls[0]!.auth).toBe(`Basic ${Buffer.from('cred:s3cret').toString('base64')}`);
-    expect(new URLSearchParams(calls[1]!.body).get('grant_type')).toBe(CIBA_GRANT_TYPE);
-  });
 
   it('resolves a denial and a refused start as deny', async () => {
     const denied = [json({ auth_req_id: 'op_1' }), json({ error: 'access_denied' }, 400)];
-    expect(await askExternalProvider(provider, { subject: 'alice', expiresAt: Date.now() + 60_000 },
-      { fetchImpl: (async () => denied.shift()!) as unknown as typeof fetch, sleep: async () => {} })).toBe('deny');
-    expect(await askExternalProvider(provider, { subject: 'alice', expiresAt: Date.now() + 60_000 },
-      { fetchImpl: (async () => json({ error: 'unknown_user_id' }, 400)) as unknown as typeof fetch, sleep: async () => {} })).toBe('deny');
+    const request = { subject: 'alice', createdAt: Date.now(), expiresAt: Date.now() + 60_000 };
+    const pollDenied = createExternalCibaClient(provider, {
+      fetchImpl: async () => denied.shift() ?? Response.error(),
+      sleep: async () => {},
+    });
+    const startDenied = createExternalCibaClient(provider, {
+      fetchImpl: async () => json({ error: 'unknown_user_id' }, 400),
+    });
+    expect(await pollDenied(request)).toBe('deny');
+    expect(await startDenied(request)).toBe('deny');
+  });
+});
+
+describe('external CIBA configuration', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('requires the configured issuer and JWKS alongside the OP endpoints and client credentials', () => {
+    vi.stubEnv('VAULT_PASSPHRASE', 'test-passphrase-not-for-production');
+    vi.stubEnv('ADMIN_TOKEN', 'cred_admin_test');
+    vi.stubEnv('AGENT_TOKEN', 'cred_at_test');
+    vi.stubEnv('CRED_CIBA_BACKCHANNEL_ENDPOINT', 'https://op.example/bc');
+    vi.stubEnv('CRED_CIBA_TOKEN_ENDPOINT', 'https://op.example/token');
+    vi.stubEnv('CRED_CIBA_CLIENT_ID', 'cred');
+    vi.stubEnv('CRED_CIBA_CLIENT_SECRET', 'test-client-secret');
+    vi.stubEnv('CRED_CIBA_ISSUER', undefined);
+    vi.stubEnv('CRED_CIBA_JWKS_URI', undefined);
+    vi.stubEnv('CRED_CIBA_ID_TOKEN_SIGNING_ALG', 'ES256');
+    expect(loadConfig).toThrow(/CRED_CIBA_ISSUER and CRED_CIBA_JWKS_URI must be set together/);
+
+    vi.stubEnv('CRED_CIBA_ISSUER', 'https://op.example');
+    vi.stubEnv('CRED_CIBA_JWKS_URI', 'https://op.example/keys');
+    expect(loadConfig().cibaProvider).toMatchObject({
+      issuer: 'https://op.example',
+      jwksUri: 'https://op.example/keys',
+      idTokenSigningAlg: 'ES256',
+    });
   });
 });
