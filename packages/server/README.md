@@ -62,6 +62,7 @@ npm run dev
 | POST | `/api/v1/delegate` | Bearer + DPoP | Primary v1 delegation endpoint. A Delegation Token is issued to the did:key in `agent_did`, which proves its key with a `DPoP` proof (see Delegation Tokens below). Returns `access_token`, `token_type: "DPoP"` and `cnf.jkt`. `"token_format": "raw"` gets `403 raw_token_disabled` unless the server runs with `CRED_ALLOW_RAW_TOKENS=true`; a service with no brokered-use path can then only be reached with that setting (`400 brokered_format_unsupported` otherwise). An agent that holds no Permission gets `403 permission_required`, and one whose access was revoked gets `403 agent_access_revoked`, see [Agent access](#agent-access) |
 | POST | `/api/v1/subdelegate` | Bearer + actor token | Sub-delegate from a verified parent receipt; the delegator's `actor_token` is always required. Always returns a brokered Delegation Token (never the raw provider token), or with `exchange: "grant"` a single-use grant, regardless of the requested `token_format` — see note below |
 | POST | `/api/v1/use` | `Authorization: DPoP <token>` + DPoP | Broker an upstream API call with a Delegation Token, with a `DPoP` proof by the key the token is bound to (no `delegation_id` in the body). Under a cumulative constraint the call is debited against the running totals first (see below) |
+| POST | `/exercise` | `Authorization: DPoP <token>` + DPoP | Run the `github.issues.get` catalogue operation. See [Operation exercise](#operation-exercise). |
 | POST | `/api/v1/token` | Bearer + actor token (+ DPoP when required) | Sub-Delegation Exchange step 2: RFC 8693 token exchange redeeming a single-use delegation grant from `/api/v1/subdelegate` with `exchange: "grant"` |
 | DELETE | `/api/v1/delegations/:delegationId`, `/delegation/:delegationId` | Bearer | Revoke a delegation and every delegation derived from it, see [Cascading revocation](#cascading-revocation). The second path is the one the Internet-Draft names; the id is the receipt `jti` |
 | POST | `/admin/permissions/:id/restore` | Admin | End the holds on this Permission's agent and keep its limits, see [Agent access](#agent-access) |
@@ -268,7 +269,8 @@ Upgrade callers before enabling the profile. A caller that sends a valid
 proof without handling the challenge receives a 401. Behind a reverse proxy,
 set `REDIRECT_BASE_URI` to the public base URL and pass the challenge headers
 through to the client. This profile covers `/api/v1/use`, including Cred Link
-delegations. Authorization-server nonce challenges for root issuance,
+delegations, and `/exercise`. A typed exercise caller uses the nonce in a fresh
+proof for the same route, token, and request body. Authorization-server nonce challenges for root issuance,
 exchange and CIBA, and shared nonce and replay state for multiple replicas
 remain open. [Issue #116](https://github.com/cred-ninja/sdk/issues/116)
 
@@ -284,6 +286,43 @@ and link here. A removal date has yet to be set.
   The legacy GET still requires the existing `CRED_ALLOW_RAW_TOKENS` opt-in.
 - For connection revocation, use `DELETE /api/v1/connections/:provider` with
   the same provider and user selection.
+
+## Operation exercise
+
+Send `POST /exercise` with `Content-Type: application/json`,
+`Authorization: DPoP <Delegation Token>` and a fresh `DPoP` proof. The proof
+uses `htm` `POST`, `htu` `<REDIRECT_BASE_URI>/exercise`, `ath` for the presented
+token and the `cred_req` extension for the canonical JSON request body as
+described for `/api/v1/use` above.
+
+```json
+{
+  "operation": "github.issues.get",
+  "resource": { "owner": "acme", "repo": "app" },
+  "parameters": { "number": 42 }
+}
+```
+
+All three members are required. `owner` is 1–39 ASCII letters, digits or
+hyphens. `repo` is 1–100 ASCII letters, digits, underscores, periods or hyphens,
+excluding `.` and `..`. `number` is a positive JSON safe integer. Unknown
+members, resource shapes and operation names return `400 invalid_request`.
+The catalogue supplies `GET https://api.github.com/repos/{owner}/{repo}/issues/{number}`.
+
+Use a GitHub vault-backed Delegation Token. This route requires a current
+stored credential on cold restore and does not refresh it. Tokens for other
+providers and Cred Link tokens receive `403 exercise_not_supported`.
+Provider, live scopes, catalogue capabilities and
+resource restrictions, Guard, constraints, metering, revocation and audit
+are enforced in the shared broker path. Catalogue and scope checks apply
+even when `CRED_ALLOW_UNCLASSIFIED_BROKER_CALLS` is enabled for `/api/v1/use`.
+
+A dispatched request uses the same JSON response as `/api/v1/use`, with
+`status` (upstream HTTP status), `ok` (upstream success), `contentType` (media
+type), `body` (parsed JSON or text) and optional `truncated` and `truncatedAt`
+fields. Upstream redirects are returned as upstream responses. Broker
+refusals use their own HTTP status and error body before dispatch, or after
+dispatch for response-metering refusals.
 
 ## Operation enforcement
 

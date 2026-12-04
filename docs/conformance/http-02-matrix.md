@@ -1,6 +1,6 @@
 # Draft -02 HTTP conformance matrix
 
-Baseline [draft-sweeney-wimse-credential-delegation-02](https://datatracker.ietf.org/doc/html/draft-sweeney-wimse-credential-delegation-02), sections 4 through 8. Source and test definitions inspected at SDK commit [`573210e`](https://github.com/cred-ninja/sdk/tree/573210e9a3f7c05edd5902d7ef1e26bd3f16bddb). The SDK's brokered exercise route is `POST /api/v1/use`. The draft describes `POST /exercise`.
+Baseline [draft-sweeney-wimse-credential-delegation-02](https://datatracker.ietf.org/doc/html/draft-sweeney-wimse-credential-delegation-02), sections 4 through 8. Source and test definitions inspected at SDK commit [`573210e`](https://github.com/cred-ninja/sdk/tree/573210e9a3f7c05edd5902d7ef1e26bd3f16bddb). The SDK brokers URL-based requests at `POST /api/v1/use` and supports `github.issues.get` at the draft's typed `POST /exercise` route.
 
 **HTTP cases** identifies the specific behavior asserted by linked route fixtures. **Partial** covers a related SDK path with a difference in behavior, transport or test scope. **Gap** identifies a missing path or missing evidence for the stated behavior. **Optional** identifies a draft variant outside the SDK's online exercise path. The rows describe assertions in the linked source. Linked provider fixtures use controlled responses. Line links cite the inspected revision. CI checks that the cited files and named tests still exist in the checkout and that the server registers the SDK routes listed below.
 
@@ -10,6 +10,7 @@ Baseline [draft-sweeney-wimse-credential-delegation-02](https://datatracker.ietf
 | `POST /api/v1/subdelegate` | Direct child issuance and child grant authorization |
 | `POST /api/v1/token` | Child grant exchange and consent polling |
 | `POST /api/v1/use` | Brokered exercise |
+| `POST /exercise` | Run `github.issues.get` through the broker with a bound Delegation Token and request proof. |
 | `DELETE /delegation/:delegationId` | Delegation revocation |
 | `DELETE /api/v1/delegations/:delegationId` | SDK alias for delegation revocation |
 | `POST /bc-authorize` | Backchannel consent initiation |
@@ -69,7 +70,7 @@ apply to the SDK revision named there.
 
 ### Exercise meters
 
-The [meter registry](https://github.com/cred-ninja/sdk/blob/573210e9a3f7c05edd5902d7ef1e26bd3f16bddb/packages/server/src/metering.ts#L30-L55), [request checks](https://github.com/cred-ninja/sdk/blob/573210e9a3f7c05edd5902d7ef1e26bd3f16bddb/packages/server/src/server.ts#L5610-L5646) and [response checks](https://github.com/cred-ninja/sdk/blob/573210e9a3f7c05edd5902d7ef1e26bd3f16bddb/packages/server/src/server.ts#L5754-L5821) describe the measurements for constrained brokered root and sub-delegated tokens at `/api/v1/use`, including a child minted by exchange. Measurements are made by the server. Cred Link tokens use the same broker route, and [Link issuance refuses custom ceilings](https://github.com/cred-ninja/sdk/blob/573210e9a3f7c05edd5902d7ef1e26bd3f16bddb/packages/server/src/__tests__/link-enforcement.test.ts#L689-L704 "refuses constraints on a connection_id delegation instead of dropping them"). No operation-based `/exercise` route exists at this baseline.
+The [meter registry](https://github.com/cred-ninja/sdk/blob/573210e9a3f7c05edd5902d7ef1e26bd3f16bddb/packages/server/src/metering.ts#L30-L55), [request checks](https://github.com/cred-ninja/sdk/blob/573210e9a3f7c05edd5902d7ef1e26bd3f16bddb/packages/server/src/server.ts#L5610-L5646) and [response checks](https://github.com/cred-ninja/sdk/blob/573210e9a3f7c05edd5902d7ef1e26bd3f16bddb/packages/server/src/server.ts#L5754-L5821) describe the measurements for constrained brokered root and sub-delegated tokens at `/api/v1/use`, including a child minted by exchange. Measurements are made by the server. Cred Link tokens use the same broker route, and [Link issuance refuses custom ceilings](https://github.com/cred-ninja/sdk/blob/573210e9a3f7c05edd5902d7ef1e26bd3f16bddb/packages/server/src/__tests__/link-enforcement.test.ts#L689-L704 "refuses constraints on a connection_id delegation instead of dropping them"). The typed `/exercise` route uses the same measurements for the supported catalogue operation. [Operation exercise fixtures](../../packages/server/src/__tests__/operation-exercise.test.ts) verify shared budgets, proof binding, nonce challenges, and dispatch.
 
 | Keys | Measured value and applicable types | Enforcement point |
 | --- | --- | --- |

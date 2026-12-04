@@ -18,6 +18,7 @@
  *   GET  /api/v1/providers                — list configured provider slugs (agent, Bearer auth)
  *   GET  /api/v1/connections              — list connections (agent, Bearer auth)
  *   POST /api/v1/use                      — brokered upstream API call (agent, Bearer auth)
+ *   POST /exercise                       — typed catalogue read (Delegation Token + DPoP)
  *   GET  /api/token/:provider             — compatibility token access route (agent, Bearer auth)
  *   POST /api/v1/delegate                 — delegate token or handle (agent, Bearer auth)
  *   POST /api/v1/subdelegate              — sub-delegate from a parent receipt; always brokered handle (agent, Bearer auth)
@@ -83,7 +84,7 @@ import {
 import type { RevokeDelegationResponse } from '@credninja/protocol';
 import { verifyReceiptChain } from './receipt-chain.js';
 import { auditOriginAndRoute, createRefusalAggregator } from './audit-route.js';
-import { capabilitiesSubsumed, inheritCapabilityExpirations, matchedPageParam, matchingCapabilityDeadline, validateCapabilities } from './capabilities.js';
+import { capabilitiesSubsumed, inheritCapabilityExpirations, matchedPageParam, matchingCapabilityDeadline, resolveOperationExercise, validateCapabilities } from './capabilities.js';
 import { ITEM_KEYS, REQUEST_METERS, RESPONSE_METERS, countItems, destinationWithinPrefix, meterSide } from './metering.js';
 import { ApprovalCapacityError, ApprovalStore, CIBA_GRANT_TYPE, createExternalCibaClient, type ApprovalRequest } from './ciba.js';
 import { DPOP_ACCEPTED_ALGS, dpopBindingFor, dpopRequestHash, readDpopHeader, verifyDpopProof } from './dpop.js';
@@ -372,12 +373,15 @@ export function createServer(config: ServerConfig) {
   const app = express();
   const invalidConstraintJson = new WeakSet<object>();
   const useRequestHashes = new WeakMap<object, string | null>();
+  // The operation input and its hash come from the same JSON, before auth middleware annotates req.body.
+  const operationExerciseBodies = new WeakMap<object, unknown>();
   /**
    * Request-scoped audit context: the verified workload (WIMSE subject) and,
    * once its Txn-Token verified, the transaction id. Every audit event the
    * request writes afterwards carries them.
    */
   const auditContext = new AsyncLocalStorage<{
+    classifyExercise?: true;
     txn?: string;
     workload?: { subject: string; trustDomain: string; proof: string };
   }>();
@@ -393,10 +397,14 @@ export function createServer(config: ServerConfig) {
     limit: '100kb',
     verify(req, _res, buffer) {
       if (capturesWorkloadBody(req)) workloadRequestBodies.set(req, Buffer.from(buffer));
-      if (req.method === 'POST' && /^\/api\/v1\/use\/?(?:\?|$)/i.test(req.url ?? '')) {
+      const operationExercise = /^\/exercise(?:\?|$)/.test(req.url ?? '');
+      if (req.method === 'POST' && (operationExercise || /^\/api\/v1\/use\/?(?:\?|$)/i.test(req.url ?? ''))) {
         let hash: string | null = null;
         try {
-          hash = dpopRequestHash(JSON.parse(buffer.toString('utf8')));
+          const text = buffer.toString('utf8');
+          const body: unknown = operationExercise ? parseStrictJson(text) : JSON.parse(text);
+          hash = dpopRequestHash(body);
+          if (operationExercise) operationExerciseBodies.set(req, body);
         } catch {
           hash = null;
         }
@@ -2037,11 +2045,11 @@ export function createServer(config: ServerConfig) {
     };
   }
 
-  /** What every /api/v1/use event says about the call. Never the query string. */
+  /** What every brokered exercise event says about the call. Never the query string. */
   function brokeredCallMetadata(delegationId: string, delegation: BrokeredDelegation, url?: string): Record<string, unknown> {
     return {
       delegationId,
-      ...(classifyBrokerCalls ? {} : { enforcementOptOuts: ['unclassified_broker_calls'] }),
+      ...(classifyBrokerCalls || auditContext.getStore()?.classifyExercise ? {} : { enforcementOptOuts: ['unclassified_broker_calls'] }),
       ...(delegation.link ? { linkAgentId: delegation.link.agentId } : {}),
       ...(url !== undefined ? auditOriginAndRoute(url, (origin) => KNOWN_PROVIDER_ORIGINS.has(origin)
         || (delegation.service === 'salesforce' && origin === delegation.instanceOrigin)) : {}),
@@ -3966,7 +3974,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     });
   }
 
-  function storeBrokeredDelegation(input: {
+  function makeBrokeredDelegation(input: {
     delegationId: string;
     accessToken: string;
     service: string;
@@ -3984,9 +3992,9 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     agentDid?: string;
     dpopJkt?: string;
     capabilities?: CredDelegationDetail[];
-  }): void {
+  }): BrokeredDelegation {
     const expiresAt = Date.now() + Math.max(1, input.expiresIn) * 1000;
-    brokeredDelegations.set(input.delegationId, {
+    return {
       accessToken: input.accessToken,
       service: input.service,
       userId: input.userId,
@@ -3999,7 +4007,11 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       ...(input.agentDid ? { agentDid: input.agentDid } : {}),
       ...(input.dpopJkt ? { dpopJkt: input.dpopJkt } : {}),
       ...(input.capabilities ? { capabilities: input.capabilities } : {}),
-    });
+    };
+  }
+
+  function storeBrokeredDelegation(input: Parameters<typeof makeBrokeredDelegation>[0]): void {
+    brokeredDelegations.set(input.delegationId, makeBrokeredDelegation(input));
     const timeout = setTimeout(() => brokeredDelegations.delete(input.delegationId), Math.max(1, input.expiresIn) * 1000);
     if (timeout.unref) timeout.unref();
   }
@@ -4065,7 +4077,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       agentDid: string | undefined;
       resource: { type: 'token' | 'connection'; id: string };
     } & (
-      | { path: '/api/v1/use'; ath: string; req: string }
+      | { path: '/api/v1/use' | '/exercise'; ath: string; req: string }
       | { path: '/api/v1/delegate' | '/bc-authorize' | '/api/v1/token'; ath?: never; req?: never }
     ),
   ): boolean {
@@ -4084,10 +4096,10 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         ...(input.req !== undefined ? { req: input.req } : {}),
         seenJti: dpopJtiSeen,
       });
-    const isUse = input.path === '/api/v1/use';
+    const isExercise = input.path === '/api/v1/use' || input.path === '/exercise';
     if (result.ok) {
-      if (!useDpopNonce || !isUse) return true;
-      const binding = { ath: input.ath, requestHash: input.req };
+      if (!useDpopNonce || !isExercise) return true;
+      const binding = { path: input.path, ath: input.ath, requestHash: input.req };
       const nonce = useDpopNonce.consume(result.nonce, binding);
       if (nonce === 'accepted') return true;
       if (nonce === 'required') {
@@ -4097,7 +4109,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       }
     }
     const failure = result.ok ? 'DPoP nonce was already used' : result.message;
-    const reason = isUse ? failure.split(input.agentDid).join('the bound agent') : failure;
+    const reason = isExercise ? failure.split(input.agentDid).join('the bound agent') : failure;
     writeAuditEventIfSupported({
       id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
       timestamp: new Date(),
@@ -4109,7 +4121,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       errorMessage: 'invalid_dpop_proof',
       metadata: { path: input.path, reason },
     });
-    refuseDpop(res, 401, 'invalid_dpop_proof', isUse ? 'DPoP proof is missing or invalid for this handle' : failure);
+    refuseDpop(res, 401, 'invalid_dpop_proof', isExercise ? 'DPoP proof is missing or invalid for this handle' : failure);
     return false;
   }
 
@@ -5285,7 +5297,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
   async function restoreTokenDelegation(
     delegationId: string,
     expiresAtSeconds: number,
-    out?: { connection: ConnectionSnapshot | null },
+    out: { connection: ConnectionSnapshot | null },
+    allowProviderRefresh: boolean,
   ): Promise<BrokeredDelegation | null | 'cumulative_unenforceable' | { revokedBy: string } | RestoreRefusal> {
     const record = await vault.getDelegation(delegationId);
     if (!record?.grant || !record.agentDid) return null;
@@ -5311,24 +5324,24 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       if (limits === null || (limits.length === 0 && !allowAgentsWithoutPermission)) {
         return { refused: 'permission_lapsed', ...refusedFor };
       }
-      const vaultEntry = await getVaultEntry(record.service, record.userId);
-      if ('status' in vaultEntry) return null;
-      accessToken = vaultEntry.entry.accessToken;
-      providerLifetime = handleLifetimeSeconds(vaultEntry.entry.expiresAt);
-      credentialScopes = vaultEntry.entry.scopes ?? [];
-      if (out) {
-        out.connection = {
-          entry: vaultEntry.entry,
-          held: withStoredDerivedScopes(record.service, vaultEntry.entry.scopes ?? []),
-        };
-      }
+      const vaultEntry = allowProviderRefresh
+        ? await getVaultEntry(record.service, record.userId)
+        : { entry: await vault.getStored({ provider: record.service, userId: record.userId }) };
+      if ('status' in vaultEntry || !vaultEntry.entry) return null;
+      const { entry } = vaultEntry;
+      if (!allowProviderRefresh && (!getProviderConfig(record.service)
+        || (entry.expiresAt !== undefined && entry.expiresAt.getTime() <= Date.now()))) return null;
+      accessToken = entry.accessToken;
+      providerLifetime = handleLifetimeSeconds(entry.expiresAt);
+      credentialScopes = entry.scopes ?? [];
+      out.connection = { entry, held: withStoredDerivedScopes(record.service, credentialScopes) };
     }
     cumulativeLedger.register({
       id: delegationId,
       ...(record.parentId ? { parentId: record.parentId } : {}),
       constraints: (grant.constraints ?? []) as DelegationConstraint[],
     });
-    storeBrokeredDelegation({
+    const brokered: Parameters<typeof makeBrokeredDelegation>[0] = {
       delegationId,
       accessToken,
       service: record.service,
@@ -5345,19 +5358,22 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       agentDid: record.agentDid,
       dpopJkt: grant.jkt,
       capabilities: grant.authorizationDetails as CredDelegationDetail[],
-    });
+    };
+    // A read-only restore is request-local and does not replace the legacy cache.
+    if (!allowProviderRefresh) return makeBrokeredDelegation(brokered);
+    storeBrokeredDelegation(brokered);
     return getBrokeredDelegation(delegationId);
   }
 
-  app.post('/api/v1/use', tokenRateLimiter, requireExerciseAuth, verifyWebBotAuth, async (req: Request, res: Response) => {
+  const brokerExercise = (path: '/api/v1/use' | '/exercise'): express.RequestHandler => async (req, res) => {
     try {
       const {
         delegation_id: bodyDelegationId,
-        url,
-        method,
+        url: legacyUrl,
+        method: legacyMethod,
         body,
         extra_headers: extraHeaders,
-      } = req.body as {
+      } = path === '/exercise' ? {} : req.body as {
         delegation_id?: string;
         url?: string;
         method?: string;
@@ -5414,6 +5430,12 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         refuseDelegationToken(res, 'Present the Delegation Token as Authorization: DPoP <token>', true);
         return;
       }
+      const operation = path === '/exercise' ? resolveOperationExercise(operationExerciseBodies.get(req)) : null;
+      if (path === '/exercise' && operation === null) {
+        res.status(400).json({ error: 'invalid_request', message: 'Expected github.issues.get with a repository resource and a positive issue number' });
+        return;
+      }
+      const { url, method } = operation ?? { url: legacyUrl, method: legacyMethod };
       if (!url || typeof url !== 'string') {
         res.status(400).json({ error: 'url is required' });
         return;
@@ -5428,6 +5450,21 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         return;
       }
 
+      const checkExerciseProof = (agentDid: string | undefined, service: string, userId: string): boolean => {
+        const requestHash = useRequestHashes.get(req) ?? null;
+        if (requestHash === null) {
+          res.status(400).json({ error: 'invalid_request', message: 'The request body has no canonical JSON form (RFC 8785)' });
+          return false;
+        }
+        return checkDpop(req, res, {
+          agentDid,
+          path,
+          ath: delegationTokenAth(presentedToken),
+          req: requestHash,
+          resource: { type: 'token', id: `${service}/${userId}` },
+        });
+      };
+
       const cached = getBrokeredDelegation(delegationId);
       let proofChecked = false;
       if (!cached) {
@@ -5437,23 +5474,12 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
             refuseDelegationToken(res, 'The Delegation Token does not match its delegation');
             return;
           }
-          const requestHash = useRequestHashes.get(req) ?? null;
-          if (requestHash === null) {
-            res.status(400).json({ error: 'invalid_request', message: 'The request body has no canonical JSON form (RFC 8785)' });
-            return;
-          }
-          if (!checkDpop(req, res, {
-            agentDid: record.agentDid,
-            path: '/api/v1/use',
-            ath: delegationTokenAth(presentedToken),
-            req: requestHash,
-            resource: { type: 'token', id: `${record.service}/${record.userId}` },
-          })) return;
+          if (!checkExerciseProof(record.agentDid, record.service, record.userId)) return;
           proofChecked = true;
         }
       }
       const restored: { connection: ConnectionSnapshot | null } = { connection: null };
-      const found = cached ?? await restoreTokenDelegation(delegationId, tokenExpiresAt!, restored);
+      const found = cached ?? await restoreTokenDelegation(delegationId, tokenExpiresAt!, restored, path === '/api/v1/use');
       if (found === 'cumulative_unenforceable') {
         res.status(403).json({
           error: CUMULATIVE_CONSTRAINT_UNENFORCEABLE,
@@ -5494,25 +5520,18 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         refuseDelegationToken(res, 'The Delegation Token does not match its delegation');
         return;
       }
-      if (!proofChecked) {
-        const requestHash = useRequestHashes.get(req) ?? null;
-        if (requestHash === null) {
-          res.status(400).json({ error: 'invalid_request', message: 'The request body has no canonical JSON form (RFC 8785)' });
-          return;
-        }
-        if (!checkDpop(req, res, {
-          agentDid: delegation.agentDid,
-          path: '/api/v1/use',
-          ath: delegationTokenAth(presentedToken),
-          req: requestHash,
-          resource: { type: 'token', id: `${delegation.service}/${delegation.userId}` },
-        })) return;
-      }
+      if (!proofChecked && !checkExerciseProof(delegation.agentDid, delegation.service, delegation.userId)) return;
       const revokedBy = await delegationRevokedBy(delegationId, delegation);
       if (revokedBy !== null) {
         refuseRevokedDelegation(res, delegationId, revokedBy, delegation);
         return;
       }
+      if (operation && (operation.provider !== delegation.service || delegation.link)) {
+        refuseBrokeredCall(delegationId, delegation, url, 'exercise_not_supported', { method: normalizedMethod });
+        res.status(403).json({ error: 'exercise_not_supported', message: 'This operation requires a vault-backed token for the operation\'s provider' });
+        return;
+      }
+      const classifyOperation = classifyBrokerCalls || operation !== null;
       const agentAtAuthorization = delegation.agentDid ? await vault.getAgentByDid?.(delegation.agentDid) : null;
       if (agentAtAuthorization?.status === 'suspended') {
         res.status(403).json({ error: 'agent_suspended', message: 'Agent is suspended' });
@@ -5640,7 +5659,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           return;
         }
       }
-      if (classifyBrokerCalls) {
+      if (classifyOperation) {
         const verdict = contentTypeMismatch(extraHeaders && typeof extraHeaders === 'object' ? extraHeaders : {})
           ? { outcome: 'not_mapped' as const, reason: 'content_type' }
           : evaluateOperation({ service: delegation.service, method: normalizedMethod, url: upstreamUrl, body }, guardResult.effectiveScopes);
@@ -5664,7 +5683,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           const named = withDerivedScopes(delegation.service, guardResult.effectiveScopes)
             .filter((scope) => withDerivedScopes(delegation.service, ops).includes(scope));
           if (named.length === 0) return false;
-          return classifyBrokerCalls
+          return classifyOperation
             ? evaluateOperation({ service: delegation.service, method: normalizedMethod, url: upstreamUrl, body }, named).outcome === 'allowed'
             : resolveBrokerUrl(delegation.service, url, named) !== null;
         },
@@ -5949,10 +5968,14 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         ...(truncated ? { truncated: true, truncatedAt: MAX_BROKER_RESPONSE_BYTES } : {}),
       });
     } catch (err) {
-      console.error('[/api/v1/use] Error:', err instanceof Error ? err.name : 'unknown');
+      console.error(`[${path}] Error:`, err instanceof Error ? err.name : 'unknown');
       res.status(502).json({ error: 'Brokered upstream request failed' });
     }
-  });
+  };
+  app.post('/api/v1/use', tokenRateLimiter, requireExerciseAuth, verifyWebBotAuth, brokerExercise('/api/v1/use'));
+  app.post(/^\/exercise$/, tokenRateLimiter, requireExerciseAuth, verifyWebBotAuth, (_req, _res, next) => {
+    auditContext.run({ ...auditContext.getStore(), classifyExercise: true }, next);
+  }, brokerExercise('/exercise'));
 
   app.post('/api/v1/delegate', ...delegateRouteHandlers, async (req: Request, res: Response) => {
     const correlationId = crypto.randomUUID();
