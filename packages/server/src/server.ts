@@ -83,7 +83,7 @@ import {
 import type { RevokeDelegationResponse } from '@credninja/protocol';
 import { verifyReceiptChain } from './receipt-chain.js';
 import { auditOriginAndRoute, createRefusalAggregator } from './audit-route.js';
-import { capabilitiesAllow, capabilitiesSubsumed, matchedPageParam, validateCapabilities } from './capabilities.js';
+import { capabilitiesSubsumed, inheritCapabilityExpirations, matchedPageParam, matchingCapabilityDeadline, validateCapabilities } from './capabilities.js';
 import { ITEM_KEYS, REQUEST_METERS, RESPONSE_METERS, countItems, destinationWithinPrefix, meterSide } from './metering.js';
 import { ApprovalCapacityError, ApprovalStore, CIBA_GRANT_TYPE, createExternalCibaClient, type ApprovalRequest } from './ciba.js';
 import { DPOP_ACCEPTED_ALGS, dpopBindingFor, dpopRequestHash, readDpopHeader, verifyDpopProof } from './dpop.js';
@@ -5621,7 +5621,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           return;
         }
       }
-      if (delegation.capabilities && !capabilitiesAllow(
+      const capabilityExpiry = delegation.capabilities ? matchingCapabilityDeadline(
         delegation.capabilities,
         delegation.service,
         normalizedMethod,
@@ -5634,7 +5634,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
             ? evaluateOperation({ service: delegation.service, method: normalizedMethod, url: upstreamUrl, body }, named).outcome === 'allowed'
             : resolveBrokerUrl(delegation.service, url, named) !== null;
         },
-      )) {
+      ) : Infinity;
+      const refuseCapability = () => {
         writeAuditEventIfSupported({
           id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
           timestamp: new Date(),
@@ -5647,6 +5648,9 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           metadata: { ...brokeredCallMetadata(delegationId, delegation, upstreamUrl), method: normalizedMethod },
         });
         res.status(403).json({ error: 'capability_denied', message: 'This call is outside the delegation\'s capabilities' });
+      };
+      if (capabilityExpiry <= Date.now()) {
+        refuseCapability();
         return;
       }
 
@@ -5768,6 +5772,17 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         if (requestDebit) cumulativeLedger.refund(requestDebit.debited, requestQuantities);
         requestDebit = null;
       };
+      const dispatchAt = Date.now();
+      if (tokenExpiresAt !== undefined && tokenExpiresAt * 1000 <= dispatchAt) {
+        refundRequestDebit();
+        refuseDelegationToken(res, 'The Delegation Token expired before the provider call');
+        return;
+      }
+      if (capabilityExpiry <= dispatchAt) {
+        refundRequestDebit();
+        refuseCapability();
+        return;
+      }
       if (txn && txnTokenExpired(txn.token.exp, txn.trust)) {
         refundRequestDebit();
         refuseBrokeredCall(delegationId, delegation, upstreamUrl, 'txn_token_expired', { method: normalizedMethod });
@@ -7542,14 +7557,14 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       }
       const parentCapabilities = (parentGrant?.authorizationDetails as CredDelegationDetail[] | undefined)
         ?? capabilitiesFor(service, parent.scopes);
-      let childCapabilities = capabilitiesFor(service, validation.grantedScopes);
+      let childCapabilities = inheritCapabilityExpirations(parentCapabilities, capabilitiesFor(service, validation.grantedScopes));
       if (requestedCapabilities !== undefined) {
         const checked = validateCapabilities(requestedCapabilities, service, validation.grantedScopes);
         if (!checked.ok) {
           res.status(400).json({ error: 'invalid_authorization_details', message: checked.message });
           return;
         }
-        childCapabilities = checked.details;
+        childCapabilities = inheritCapabilityExpirations(parentCapabilities, checked.details);
       } else if (!capabilitiesSubsumed(parentCapabilities, childCapabilities)) {
         const inherited = validateCapabilities(parentCapabilities, service, validation.grantedScopes);
         if (!inherited.ok) {

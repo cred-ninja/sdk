@@ -12,7 +12,7 @@
  * the catalogue does not name is refused: an unknown operation or resource
  * is never read as broad.
  */
-import { CRED_DELEGATION_TYPE, scopeCoveredBy, type CredDelegationDetail } from '@credninja/attenuation';
+import { CRED_DELEGATION_TYPE, parseCapabilityExpiry, scopeCoveredBy, type CredDelegationDetail } from '@credninja/attenuation';
 import { withDerivedScopes } from '@credninja/guard';
 import { brokerScopeEquivalent, googleScopeMatches } from './google-scopes.js';
 
@@ -98,10 +98,13 @@ export function validateCapabilities(
   let usesCatalogue = false;
   for (const raw of details) {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return { ok: false, message: 'each authorization_details entry must be an object' };
-    const { type, provider: p, operations, resources, ...rest } = raw as Record<string, unknown>;
+    const { type, provider: p, operations, resources, expires, ...rest } = raw as Record<string, unknown>;
     if (Object.keys(rest).length > 0) return { ok: false, message: `unknown member ${Object.keys(rest)[0]} in authorization_details` };
     if (type !== CRED_DELEGATION_TYPE) return { ok: false, message: `authorization_details type must be ${CRED_DELEGATION_TYPE}` };
     if (p !== provider) return { ok: false, message: `authorization_details provider must be ${provider}` };
+    if (expires !== undefined && (typeof expires !== 'string' || parseCapabilityExpiry(expires) === null)) {
+      return { ok: false, message: 'authorization_details expires must be a valid RFC 3339 UTC timestamp ending in Z' };
+    }
     if (!Array.isArray(operations) || operations.length === 0 || !operations.every((o) => typeof o === 'string' && o.length > 0)) {
       return { ok: false, message: 'operations must be a non-empty array of strings' };
     }
@@ -141,6 +144,7 @@ export function validateCapabilities(
         ? op
         : grantedScopes.find((scope) => brokerScopeEquivalent(scope, op)) ?? op)),
       ...(resources !== undefined ? { resources: [...(resources as string[])] } : {}),
+      ...(expires !== undefined ? { expires } : {}),
     });
   }
   return { ok: true, details: out };
@@ -183,54 +187,91 @@ function matchTemplate(template: string, url: URL): Record<string, string> | nul
 }
 
 /**
- * Whether one exercise (method and the already-resolved upstream URL) is
- * within the capabilities. A scope operation defers to the broker's scope
+ * The latest deadline of any matching capability, or -Infinity when none
+ * match. A scope operation defers to the broker's scope
  * rules (`scopeAllows`); a catalogue operation must match its method and
  * template and, when the entry names resources, bind one of them.
  */
-export function capabilitiesAllow(
+export function matchingCapabilityDeadline(
   details: readonly CredDelegationDetail[],
   provider: string,
   method: string,
   upstreamUrl: string,
   scopeAllows: (scopes: string[]) => boolean,
-): boolean {
+): number {
   let url: URL;
   try {
     url = new URL(upstreamUrl);
   } catch {
-    return false;
+    return -Infinity;
   }
+  let deadline = -Infinity;
   for (const detail of details) {
     if (detail.provider !== provider) continue;
+    const expiry = capabilityDeadline(detail);
+    if (expiry <= deadline) continue;
     const scopeOps = detail.operations.filter((op) => !catalogueOperation(op));
-    if (scopeOps.length > 0 && !detail.resources && scopeAllows(scopeOps)) return true;
+    if (scopeOps.length > 0 && !detail.resources && scopeAllows(scopeOps)) {
+      deadline = expiry;
+      continue;
+    }
     for (const name of detail.operations) {
       const op = catalogueOperation(name);
       if (!op || op.method !== method) continue;
       const bound = matchTemplate(op.url, url);
       if (!bound) continue;
-      if (!detail.resources) return true;
-      if (detail.resources.some((resource) => {
+      if (!detail.resources || detail.resources.some((resource) => {
         const wanted = op.resource ? parseResource(resource, op.resource.kind) : null;
         const same = op.resource?.kind === 'repo'
           ? (a: string | undefined, b: string) => a?.toLowerCase() === b.toLowerCase()
           : (a: string | undefined, b: string) => a === b;
         return wanted !== null && Object.entries(wanted).every(([k, v]) => same(bound[k], v));
-      })) return true;
+      })) {
+        deadline = expiry;
+        break;
+      }
     }
   }
-  return false;
+  return deadline;
 }
 
-/** Whether `child` is within `parent`: every child entry covered by one parent entry. */
-export function capabilitiesSubsumed(parent: readonly CredDelegationDetail[], child: readonly CredDelegationDetail[]): boolean {
+function capabilityDeadline(detail: CredDelegationDetail): number {
+  return detail.expires === undefined ? Infinity : parseCapabilityExpiry(detail.expires) ?? -Infinity;
+}
+
+function coversOperationsAndResources(p: CredDelegationDetail, c: CredDelegationDetail): boolean {
   const sameResource = (a: string, b: string) => (a.startsWith('repo:') ? a.toLowerCase() === b.toLowerCase() : a === b);
-  return child.every((c) => parent.some((p) => p.provider === c.provider
+  return p.provider === c.provider
     && c.operations.every((op) => p.operations.includes(op)
       || (!p.resources && !catalogueOperation(op) && p.operations.some((po) => !catalogueOperation(po)) && scopeCoveredBy(withDerivedScopes(p.provider, p.operations), op))
       || (!p.resources && catalogueOperation(op) !== undefined && operationGranted(catalogueOperation(op)!, p.operations)))
-    && (!p.resources || (c.resources !== undefined && c.resources.every((r) => p.resources!.some((pr) => sameResource(pr, r)))))));
+    && (!p.resources || (c.resources !== undefined && c.resources.every((r) => p.resources!.some((pr) => sameResource(pr, r)))));
+}
+
+export function capabilitiesSubsumed(parent: readonly CredDelegationDetail[], child: readonly CredDelegationDetail[]): boolean {
+  return child.every((detail) => {
+    const expiry = capabilityDeadline(detail);
+    return expiry > -Infinity && parent.some((cap) => coversOperationsAndResources(cap, detail) && capabilityDeadline(cap) >= expiry);
+  });
+}
+
+export function inheritCapabilityExpirations(
+  parent: readonly CredDelegationDetail[],
+  child: readonly CredDelegationDetail[],
+): CredDelegationDetail[] {
+  return child.map((detail) => {
+    if (detail.expires !== undefined) return detail;
+    let latest: CredDelegationDetail | undefined;
+    let deadline = -Infinity;
+    for (const candidate of parent) {
+      if (!coversOperationsAndResources(candidate, detail)) continue;
+      const expiry = capabilityDeadline(candidate);
+      if (expiry <= deadline) continue;
+      latest = candidate;
+      deadline = expiry;
+    }
+    return latest?.expires !== undefined ? { ...detail, expires: latest.expires } : detail;
+  });
 }
 
 /**
@@ -249,8 +290,9 @@ export function matchedPageParam(
   } catch {
     return null;
   }
+  const now = Date.now();
   for (const detail of details) {
-    if (detail.provider !== provider) continue;
+    if (detail.provider !== provider || capabilityDeadline(detail) <= now) continue;
     for (const name of detail.operations) {
       const op = catalogueOperation(name);
       if (op?.page && op.method === method && matchTemplate(op.url, url)) return op.page;

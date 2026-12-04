@@ -32,6 +32,18 @@ export interface CredDelegationDetail {
   provider: string;
   operations: string[];
   resources?: string[];
+  /** Exclusive RFC 3339 UTC deadline for this capability. */
+  expires?: string;
+}
+
+export function parseCapabilityExpiry(value: unknown): number | null {
+  if (typeof value !== 'string') return null;
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?Z$/u.exec(value);
+  if (!match || match[0] !== value) return null;
+  const fraction = (match[2] ?? '').padEnd(3, '0');
+  const canonical = `${match[1]}.${fraction}Z`;
+  const expiry = Date.parse(canonical);
+  return Number.isFinite(expiry) && new Date(expiry).toISOString() === canonical ? expiry : null;
 }
 
 export interface DelegationTokenClaims {
@@ -94,7 +106,8 @@ function isDetail(value: unknown): value is CredDelegationDetail {
   return d.type === CRED_DELEGATION_TYPE
     && nonEmptyString(d.provider)
     && stringArray(d.operations) && d.operations.length > 0
-    && (d.resources === undefined || stringArray(d.resources));
+    && (d.resources === undefined || stringArray(d.resources))
+    && (d.expires === undefined || parseCapabilityExpiry(d.expires) !== null);
 }
 
 /** The claim-set rules shared by minting and verification; null when valid. */

@@ -104,6 +104,7 @@ export {
   verifyDelegationToken,
   delegationTokenAth,
   receiptContentId,
+  parseCapabilityExpiry,
   DELEGATION_TOKEN_TYP,
   CRED_DELEGATION_TYPE,
   DELEGATION_TOKEN_MAX_LIFETIME_SECONDS,

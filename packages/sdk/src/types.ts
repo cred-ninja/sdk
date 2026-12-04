@@ -1,6 +1,7 @@
 /**
  * Cred SDK — Type definitions
  */
+import type { CredDelegationDetail } from '@credninja/attenuation';
 
 export interface CredCloudConfig {
   /** Agent token issued by Cred (starts with cred_at_) */
@@ -193,9 +194,10 @@ export interface DelegateParams {
    * RFC 9396 capabilities for a Delegation Token, type `cred_delegation`:
    * operations are granted scopes or catalogue operations (such as
    * `github.issues.create`), and resources narrow them (such as
-   * `repo:owner/name`). Default: the granted scopes.
+   * `repo:owner/name`). `expires` limits this capability to a UTC deadline.
+   * Default: the granted scopes.
    */
-  authorizationDetails?: Array<{ type: 'cred_delegation'; provider: string; operations: string[]; resources?: string[] }>;
+  authorizationDetails?: CredDelegationDetail[];
 }
 
 export interface TofuDelegateParams {

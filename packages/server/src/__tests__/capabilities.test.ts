@@ -5,8 +5,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   OPERATION_CATALOGUE,
-  capabilitiesAllow,
   capabilitiesSubsumed,
+  matchingCapabilityDeadline,
   validateCapabilities,
 } from '../capabilities.js';
 import type { CredDelegationDetail } from '@credninja/attenuation';
@@ -16,6 +16,17 @@ const gh = (operations: string[], resources?: string[]): CredDelegationDetail =>
 const drive = (operations: string[], resources?: string[]): CredDelegationDetail =>
   ({ type: 'cred_delegation', provider: 'google', operations, ...(resources ? { resources } : {}) });
 const noScopes = () => false;
+const capabilitiesAllow = (...args: Parameters<typeof matchingCapabilityDeadline>) => matchingCapabilityDeadline(...args) > Date.now();
+
+it('evaluates capability deadlines independently for each operation and resource', () => {
+  const anHourAgo = new Date(Date.now() - 3600_000).toISOString();
+  const details = [
+    { ...drive(['drive.files.get'], ['file:old']), expires: anHourAgo },
+    drive(['drive.files.get'], ['file:live']),
+  ];
+  expect(capabilitiesAllow(details, 'google', 'GET', 'https://www.googleapis.com/drive/v3/files/old', noScopes)).toBe(false);
+  expect(capabilitiesAllow(details, 'google', 'GET', 'https://www.googleapis.com/drive/v3/files/live', noScopes)).toBe(true);
+});
 
 const CASES: Record<string, { method: string; allow: string; deny: [string, string] }> = {
   'github.user.get': { method: 'GET', allow: 'https://api.github.com/user', deny: ['GET', 'https://api.github.com/user/emails'] },

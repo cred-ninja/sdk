@@ -62,6 +62,16 @@ describe('Delegation Token', () => {
     expect(result.ok && result.claims.delegation_constraints).toEqual(constraints);
   });
 
+  it('round-trips a valid capability expiry and rejects an invalid signed expiry', () => {
+    const detail = claims().authorization_details[0]!;
+    const bounded = claims({ authorization_details: [{ ...detail, expires: new Date((NOW + 60) * 1000).toISOString() }] });
+    expect(verifyDelegationToken(mintDelegationToken(bounded, signer), verifyOpts)).toEqual({ ok: true, claims: bounded });
+    const invalid = claims({ authorization_details: [{ ...detail, expires: '2026-02-30T00:00:00Z' }] });
+    expect(() => mintDelegationToken(invalid, signer)).toThrow(/authorization_details/);
+    expect(verifyDelegationToken(signCompactJws({ ...invalid }, signer, { typ: DELEGATION_TOKEN_TYP }), verifyOpts))
+      .toEqual({ ok: false, reason: 'malformed_claims' });
+  });
+
   it('refuses to mint a token whose client_id and act.sub differ', () => {
     expect(() => mintDelegationToken(claims({ act: { sub: 'did:key:z6MkOther' } }), signer)).toThrow(/client_id/);
   });
