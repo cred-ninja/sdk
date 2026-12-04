@@ -19,6 +19,7 @@ const TEST_TOFU_PATH = path.join(import.meta.dirname ?? __dirname, '../../.test-
 const TEST_SQLITE_TOFU_PATH = path.join(import.meta.dirname ?? __dirname, '../../.test-tofu.sqlite');
 const TEST_SQLITE_NONCE_PATH = path.join(import.meta.dirname ?? __dirname, '../../.test-web-bot-auth-nonces.sqlite');
 const DIRECTORY_TEST_HOST = 'cred.example.com';
+const LEGACY_TOKEN_DEPRECATION = `@${Date.UTC(2026, 11, 3) / 1000}`;
 
 function makeTestConfig(overrides?: Partial<ServerConfig>): ServerConfig {
   return {
@@ -868,6 +869,7 @@ describe('@credninja/server', () => {
       const res = await request(app).get('/api/token/google');
 
       expect(res.status).toBe(401);
+      expect(res.headers.deprecation).toBe(LEGACY_TOKEN_DEPRECATION);
       expect(res.body.error).toMatch(/Unauthorized/);
     });
 
@@ -913,6 +915,8 @@ describe('@credninja/server', () => {
         .set('Authorization', `Bearer ${TEST_TOKEN}`);
 
       expect(res.status).toBe(200);
+      expect(res.headers.deprecation).toBe(LEGACY_TOKEN_DEPRECATION);
+      expect(res.headers.link).toContain('packages/server/README.md#legacy-token-routes>; rel="deprecation"');
       expect(res.body.provider).toBe('google');
       expect(res.body.accessToken).toBe('ya29.test-access-token');
       expect(res.body.scopes).toEqual(['calendar.readonly']);
@@ -928,6 +932,7 @@ describe('@credninja/server', () => {
       const res = await request(app).delete('/api/token/google');
 
       expect(res.status).toBe(401);
+      expect(res.headers.deprecation).toBe(LEGACY_TOKEN_DEPRECATION);
     });
 
     it('returns 204 on successful revoke', async () => {
@@ -946,6 +951,8 @@ describe('@credninja/server', () => {
         .set('Authorization', `Bearer ${TEST_TOKEN}`);
 
       expect(res.status).toBe(204);
+      expect(res.headers.deprecation).toBe(LEGACY_TOKEN_DEPRECATION);
+      expect(res.headers.link).toContain('packages/server/README.md#legacy-token-routes>; rel="deprecation"');
 
       const entry = await vault.get({ provider: 'google', userId: 'default' });
       expect(entry).toBeNull();
@@ -1023,6 +1030,7 @@ describe('@credninja/server', () => {
         .set('Authorization', `Bearer ${TEST_TOKEN}`);
 
       expect(res.status).toBe(204);
+      expect(res.headers.deprecation).toBeUndefined();
       await expect(vault.get({ provider: 'google', userId: 'default' })).resolves.toBeNull();
     });
   });

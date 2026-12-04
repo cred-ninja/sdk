@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import fc from 'fast-check';
 import { SQLiteBackend } from '../storage/sqlite';
 
 const ID = 'perm_rate';
@@ -36,6 +37,39 @@ describe('checkPermissionRateLimit', () => {
     expect(backend.checkPermissionRateLimit(ID, 1, MINUTE, at(BOUNDARY))).toBe(true);
     for (let i = 1; i < 5; i += 1) expect(backend.checkPermissionRateLimit(ID, 1, MINUTE, at(BOUNDARY + i * 1000))).toBe(false);
     expect(backend.checkPermissionRateLimit(ID, 1, MINUTE, at(BOUNDARY + MINUTE))).toBe(true);
+  });
+
+  it('matches an admission-history model across permissions and time boundaries', () => {
+    const configuration = fc.record({
+      limit: fc.integer({ min: 1, max: 5 }),
+      windowMs: fc.integer({ min: 2, max: MINUTE }),
+    });
+    const scenario = configuration.chain(({ limit, windowMs }) =>
+      fc.record({
+        limit: fc.constant(limit),
+        windowMs: fc.constant(windowMs),
+        requests: fc.array(fc.record({
+          permission: fc.constantFrom('first', 'second'),
+          delay: fc.constantFrom(0, 1, windowMs - 1, windowMs, windowMs + 1),
+        }), { minLength: 2, maxLength: 40 }),
+      }),
+    );
+
+    let scenarioNumber = 0;
+    fc.assert(fc.property(scenario, ({ limit, windowMs, requests }) => {
+      const prefix = `scenario-${++scenarioNumber}`;
+      const admitted: Record<'first' | 'second', number[]> = { first: [], second: [] };
+      let now = BOUNDARY - 1;
+      for (const { permission, delay } of requests) {
+        now += delay;
+        const timestamps = admitted[permission];
+        const inWindow = timestamps.filter((timestamp) => now - timestamp < windowMs).length;
+        const accepted = inWindow < limit;
+        expect(backend.checkPermissionRateLimit(`${prefix}:${permission}`, limit, windowMs, at(now)))
+          .toBe(accepted);
+        if (accepted) timestamps.push(now);
+      }
+    }), { seed: 20261203, numRuns: 100 });
   });
 
   it('counts two requests in one millisecond', () => {

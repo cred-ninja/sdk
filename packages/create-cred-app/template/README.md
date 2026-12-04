@@ -52,8 +52,8 @@ Edit `.env` to configure:
 | `POST /api/v1/use` | `DPoP <token>` + DPoP | Broker an upstream API call with a Delegation Token and a fresh DPoP proof (`ath` = SHA-256 of the token) |
 | `GET /api/v1/connections` | Bearer | List stored provider connections |
 | `DELETE /api/v1/connections/:provider` | Bearer | Revoke a stored provider connection |
-| `GET /api/token/:provider` | Bearer | Compatibility token route, off unless `CRED_ALLOW_RAW_TOKENS=true` (deprecated) |
-| `DELETE /api/token/:provider` | Bearer | Revoke stored credentials |
+| `GET /api/token/:provider` | Bearer | Deprecated raw-token route. Use `POST /api/v1/delegate` and brokered use |
+| `DELETE /api/token/:provider` | Bearer | Deprecated connection revocation. Use `DELETE /api/v1/connections/:provider` |
 | `GET /health` | None | Health check |
 | `GET /providers` | Admin | List available providers |
 
