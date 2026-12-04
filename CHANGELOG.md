@@ -1,19 +1,25 @@
 # Changelog
 
-## [2.2.0] - Unreleased
+## [Unreleased]
 
-npm 2.2.0 for every `@credninja` package, PyPI 2.2.0 for the Python packages. Read the
+- Require a bound Transaction Token for opted-in Cred Link agents. Issuance and
+  brokered use check the configured workload, user, and effective grant. (#199)
+- Require Node 22.13 or later on the Node 22 line for the private development
+  workspace to match ESLint 10. Node 24 and 26 support is unchanged. (#165)
+
+## [2.2.0] - 2026-12-04
+
+npm 2.2.0 for every `@credninja` package. This section also records the Python
+changes in the release cut. PyPI 2.2.0 publication is pending. Read the
 [release and upgrade notes](docs/releases/npm-2.2.0.md) before upgrading a running
 deployment.
 
 ### GraphQL compatibility
 
-- Align the guard, server, MCP and generated server Node engine ranges with
-  GraphQL 17: `^22.0.0 || ^24.0.0 || >=26.0.0`. Node 23 and 25 are no longer
+- Align the workspace, guard, server, MCP and generated server Node engine ranges
+  with GraphQL 17: `^22.0.0 || ^24.0.0 || >=26.0.0`. Node 23 and 25 are no longer
   advertised for these consumers; packages without that runtime dependency keep
-  their existing declarations. The private development workspace requires
-  `^22.13.0 || ^24.0.0 || >=26.0.0`, the same range narrowed to ESLint 10's
-  Node 22 floor.
+  their existing declarations.
 - Adopt GraphQL 17's empty-selection grammar. Empty queries still require a query
   grant, Linear empty mutations still require `write`, and GitHub empty mutations
   remain unmapped. Provider schema validation is not performed by the classifier.
