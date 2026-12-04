@@ -38,6 +38,7 @@ import {
 } from '@credninja/protocol';
 import type { Connection, LinkAccessResult, LinkMachineErrorCode, LinkProviderSlug } from '@credninja/protocol';
 import { linkVaultUserId } from '@credninja/vault';
+import type { AuditEvent } from '@credninja/vault';
 import type { RequestAgentPrincipal } from '../config.js';
 import { resolveTofuPrincipal, toTofuPrincipalId } from '../tofu-bridge.js';
 import type { LinkContext } from './core.js';
@@ -188,7 +189,10 @@ function providerGrantedGrantable(provider: LinkProviderSlug, providerScopes: re
  * `connection_id`; then it runs checkLinkAccess and either denies with the
  * typed code or records the allowed access for the guard and the handler.
  */
-export function linkDelegatePrecheck(deps: LinkEnforcementDeps) {
+export function linkDelegatePrecheck(
+  deps: LinkEnforcementDeps,
+  resolveTxnAgent?: (req: Request, connectionId: string) => Promise<string | undefined>,
+) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     const body = req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : null;
     if (!body || body.connection_id === undefined) {
@@ -216,9 +220,12 @@ export function linkDelegatePrecheck(deps: LinkEnforcementDeps) {
         return;
       }
       const appClientId = typeof body.appClientId === 'string' ? body.appClientId : 'local';
-      const identity = await resolveLinkAgentId(deps, req, typeof body.service === 'string'
-        ? { service: body.service, userId: connectionId, appClientId, requestedScopes: Array.isArray(body.scopes) ? body.scopes as string[] : undefined }
-        : undefined);
+      const txnAgent = await resolveTxnAgent?.(req, connectionId);
+      const identity = txnAgent === undefined
+        ? await resolveLinkAgentId(deps, req, typeof body.service === 'string'
+          ? { service: body.service, userId: connectionId, appClientId, requestedScopes: Array.isArray(body.scopes) ? body.scopes as string[] : undefined }
+          : undefined)
+        : { ok: true, agentId: txnAgent };
       if (!identity.ok) {
         sendLinkError(req, res, LINK_MACHINE_ERROR_STATUS.permission_required, 'permission_required');
         return;
@@ -277,8 +284,8 @@ export interface LinkDelegateHandlerDeps extends LinkEnforcementDeps {
    * `agentDid`'s key and to `link`; `extra` joins the response.
    */
   issueToken: (req: Request, res: Response, input: {
-    /** Writes the issuance audit event; called after the delegation is recorded, before the response. */
-    audit: () => void;
+    /** Written after the delegation is recorded, with the request's audit context. */
+    audit: AuditEvent;
     delegationId: string;
     agentDid: string;
     service: string;
@@ -407,7 +414,7 @@ export async function handleLinkDelegate(deps: LinkDelegateHandlerDeps, req: Req
   }
 
   await deps.issueToken(req, res, {
-    audit: () => ctx.vault.writeAuditEvent({
+    audit: {
       id: newId(LINK_ID_PREFIXES.auditEvent),
       timestamp: new Date(),
       actor: { type: 'agent', id: state.agentId },
@@ -418,7 +425,7 @@ export async function handleLinkDelegate(deps: LinkDelegateHandlerDeps, req: Req
       scopesGranted: scopes,
       correlationId: requestId(req, res),
       metadata: { connection_id: connection.id, grant_id: grant.id, grant_version: grant.version, client_id: connection.client_id },
-    }),
+    },
     delegationId,
     agentDid: agentDid!,
     service: connection.provider,

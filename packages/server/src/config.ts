@@ -43,6 +43,16 @@ export type AgentRequestAuthResult =
 export type AgentRequestVerifier =
   (req: Request) => AgentRequestAuthResult | Promise<AgentRequestAuthResult>;
 
+/** Require a Txn-Token for one agent's access to one Cred Link client. */
+export interface LinkTxnTokenPolicy {
+  clientId: string;
+  agentId: string;
+  /** WIMSE workload subject, also mapped by the external identity configuration. */
+  workloadSubject: string;
+  /** Verified transaction user IDs mapped to exact connection subjects for this client. */
+  subjects: Readonly<Record<string, string>>;
+}
+
 export interface ExternalIdentityConfig {
   sources: readonly ExternalIdentitySource[];
   mappings: readonly ExternalIdentityMapping[];
@@ -55,6 +65,8 @@ export interface ExternalIdentityConfig {
    * brokered calls. A trust domain with `required` (the default) must send one.
    */
   txnTokens?: Readonly<Record<string, TxnTokenTrust>>;
+  /** Programmatic opt-in for Link handle issuance and exercise, including existing handles. */
+  linkTxnTokens?: readonly LinkTxnTokenPolicy[];
   /**
    * Cred's own workload identity, for signed responses
    * (draft-ietf-wimse-http-signature-08 §3.5). When set, a verified request

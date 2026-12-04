@@ -96,6 +96,7 @@ export interface CreateLinkServiceOptions {
   customVerifier: boolean;
   /** Checks the agent's did:key and its DPoP proof on a Link delegate call. */
   checkAgentKey: Parameters<typeof handleLinkDelegate>[0]['checkAgentKey'];
+  resolveTxnAgent?: Parameters<typeof linkDelegatePrecheck>[1];
   /** Records a Link delegation and sends its Delegation Token. */
   issueToken: Parameters<typeof handleLinkDelegate>[0]['issueToken'];
   /** Revokes a delegation bound to the authenticated client's connection. */
@@ -275,7 +276,7 @@ export function createLinkService(options: CreateLinkServiceOptions): LinkServic
       app.post('/admin/link/clients/:client_id/enable', adminLimiter, gate, adminAuth, admin((c, req, res) => handleAdminSetClientStatus(c, req, res, 'active')));
     },
     delegatePrecheck: (() => {
-      const precheck = linkDelegatePrecheck(enforcement);
+      const precheck = linkDelegatePrecheck(enforcement, options.resolveTxnAgent);
       return (req: Request, res: Response, next: NextFunction) => {
         const body = req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : null;
         if (!body || body.connection_id === undefined) {
