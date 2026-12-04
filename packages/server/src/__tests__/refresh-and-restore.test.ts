@@ -18,6 +18,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import crypto from 'node:crypto';
+import { createDpopProof } from '@credninja/sdk';
 import { createServer } from '../server.js';
 import { actorTokenFor, delegateAs, exerciseAs, newAgent, type AgentIdentity } from './token-helpers.js';
 import type { ServerConfig } from '../config.js';
@@ -91,7 +92,10 @@ async function serverWithConnection(dir: string, expiresAt: Date) {
  */
 type Issuer = Awaited<ReturnType<typeof serverWithConnection>>;
 
-async function restoredWorld(beforeRestart?: (issuer: Issuer, agent: AgentIdentity, permissionId: string) => Promise<void>) {
+async function restoredWorld(
+  beforeRestart?: (issuer: Issuer, agent: AgentIdentity, permissionId: string) => Promise<void>,
+  restartConfig?: Partial<ServerConfig>,
+) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cred-refresh-restore-'));
   tmpDirs.push(dir);
   const issuer = await serverWithConnection(dir, new Date(Date.now() + 3_600_000));
@@ -116,12 +120,29 @@ async function restoredWorld(beforeRestart?: (issuer: Issuer, agent: AgentIdenti
     expiresAt: new Date(Date.now() - 60_000),
   });
   await beforeRestart?.(issuer, agent, permission.id);
-  const restarted = createServer(config(dir));
+  const restarted = createServer({ ...config(dir), ...restartConfig });
   await restarted.vault.init();
   return { restarted, agent, token: issued.body.access_token as string };
 }
 
 describe('cold restore on /api/v1/use waits for the bound key before refreshing', () => {
+  it('waits for the resource nonce before restoring or refreshing a handle', async () => {
+    const { restarted, token, agent } = await restoredWorld(undefined, { useDpopNonceMode: 'single-process' });
+    const calls = provider();
+    const body = { url: GMAIL_READ_URL, method: 'GET' };
+    const challenge = await exerciseAs(restarted.app, agent, token, body, { base: BASE });
+    expect(challenge.status).toBe(401);
+    expect(challenge.body.error).toBe('use_dpop_nonce');
+    expect(calls).toEqual({ refresh: 0, upstream: [] });
+
+    const result = await request(restarted.app).post('/api/v1/use')
+      .set('Authorization', `DPoP ${token}`)
+      .set('DPoP', createDpopProof(agent, 'POST', `${BASE}/api/v1/use`, token, body, challenge.headers['dpop-nonce']))
+      .send(body);
+    expect(result.status).toBe(200);
+    expect(calls).toEqual({ refresh: 1, upstream: [`Bearer ${REFRESHED_TOKEN}`] });
+  });
+
   it('refreshes nothing for a proof by a different key', async () => {
     const world = await restoredWorld();
     const intruder: AgentIdentity = await newAgent();

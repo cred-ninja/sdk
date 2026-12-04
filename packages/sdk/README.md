@@ -116,6 +116,10 @@ even together with the deployment's agent token, cannot make a call: each `use()
 DPoP proof whose `ath` is the SHA-256 of the token and whose `cred_req` covers the exact request
 body. A token sub-delegated to another agent is bound to that agent's key, not yours.
 
+When the broker uses the resource-server nonce profile, `use()` answers a
+401 DPoP nonce challenge once, with the same token and body and a fresh proof.
+The retry goes directly to the broker URL. [Server configuration](../server/README.md#resource-server-dpop-nonce)
+
 For agent-to-agent handoff, the delegating agent calls `cred.subDelegateGrant({ ..., delegatorIdentity })`
 for a single-use grant, and the receiving agent calls
 `cred.redeemDelegationGrant({ delegationGrant, agentIdentity })` for its own Delegation Token.

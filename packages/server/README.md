@@ -239,6 +239,39 @@ Cred's outbound connection to an external OpenID Provider uses
 [OpenID CIBA Poll](https://openid.net/specs/openid-client-initiated-backchannel-authentication-core-1_0.html#token_response).
 Configure that provider separately with the `CRED_CIBA_*` settings.
 
+### Resource-server DPoP nonce
+
+For a deployment running one Cred server process, set
+`CRED_USE_DPOP_NONCE_MODE=single-process` or pass
+`useDpopNonceMode: 'single-process'` to `createServer()`. The default is off.
+With the profile enabled, a valid proof on `POST /api/v1/use` needs a nonce.
+The broker challenges a missing, expired, or mismatched nonce before it
+refreshes a provider credential or calls the provider. It sends HTTP 401,
+`WWW-Authenticate: DPoP error="use_dpop_nonce"`, `DPoP-Nonce`, and
+`Cache-Control: no-store`. [RFC 9449 §9](https://www.rfc-editor.org/rfc/rfc9449.html#section-9)
+
+The TypeScript and Python SDKs (including Python's async client) answer a
+single DPoP challenge with one nonce header once per `use()` call.
+They resend the same token and body and sign a
+fresh proof with the nonce and a new `jti`. A configured request signer also
+signs the retry. Custom clients should follow the same exchange and send the
+retry directly to the same public URL. A second challenge is returned to the
+caller as an error. Both attempts count toward the broker's rate limit.
+
+Each challenge has its own nonce, bound to the Delegation Token and the
+canonical request body. It lasts 60 seconds and can be accepted once. The
+server process holds the issuer key, spent nonces and proof replay state.
+Independent challenges can be answered concurrently. A process restart
+invalidates outstanding challenges.
+
+Upgrade callers before enabling the profile. A caller that sends a valid
+proof without handling the challenge receives a 401. Behind a reverse proxy,
+set `REDIRECT_BASE_URI` to the public base URL and pass the challenge headers
+through to the client. This profile covers `/api/v1/use`, including Cred Link
+delegations. Authorization-server nonce challenges for root issuance,
+exchange and CIBA, and shared nonce and replay state for multiple replicas
+remain open. [Issue #116](https://github.com/cred-ninja/sdk/issues/116)
+
 ### Legacy token routes
 
 Both methods on `/api/token/:provider` are deprecated as of December 3, 2026.
@@ -899,6 +932,7 @@ All configuration via environment variables (or `.env` file):
 | `CRED_ALLOW_REDELEGATION_AFTER_REVOCATION` | No | `false` (default): an agent whose delegation or Permission was revoked is issued nothing on that service until it is granted a Permission again (`403 agent_access_revoked`). `true`: deprecated, lets it ask again at once, logs a warning at startup and marks each such issuance in the audit log (`enforcementOptOuts`) |
 | `CRED_ALLOW_UNCLASSIFIED_BROKER_CALLS` | No | `false` (default): each `/api/v1/use` call is classified, and refused with `403 operation_not_mapped` or `403 scope_insufficient`. `true`: deprecated, forwards any call the URL allowlist admits, so a read-only scope can reach a write endpoint; logs a warning at startup and marks every `/api/v1/use` audit event (`enforcementOptOuts`). Also read by `@credninja/mcp` in local mode, where it also follows redirects |
 | `CRED_REQUIRE_DPOP` | No | Removed: ignored, with a warning at startup. Every delegation, Cred Link's included, is a DPoP-bound Delegation Token, and a Link token is never issued to the shared static Bearer identity |
+| `CRED_USE_DPOP_NONCE_MODE` | No | `off` (default) or `single-process`. See [Resource-server DPoP nonce](#resource-server-dpop-nonce) |
 | `CRED_REQUIRE_AGENT_IDENTITY` | No | Ignored and deprecated: `/api/v1/subdelegate` always requires an `actor_token` proving the caller is the agent the parent receipt names |
 | `WEB_BOT_AUTH_MODE` | No | `off` (default), `optional`, or `require` for ingress Web Bot Auth verification |
 | `WEB_BOT_AUTH_NONCE_STORE` | No | `memory` (default) or `sqlite` for replay defense state |

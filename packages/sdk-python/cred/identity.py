@@ -218,6 +218,8 @@ def create_dpop_proof(
     htu: str,
     handle: Optional[str] = None,
     request_body: Optional[Any] = None,
+    *,
+    nonce: Optional[str] = None,
 ) -> str:
     """Create a DPoP proof (RFC 9449) signed with the agent's own did:key.
 
@@ -238,6 +240,7 @@ def create_dpop_proof(
             its RFC 8785 (JCS) serialization, so it authorizes this one
             request and no other. Raises :class:`CanonicalJsonError` (a
             ``ValueError``) when the body has no JCS form.
+        nonce: DPoP-Nonce challenge value for this endpoint, if any.
 
     Returns:
         The proof as a compact JWS, for the ``DPoP`` request header.
@@ -270,6 +273,8 @@ def create_dpop_proof(
         claims["ath"] = dpop_ath(handle)
     if request_body is not None:
         claims["cred_req"] = dpop_request_hash(request_body)
+    if nonce is not None:
+        claims["nonce"] = nonce
 
     return _sign_compact_jws(private_key_obj, header, claims)
 

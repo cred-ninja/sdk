@@ -104,9 +104,15 @@ Broker an upstream API request through the Cred server with a Delegation Token (
 
 `token` and the same `agent_identity` the token was issued to are required (`invalid_config` otherwise). The `DPoP` proof commits to the token (`ath`, SHA-256 of the token) and to this exact request (`cred_req`: URL, method, body and extra headers).
 
-### `create_dpop_proof(identity, htm, htu, handle=None, request_body=None) → str`
+Both `Cred.use()` and `AsyncCred.use()` answer a 401 DPoP nonce challenge
+once, with the same token and body and a fresh proof. [Server configuration](../server/README.md#resource-server-dpop-nonce)
+
+### `create_dpop_proof(identity, htm, htu, handle=None, request_body=None, *, nonce=None) → str`
 
 Build a DPoP proof (compact JWS, `typ: dpop+jwt`, EdDSA) for one request, signed with the agent's Ed25519 key. `htu` is the request URL without query or fragment; `handle` (the token string for `/api/v1/use`) adds `ath`, its base64url SHA-256. `request_body` adds `cred_req`, the base64url SHA-256 of the RFC 8785 (JCS) serialization of the whole JSON body sent, so the proof authorizes that one request; `use()` sets it for you. `canonical_json(value)` exposes the JCS serializer. The client methods above call this for you; make a new proof per request, since the server rejects a replayed `jti` or a proof older than two minutes.
+
+Supply `nonce` when signing a proof for a retry to the endpoint that issued
+the `DPoP-Nonce` challenge.
 
 ### `get_user_connections(user_id, app_client_id=None) → list[Connection]`
 

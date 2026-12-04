@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { generateKeyPairSync, sign } from 'node:crypto';
+import { createDpopProof } from '@credninja/sdk';
 import { CredGuard, clientGrantPolicy } from '@credninja/guard';
 import type { CredPolicy, GuardContext } from '@credninja/guard';
 import { LINK_OPAQUE_FAILURE_BODY } from '@credninja/protocol';
@@ -45,6 +46,28 @@ async function harness(overrides: Parameters<typeof makeHarness>[0] = {}): Promi
 }
 
 describe('Link delegation enforcement without a Guard', () => {
+  it('challenges for a resource nonce before brokering a Link delegation', async () => {
+    const { app, fake } = await harness({ useDpopNonceMode: 'single-process' });
+    const client = await registerClient(app);
+    const connectionId = await connectAndActivate(app, client);
+    const issued = await delegate(app, { connection_id: connectionId, scopes: ['calendar.readonly'] });
+    expect(issued.status).toBe(200);
+    const token: string = issued.body.access_token;
+    const agent = await agentFor(app);
+    const body = { url: CALENDAR_URL, method: 'GET' };
+    const first = await exerciseAs(app, agent, token, body, { base: BASE });
+    expect(first.status).toBe(401);
+    expect(first.body.error).toBe('use_dpop_nonce');
+    expect(fake.upstream).toHaveLength(0);
+
+    const retry = await request(app).post('/api/v1/use')
+      .set('Authorization', `DPoP ${token}`)
+      .set('DPoP', createDpopProof(agent, 'POST', `${BASE}/api/v1/use`, token, body, first.headers['dpop-nonce']))
+      .send(body);
+    expect(retry.status, JSON.stringify(retry.body)).toBe(200);
+    expect(fake.upstream).toHaveLength(1);
+  });
+
   it('hands out no Link raw token while CRED_ALLOW_RAW_TOKENS is off, even with the client flag', async () => {
     const { app } = await harness({ allowRawTokens: false });
     const client = await registerClient(app, { allow_raw_tokens: true });

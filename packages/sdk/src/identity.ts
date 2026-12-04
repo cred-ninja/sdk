@@ -360,7 +360,8 @@ export function createActorToken(identity: Pick<AgentIdentity, 'did' | 'privateK
  * that exact request (`cred_req`, base64url SHA-256 of its RFC 8785 form):
  * a /api/v1/use proof authorizes one upstream call, with this URL, method,
  * body and headers. The server rejects a proof older than two
- * minutes or a replayed `jti`; make a new one per request.
+ * minutes or a replayed `jti`; make a new one per request. Supply `nonce`
+ * when answering a DPoP-Nonce challenge for this endpoint.
  */
 export function createDpopProof(
   identity: Pick<AgentIdentity, 'did' | 'privateKey'>,
@@ -368,6 +369,7 @@ export function createDpopProof(
   htu: string,
   handle?: string,
   requestBody?: unknown,
+  nonce?: string,
 ): string {
   const key = createPrivateKey({
     key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.from(identity.privateKey)]),
@@ -383,6 +385,7 @@ export function createDpopProof(
     jti: randomUUID(),
     ...(handle !== undefined ? { ath: createHash('sha256').update(handle, 'ascii').digest('base64url') } : {}),
     ...(requestBody !== undefined ? { cred_req: createHash('sha256').update(canonicalJson(requestBody), 'utf8').digest('base64url') } : {}),
+    ...(nonce !== undefined ? { nonce } : {}),
   })}`;
   return `${signingInput}.${sign(null, Buffer.from(signingInput, 'utf8'), key).toString('base64url')}`;
 }

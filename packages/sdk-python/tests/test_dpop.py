@@ -298,6 +298,86 @@ class TestClientSendsDpop:
         tampered = dict(sent, url="https://api.example.com/other")
         assert claims["cred_req"] != expected_cred_req(tampered)
 
+    @pytest.mark.parametrize("asynchronous", [False, True])
+    @pytest.mark.parametrize("second_status", [200, 401])
+    def test_use_retries_one_resource_challenge(self, asynchronous, second_status):
+        identity = generate_agent_identity()
+        nonce = "fixture.nonce"
+        challenge = {
+            "WWW-Authenticate": 'DPoP realm="fixture, broker", Error="use_dpop_nonce", algs="EdDSA"',
+            "DPoP-Nonce": nonce,
+        }
+        body = {"summary": {"value": "Fixture"}}
+        attempts = []
+
+        def broker(request):
+            attempts.append(request)
+            if len(attempts) == 1:
+                # A caller mutating its data while the POST is in flight cannot change the retry.
+                body["summary"]["value"] = "Changed"
+            if len(attempts) == 1 or second_status == 401:
+                return httpx.Response(401, json={"error": "use_dpop_nonce"}, headers=challenge)
+            return httpx.Response(200, json=USE_RESPONSE)
+
+        params = dict(token=DELEGATION_TOKEN, url="https://api.example.com/items",
+                      method="POST", body=body, agent_identity=identity)
+
+        async def use_async():
+            async with AsyncCred(agent_token=TOKEN, base_url=BASE_URL) as client:
+                return await client.use(**params)
+
+        def run():
+            if asynchronous:
+                return asyncio.run(use_async())
+            with Cred(agent_token=TOKEN, base_url=BASE_URL) as client:
+                return client.use(**params)
+
+        with respx.mock as router:
+            router.post(f"{BASE_URL}/api/v1/use").mock(side_effect=broker)
+            if second_status == 401:
+                with pytest.raises(CredError) as exc:
+                    run()
+                assert exc.value.code == "use_dpop_nonce"
+            else:
+                assert run().ok
+
+        first, retry = attempts
+        assert first.content == retry.content
+        assert json.loads(retry.content)["body"]["summary"]["value"] == "Fixture"
+        first_claims = decode_proof(first.headers["DPoP"])[1]
+        assert "nonce" not in first_claims
+        proof = retry.headers["DPoP"]
+        _, retry_claims, signature = decode_proof(proof)
+        assert retry_claims["nonce"] == nonce
+        assert retry_claims["jti"] != first_claims["jti"]
+        assert retry_claims["htu"] == f"{BASE_URL}/api/v1/use"
+        assert retry_claims["ath"] == expected_ath(DELEGATION_TOKEN)
+        assert retry_claims["cred_req"] == expected_cred_req(json.loads(first.content))
+        assert retry.headers["Authorization"] == first.headers["Authorization"] == f"DPoP {DELEGATION_TOKEN}"
+        Ed25519PublicKey.from_public_bytes(identity.public_key).verify(signature, proof.rsplit(".", 1)[0].encode("ascii"))
+
+    @pytest.mark.parametrize(
+        ("challenge", "nonce_headers"),
+        [
+            ('Bearer error="use_dpop_nonce"', [("DPoP-Nonce", "fixture.nonce")]),
+            ('DPoP error="invalid_dpop_proof"', [("DPoP-Nonce", "fixture.nonce")]),
+            ('DPoP error_description="use_dpop_nonce"', [("DPoP-Nonce", "fixture.nonce")]),
+            ('DPoP error="use_dpop_nonce"', [("DPoP-Nonce", "one"), ("DPoP-Nonce", "two")]),
+            ('DPoP error="use_dpop_nonce"', []),
+        ],
+    )
+    def test_use_requires_a_dpop_challenge_and_a_single_nonce(self, challenge, nonce_headers):
+        response = httpx.Response(
+            401, json={"error": "invalid_dpop_proof"},
+            headers=[("WWW-Authenticate", challenge), *nonce_headers],
+        )
+        with respx.mock as router, Cred(agent_token=TOKEN, base_url=BASE_URL) as client:
+            route = router.post(f"{BASE_URL}/api/v1/use").mock(return_value=response)
+            with pytest.raises(CredError) as exc:
+                client.use(DELEGATION_TOKEN, url="https://api.example.com/items", agent_identity=generate_agent_identity())
+            assert exc.value.code == "invalid_dpop_proof"
+            assert route.call_count == 1
+
     def test_use_without_identity_or_token_raises_before_http(self):
         with respx.mock:
             with Cred(agent_token=TOKEN, base_url=BASE_URL) as cred:

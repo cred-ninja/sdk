@@ -26,7 +26,7 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-async function listening(opts: { txn?: boolean } = {}) {
+async function listening(opts: { txn?: boolean; nonce?: 'single-process'; scopes?: string[] } = {}) {
   const port = await freePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   const b = trustDomain('domain-b.example');
@@ -34,7 +34,8 @@ async function listening(opts: { txn?: boolean } = {}) {
   const tts = txnIssuer('domain-b.example');
   const s = await wimseServer({
     domains: [b], mapSubject: () => w.subject,
-    config: { redirectBaseUri: baseUrl },
+    config: { redirectBaseUri: baseUrl, ...(opts.nonce ? { useDpopNonceMode: opts.nonce } : {}) },
+    ...(opts.scopes ? { scopes: opts.scopes } : {}),
     ...(opts.txn ? { txnTokens: { 'domain-b.example': tts.trust() } } : {}),
   });
   const server = http.createServer(s.app);
@@ -56,6 +57,33 @@ function providerOnly() {
 }
 
 describe('SDK signRequest with createWimseHttpSigner', () => {
+  it('re-signs a challenged WIMSE write and calls the provider one time', async () => {
+    const scopes = ['calendar.events'];
+    const s = await listening({ txn: true, nonce: 'single-process', scopes });
+    const seen = providerOnly();
+    let txn = s.tts.mint({ scope: 'calendar.write' });
+    const sign = createWimseHttpSigner({ wit: s.w.wit, privateKey: s.w.key.privateKey, alg: 'ES256', txnToken: () => txn });
+    const signRequest = vi.fn(sign);
+    const cred = new Cred({ baseUrl: s.baseUrl, signRequest });
+    const agentIdentity = s.agent;
+    const minted = await cred.delegateHandle({ service: 'google', userId: 'default', appClientId: 'local', scopes, agentIdentity });
+    txn = s.tts.mint({ scope: 'calendar.write' });
+    signRequest.mockClear();
+
+    const used = await cred.use({
+      token: minted.token, url: CALENDAR, method: 'POST', agentIdentity, body: { summary: 'Controlled fixture event' },
+    });
+    expect(used.status).toBe(200);
+    expect(signRequest).toHaveBeenCalledTimes(2);
+    const [first, retry] = signRequest.mock.calls.map(([signed]) => signed);
+    expect(first?.body).toBe(retry?.body);
+    expect(first?.headers.DPoP).not.toBe(retry?.headers.DPoP);
+    expect(signRequest.mock.results[0]?.value['signature-input']).not.toBe(signRequest.mock.results[1]?.value['signature-input']);
+    expect(seen).toHaveLength(1);
+    expect(vi.mocked(fetch).mock.calls.find(([target]) => target === CALENDAR)?.[1]?.method).toBe('POST');
+    expect(Object.keys(seen[0])).not.toContain('txn-token');
+  });
+
   it('delegates and makes a brokered call with a bound Txn-Token, end to end', async () => {
     const s = await listening({ txn: true });
     const seen = providerOnly();

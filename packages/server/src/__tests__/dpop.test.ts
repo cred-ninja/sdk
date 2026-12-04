@@ -116,8 +116,8 @@ function use(app: App, token: string, proof?: string, body: Record<string, unkno
 }
 
 /** A proof for exactly this request body, as the SDK's use() makes it. */
-function proofFor(agent: AgentIdentity, delegationId: string, body: Record<string, unknown> = useBody(delegationId)) {
-  return createDpopProof(agent, 'POST', `${BASE}/api/v1/use`, delegationId, body);
+function proofFor(agent: AgentIdentity, delegationId: string, body: Record<string, unknown> = useBody(delegationId), nonce?: string) {
+  return createDpopProof(agent, 'POST', `${BASE}/api/v1/use`, delegationId, body, nonce);
 }
 
 function useAs(app: App, agent: AgentIdentity, delegationId: string) {
@@ -161,6 +161,7 @@ function mockUpstream() {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   for (const dir of tmpDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -364,6 +365,98 @@ describe('DPoP at exercise (/api/v1/use)', () => {
     const res = await use(app, id, `${proof}, ${proof}`);
     expect(res.status).toBe(401);
     expect(res.body.error).toBe('invalid_dpop_proof');
+  });
+});
+
+describe('opt-in resource-server DPoP nonce', () => {
+  it('defaults to off and accepts the explicit single-process profile', () => {
+    vi.stubEnv('VAULT_PASSPHRASE', 'test-passphrase-not-for-production');
+    vi.stubEnv('AGENT_TOKEN', TEST_TOKEN);
+    vi.stubEnv('ADMIN_TOKEN', TEST_ADMIN_TOKEN);
+    vi.stubEnv('CRED_USE_DPOP_NONCE_MODE', undefined);
+    expect(loadConfig().useDpopNonceMode).toBeUndefined();
+    vi.stubEnv('CRED_USE_DPOP_NONCE_MODE', 'single-process');
+    expect(loadConfig().useDpopNonceMode).toBe('single-process');
+    vi.stubEnv('CRED_USE_DPOP_NONCE_MODE', 'multi-process');
+    expect(() => loadConfig()).toThrow('CRED_USE_DPOP_NONCE_MODE');
+  });
+
+  it('checks the proof before issuing a nonce and preserves both replay checks', async () => {
+    const agent = await generateAgentIdentity();
+    const publicBase = 'https://broker.example.test';
+    const { app } = await setup({ useDpopNonceMode: 'single-process', redirectBaseUri: publicBase }, [agent]);
+    const upstream = mockUpstream();
+    const issued = await delegate(app, agent.did, createDpopProof(agent, 'POST', `${publicBase}/api/v1/delegate`));
+    expect(issued.status).toBe(200);
+    expect(issued.headers).not.toHaveProperty('dpop-nonce');
+    const token: string = issued.body.access_token;
+    const proof = (body = useBody(token), nonce?: string) => createDpopProof(agent, 'POST', `${publicBase}/api/v1/use`, token, body, nonce);
+
+    const invalid = await use(app, token, proof(useBody(token, { extra_headers: { Accept: 'text/plain' } })));
+    expect(invalid.status).toBe(401);
+    expect(invalid.body.error).toBe('invalid_dpop_proof');
+    expect(invalid.headers).not.toHaveProperty('dpop-nonce');
+
+    const initialProof = proof();
+    const challenge = await use(app, token, initialProof);
+    expect(challenge.status).toBe(401);
+    expect(challenge.body.error).toBe('use_dpop_nonce');
+    expect(challenge.headers['www-authenticate']).toMatch(/^DPoP error="use_dpop_nonce"/);
+    expect(challenge.headers['cache-control']).toBe('no-store');
+    const nonce: string = challenge.headers['dpop-nonce'];
+    expect(nonce).toBeTruthy();
+    const repeatedInitial = await use(app, token, initialProof);
+    expect(repeatedInitial.body.error).toBe('invalid_dpop_proof');
+    expect(upstream).not.toHaveBeenCalled();
+
+    const retry = proof(undefined, nonce);
+    const duplicates = await Promise.all([
+      use(app, token, retry),
+      use(app, token, retry),
+      use(app, token, proof(undefined, nonce)),
+    ]);
+    expect(duplicates.map((response) => response.status).sort()).toEqual([200, 401, 401]);
+    expect(duplicates.filter((response) => response.status === 401).map((response) => response.body.error))
+      .toEqual(['invalid_dpop_proof', 'invalid_dpop_proof']);
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
+
+  it('binds independently issued challenges to their token and body and expires them after 60 seconds', async () => {
+    const agent = await generateAgentIdentity();
+    const { app } = await setup({ useDpopNonceMode: 'single-process' }, [agent]);
+    const upstream = mockUpstream();
+    const first = await delegateAs(app, agent);
+    const second = await delegateAs(app, agent);
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    const token: string = first.body.access_token;
+    const otherToken: string = second.body.access_token;
+    const clock = vi.spyOn(Date, 'now');
+    const start = Date.now();
+    clock.mockReturnValue(start);
+    const initial = await useAs(app, agent, token);
+    const nonce: string = initial.headers['dpop-nonce'];
+    const otherBody = useBody(token, { extra_headers: { Accept: 'application/json' } });
+    const changedBody = await use(app, token, proofFor(agent, token, otherBody, nonce), otherBody);
+    const changedToken = await use(app, otherToken, proofFor(agent, otherToken, useBody(otherToken), nonce));
+    for (const response of [changedBody, changedToken]) {
+      expect(response.status).toBe(401);
+      expect(response.body.error).toBe('use_dpop_nonce');
+      expect(response.headers['dpop-nonce']).not.toBe(nonce);
+    }
+    clock.mockReturnValue(start + 60_000);
+    const expired = await use(app, token, proofFor(agent, token, useBody(token), nonce));
+    expect(expired.status).toBe(401);
+    expect(expired.body.error).toBe('use_dpop_nonce');
+    expect(upstream).not.toHaveBeenCalled();
+    clock.mockReturnValue(start + 61_000);
+    const newer = await useAs(app, agent, token);
+    expect(newer.headers['dpop-nonce']).not.toBe(expired.headers['dpop-nonce']);
+    const results = await Promise.all(
+      [expired, newer].map((response) => use(app, token, proofFor(agent, token, useBody(token), response.headers['dpop-nonce']))),
+    );
+    expect(results.map((response) => response.status)).toEqual([200, 200]);
+    expect(upstream).toHaveBeenCalledTimes(2);
   });
 });
 
