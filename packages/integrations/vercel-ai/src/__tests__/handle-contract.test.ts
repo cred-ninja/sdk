@@ -34,9 +34,16 @@ it('delegates and exercises a handle with the same real SDK identity', async () 
     if (request.url === `${baseUrl}/api/v1/delegate`) {
       expect(proofPart(request, 1)).toMatchObject(claims);
       expect(request.headers.get('Authorization')).toBe(`Bearer ${agentToken}`);
-      expect(await request.json()).toEqual({
+      const wire = await request.json();
+      expect(wire).toEqual({
         service: 'google', scopes, user_id: 'example-user', appClientId: 'example-app',
         token_format: 'handle', agent_did: agentIdentity.did,
+        client_assertion_type: 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer',
+        client_assertion: expect.stringMatching(/^[\w-]+\.[\w-]+\.[\w-]+$/),
+      });
+      const assertionClaims: unknown = JSON.parse(Buffer.from(wire.client_assertion.split('.')[1], 'base64url').toString('utf8'));
+      expect(assertionClaims).toMatchObject({
+        iss: agentIdentity.did, sub: agentIdentity.did, aud: request.url,
       });
       return Response.json({
         access_token: token, token_type: 'DPoP', cnf: { jkt: 'example-thumbprint' },

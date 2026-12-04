@@ -55,7 +55,7 @@ import {
 } from '@credninja/attenuation';
 import type { CredDelegationDetail } from '@credninja/attenuation';
 import { createReceiptKeys, checkReceiptSignature, type ReceiptKeys } from './receipt-signing.js';
-import { createDelegationGrantStore, createJtiReplayCache, verifyActorToken, DELEGATION_GRANT_TOKEN_TYPE, JWT_TOKEN_TYPE, TOKEN_EXCHANGE_GRANT_TYPE } from './delegation-grants.js';
+import { createDelegationGrantStore, createJtiReplayCache, verifyActorToken, DELEGATION_GRANT_TOKEN_TYPE, JWT_BEARER_ASSERTION_TYPE, JWT_TOKEN_TYPE, TOKEN_EXCHANGE_GRANT_TYPE } from './delegation-grants.js';
 import { AgentVault, agentIdentityToDirectoryJwks, publicKeyToJwkWithKid } from '@credninja/tofu';
 import { OAuthClient, createAdapter, toVaultRefreshAdapter } from '@credninja/oauth';
 import type { BuiltinAdapterSlug } from '@credninja/oauth';
@@ -372,6 +372,7 @@ export function createServer(config: ServerConfig) {
 
   const app = express();
   const invalidConstraintJson = new WeakSet<object>();
+  const invalidRootAssertionJson = new WeakSet<object>();
   const useRequestHashes = new WeakMap<object, string | null>();
   // The operation input and its hash come from the same JSON, before auth middleware annotates req.body.
   const operationExerciseBodies = new WeakMap<object, unknown>();
@@ -411,15 +412,22 @@ export function createServer(config: ServerConfig) {
         useRequestHashes.set(req, hash);
         return;
       }
-      if (req.method !== 'POST' || !/^\/api\/v1\/(?:delegate|subdelegate)\/?(?:\?|$)/i.test(req.url ?? '')) return;
+      if (req.method !== 'POST') return;
+      const rootRoute = /^\/(?:api\/v1\/delegate|bc-authorize)\/?(?:\?|$)/i.test(req.url ?? '');
+      const constraintRoute = /^\/api\/v1\/(?:delegate|subdelegate)\/?(?:\?|$)/i.test(req.url ?? '');
+      if (!rootRoute && !constraintRoute) return;
+      let hasRootAssertion = false;
+      let hasConstraints = false;
       try {
         const text = buffer.toString('utf8');
         const body: unknown = JSON.parse(text);
-        if (body && typeof body === 'object' && Object.prototype.hasOwnProperty.call(body, 'constraints')) {
-          parseStrictJson(text);
-        }
+        if (!body || typeof body !== 'object') return;
+        hasRootAssertion = rootRoute && (Object.hasOwn(body, 'client_assertion') || Object.hasOwn(body, 'client_assertion_type'));
+        hasConstraints = constraintRoute && Object.hasOwn(body, 'constraints');
+        if (hasRootAssertion || hasConstraints) parseStrictJson(text);
       } catch {
-        invalidConstraintJson.add(req);
+        if (hasRootAssertion) invalidRootAssertionJson.add(req);
+        if (hasConstraints) invalidConstraintJson.add(req);
       }
     },
   }));
@@ -470,6 +478,7 @@ export function createServer(config: ServerConfig) {
   );
   const delegationGrants = createDelegationGrantStore();
   const actorTokenJtiSeen = createJtiReplayCache();
+  const rootAssertionJtiSeen = createJtiReplayCache();
   const dpopJtiSeen = createJtiReplayCache();
   const useDpopNonce = config.useDpopNonceMode === 'single-process' ? createUseDpopNonce() : null;
   const tofuProofSeen = createJtiReplayCache();
@@ -4023,6 +4032,29 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     return base;
   }
 
+  /** Check the additive assertion against the DID the route has already proved. */
+  function checkRootAssertion(
+    req: Request, res: Response, agentDid: string | undefined, path: '/api/v1/delegate' | '/bc-authorize',
+  ): boolean {
+    const assertion: unknown = req.body?.client_assertion;
+    const assertionType: unknown = req.body?.client_assertion_type;
+    if (assertion === undefined && assertionType === undefined) {
+      if (!config.requireRootAssertion) return true;
+      res.status(401).json({ error: 'invalid_client', error_description: 'A root agent assertion is required' });
+      return false;
+    }
+    if (invalidRootAssertionJson.has(req) || typeof assertion !== 'string' || assertionType !== JWT_BEARER_ASSERTION_TYPE) {
+      res.status(400).json({ error: 'invalid_request', error_description: 'Supply one client_assertion and its JWT bearer client_assertion_type' });
+      return false;
+    }
+    if (agentDid && verifyActorToken(
+      assertion, agentDid, `${publicBaseUri()}${path}`,
+      (jti, exp) => rootAssertionJtiSeen(JSON.stringify([agentDid, jti]), exp), { rootProfile: true },
+    ).ok) return true;
+    res.status(401).json({ error: 'invalid_client', error_description: 'The root agent assertion is invalid for this request' });
+    return false;
+  }
+
   /** Audit a /api/v1/use refusal under a cumulative constraint. */
   function denyCumulative(delegationId: string, delegation: BrokeredDelegation, error: string, keys: string[], url?: string): void {
     writeAuditEventIfSupported({
@@ -4417,8 +4449,10 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
    * proof by that key, or null once the refusal is sent.
    */
   function checkLinkAgentKey(req: Request, res: Response, resourceId: string): string | null {
-    const agentDid = typeof req.body?.agent_did === 'string' ? req.body.agent_did as string : undefined;
+    const named: unknown = req.body?.agent_did;
+    const agentDid = typeof named === 'string' ? named : undefined;
     if (!checkDpop(req, res, { agentDid, path: '/api/v1/delegate', resource: { type: 'connection', id: resourceId } })) return null;
+    if (!checkRootAssertion(req, res, agentDid, '/api/v1/delegate')) return null;
     return agentDid!;
   }
 
@@ -5996,7 +6030,10 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         });
         return;
       }
-      if (linkService && await linkService.handleDelegate(req, res)) return;
+      if (linkService && req.body?.connection_id !== undefined) {
+        if (tokenFormatFromBody(req) === 'raw' && !checkRootAssertion(req, res, undefined, '/api/v1/delegate')) return;
+        if (await linkService.handleDelegate(req, res)) return;
+      }
 
       const {
         service,
@@ -6096,6 +6133,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         && !checkDpop(req, res, { agentDid, path: '/api/v1/delegate', resource: { type: 'connection', id: `${service}/${userId}` } })) {
         return;
       }
+      const provedAgentDid = tokenFormatFromBody(req) === 'handle' ? agentDid : provedRawAgentDid.get(req);
+      if (!checkRootAssertion(req, res, provedAgentDid, '/api/v1/delegate')) return;
       const requestedScopes = normalizeRequestedScopes(scopes);
       const txnRefusal = txnIssuanceRefusal(req, {
         agentDid: await delegatingAgentOf(req), userId, service, requestedScopes, handle: tokenFormatFromBody(req) === 'handle',
@@ -7934,6 +7973,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       const subject = requestUserId(req, res, { agent: true, source: 'body' });
       if (subject === null) return;
       if (!checkDpop(req, res, { agentDid, path: '/bc-authorize', resource: { type: 'connection', id: `${service}/${subject}` } })) return;
+      if (!checkRootAssertion(req, res, agentDid, '/bc-authorize')) return;
       if (body.binding_message !== undefined && (typeof body.binding_message !== 'string' || body.binding_message.length > 100)) {
         res.status(400).json({ error: 'invalid_binding_message', error_description: 'binding_message must be a string of at most 100 characters' });
         return;

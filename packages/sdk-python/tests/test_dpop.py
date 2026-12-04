@@ -202,22 +202,47 @@ class TestClientSendsDpop:
             header, claims, signature = jws.split(".")
             key.verify(b64url_decode(signature), f"{header}.{claims}".encode("ascii"))
 
+    @pytest.mark.parametrize("asynchronous", [False, True])
     @respx.mock
-    def test_delegate_handle_sends_agent_did_and_proof(self):
+    def test_delegate_handle_sends_agent_did_and_signed_proofs(self, asynchronous):
         identity = generate_agent_identity()
-        route = respx.post(f"{BASE_URL}/api/v1/delegate").mock(return_value=httpx.Response(200, json=HANDLE_RESPONSE))
+        endpoint = f"{BASE_URL}/api/v1/delegate"
+        route = respx.post(endpoint).mock(return_value=httpx.Response(200, json=HANDLE_RESPONSE))
+        params = dict(service="google", user_id="user_1", app_client_id="app_1", agent_identity=identity)
 
-        with Cred(agent_token=TOKEN, base_url=BASE_URL) as cred:
-            cred.delegate_handle(service="google", user_id="user_1", app_client_id="app_1", agent_identity=identity)
+        async def delegate_async():
+            async with AsyncCred(agent_token=TOKEN, base_url=BASE_URL) as cred:
+                return await cred.delegate_handle(**params)
 
+        if asynchronous:
+            result = asyncio.run(delegate_async())
+        else:
+            with Cred(agent_token=TOKEN, base_url=BASE_URL) as cred:
+                result = cred.delegate_handle(**params)
+
+        assert result.token == DELEGATION_TOKEN
         request = route.calls[0].request
-        assert json.loads(request.read())["agent_did"] == identity.did
+        body = json.loads(request.read())
+        assert body["agent_did"] == identity.did
+        assert body["client_assertion_type"] == "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
         assert request.headers["Authorization"] == f"Bearer {TOKEN}"
-        _, claims, _ = decode_proof(request.headers["DPoP"])
+        proof = request.headers["DPoP"]
+        assertion = body["client_assertion"]
+        _, claims, _ = decode_proof(proof)
         assert claims["htm"] == "POST"
-        assert claims["htu"] == f"{BASE_URL}/api/v1/delegate"
+        assert claims["htu"] == endpoint
         assert "ath" not in claims
         assert "cred_req" not in claims
+        header, actor, _ = decode_proof(assertion)
+        assert header == {"typ": "JWT", "alg": "EdDSA"}
+        assert actor["iss"] == actor["sub"] == identity.did
+        assert actor["aud"] == endpoint
+        assert actor["exp"] - actor["iat"] == 120
+        assert actor["jti"] != claims["jti"]
+        key = Ed25519PublicKey.from_public_bytes(identity.public_key)
+        for jws in (assertion, proof):
+            protected, payload, signature = jws.split(".")
+            key.verify(b64url_decode(signature), f"{protected}.{payload}".encode("ascii"))
 
     @respx.mock
     def test_delegate_handle_accepts_matching_agent_did(self):

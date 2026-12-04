@@ -197,6 +197,8 @@ describe('Cred.delegate()', () => {
     await cred.delegate({ service: 'google', userId: 'u1', appClientId: 'app1' });
     const [, init] = mockFetch.mock.calls[0];
     expect(init.headers['Authorization']).toBe(`Bearer ${TOKEN}`);
+    expect(init.headers.DPoP).toBeUndefined();
+    expect(JSON.parse(init.body)).not.toHaveProperty('client_assertion');
   });
 
   it('advertises the Cred-Protocol-Version header on requests', async () => {
@@ -320,6 +322,43 @@ describe('Cred.delegateHandle() and use()', () => {
       agent_did: agent.did,
     });
     expect(init.headers.DPoP).toBeTruthy();
+  });
+
+  it.each(['handle', 'raw'] as const)('signs fresh %s root assertions when given a signing identity', async (format) => {
+    const agent = await generateAgentIdentity();
+    mockFetch.mockResolvedValue(mockResponse(200, {
+      access_token: 'token.fixture', token_type: format === 'handle' ? 'DPoP' : 'Bearer',
+      cnf: { jkt: 'jkt_1' }, expires_in: 900, service: 'google', user_id: 'alice', scopes: [], delegation_id: 'del_1',
+    }));
+    const params = { service: 'google', userId: 'alice', appClientId: 'app1', agentIdentity: agent };
+    const delegate = () => format === 'handle' ? cred.delegateHandle(params) : cred.delegate(params);
+    await delegate();
+    await delegate();
+    const key = createPublicKey({
+      key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(agent.publicKey)]),
+      format: 'der', type: 'spki',
+    });
+    const jtis = mockFetch.mock.calls.map(([url, init]) => {
+      const body = JSON.parse(init.body);
+      expect(body).toMatchObject({
+        agent_did: agent.did, token_format: format,
+        client_assertion_type: 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer',
+      });
+      expect(url).toBe(`${BASE_URL}/api/v1/delegate`);
+      expect(init.headers.Authorization).toBe(`Bearer ${TOKEN}`);
+      for (const token of [body.client_assertion, init.headers.DPoP]) {
+        const [header, payload, signature] = token.split('.');
+        expect(verifySignature(null, Buffer.from(`${header}.${payload}`), key, Buffer.from(signature, 'base64url'))).toBe(true);
+      }
+      const assertion = JSON.parse(Buffer.from(body.client_assertion.split('.')[1], 'base64url').toString('utf8'));
+      const dpop = JSON.parse(Buffer.from(init.headers.DPoP.split('.')[1], 'base64url').toString('utf8'));
+      expect(assertion).toMatchObject({ iss: agent.did, sub: agent.did, aud: url, jti: expect.any(String) });
+      expect(assertion.exp - assertion.iat).toBe(120);
+      expect(dpop).toMatchObject({ htm: 'POST', htu: url });
+      expect(dpop.jti).not.toBe(assertion.jti);
+      return assertion.jti;
+    });
+    expect(jtis[0]).not.toBe(jtis[1]);
   });
 
   it('authorizes a hop as a grant, and redeems it as the receiving agent (RFC 8693)', async () => {

@@ -184,6 +184,46 @@ npm run dev
 > `CRED_REQUIRE_DPOP` is removed (ignored, with a warning); `CRED_REQUIRE_AGENT_IDENTITY=false` is
 > ignored.
 
+#### Root agent assertion
+
+`POST /api/v1/delegate` and `POST /bc-authorize` accept the following fields
+alongside the usual request body. Keep the deployment authorization and DPoP
+headers on the request. [RFC 7523](https://www.rfc-editor.org/rfc/rfc7523.html#section-3)
+
+```json
+{
+  "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+  "client_assertion": "<signed JWT>"
+}
+```
+
+- Sign with Ed25519 (`EdDSA`) or P-256 (`ES256`) using the same `did:key` as
+  the DPoP proof. Set both `iss` and `sub` to that DID.
+- Set `aud` to a single string with the exact endpoint URL. Use
+  `REDIRECT_BASE_URI` with trailing slashes removed and append
+  `/api/v1/delegate` or `/bc-authorize`. Configure the SDK base URL to match.
+- Use integer Unix seconds for `iat` and `exp`, with `0 < exp - iat <= 300`.
+  The server accepts `iat` up to 60 seconds ahead and requires `now < exp`.
+  If present, integer `nbf` must be at or before the current time and precede `exp`.
+- Use a fresh `jti` of 1–256 characters for each request. The replay cache
+  checks each DID across both root routes and lives in the server instance's
+  memory. Each replica and restart has a separate cache.
+
+By default both fields may be omitted. When supplied, send exactly one of
+each. A malformed field pair gets `400 invalid_request`. An assertion that
+fails verification, including reuse with a fresh DPoP proof, gets
+`401 invalid_client`. Enable `CRED_REQUIRE_ROOT_ASSERTION=true` (or
+`requireRootAssertion: true` in `createServer()`) to require the assertion on
+both routes. Requests that cannot prove a `did:key` by DPoP, including legacy
+TOFU-only, anonymous raw and Cred Link raw delegation, cannot use this mode.
+The `agent_model` and `agent_operator` JWT claims are self-asserted metadata.
+Cred ignores them for identity, access, audit attribution and consent reuse.
+
+The TypeScript and Python SDKs send the assertion on handle requests. The
+TypeScript SDK also sends it on cloud raw delegation when `agentIdentity` is
+provided. For direct CIBA calls, mint a separate assertion for `/bc-authorize`
+and send the usual DPoP proof. Polling continues to use its existing proof.
+
 > **Sub-Delegation Exchange.** With `"exchange": "grant"`, `/api/v1/subdelegate` runs every hop
 > check and signs the child receipt, but issues no handle: it returns a single-use
 > `delegation_grant` (60 seconds by default) bound to the receiving agent's DID. The receiving

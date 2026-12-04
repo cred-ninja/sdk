@@ -329,7 +329,8 @@ function createIdentity(
  * An RFC 7523 JWT assertion signed with the agent's own did:key: `iss` and
  * `sub` are the agent DID, `aud` the endpoint it is presented to. The Cred
  * server takes it as `actor_token` on `/api/v1/subdelegate` (proving the
- * caller is the agent its parent receipt names) and on `/api/v1/token`.
+ * caller is the agent its parent receipt names) and on `/api/v1/token`, and
+ * as `client_assertion` with its JWT bearer type on the two root routes.
  * Valid for two minutes; the server rejects a replayed `jti`.
  */
 export function createActorToken(identity: Pick<AgentIdentity, 'did' | 'privateKey'>, audience: string): string {

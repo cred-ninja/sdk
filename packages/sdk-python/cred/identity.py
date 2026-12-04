@@ -186,7 +186,7 @@ def _sign_compact_jws(
 
 
 def create_actor_token(identity: DpopSigningIdentity, audience: str) -> str:
-    """Sign a fresh RFC 7523 assertion for the exchange endpoint."""
+    """Sign a fresh RFC 7523 assertion for the given Cred endpoint."""
     now = int(time.time())
     return _sign_compact_jws(
         Ed25519PrivateKey.from_private_bytes(identity.private_key),
