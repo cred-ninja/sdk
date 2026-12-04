@@ -317,16 +317,24 @@ describe('response-side ceilings', () => {
   it("caps a catalogue listing's page size up front, so the provider never returns more", async () => {
     const agent = await newAgent();
     const app = await setup();
-    const minted = await delegate(app, agent, [{ key: 'max_rows', max: 2 }], [
-      { type: 'cred_delegation', provider: 'google', operations: ['drive.files.list'] },
-    ]);
-    expect(minted.status).toBe(200);
     const upstream = upstreamReturning(2);
-    const res = await exerciseAs(app, agent, minted.body.access_token, { url: `${FILES}?pageSize=500&q=x`, method: 'GET' }, { base: BASE });
-    expect(res.status).toBe(200);
-    const sent = new URL(String(upstream.mock.calls[0]![0]));
-    expect(sent.searchParams.get('pageSize')).toBe('2');
-    expect(sent.searchParams.get('q')).toBe('x');
+    const cases = [
+      { ceiling: 2, requested: 500 },
+      { ceiling: 2.9, requested: 500 },
+      { ceiling: 5, requested: 2.9 },
+    ];
+    for (const { ceiling, requested } of cases) {
+      const minted = await delegate(app, agent, [{ key: 'max_rows', max: ceiling }], [
+        { type: 'cred_delegation', provider: 'google', operations: ['drive.files.list'] },
+      ]);
+      expect(minted.status).toBe(200);
+      const res = await exerciseAs(app, agent, minted.body.access_token, { url: `${FILES}?pageSize=${requested}&q=x`, method: 'GET' }, { base: BASE });
+      expect(res.status).toBe(200);
+      const sent = new URL(String(upstream.mock.calls.at(-1)?.[0]));
+      expect(sent.searchParams.get('pageSize'), `ceiling ${ceiling}, requested ${requested}`).toBe('2');
+      expect(sent.searchParams.get('q')).toBe('x');
+    }
+    expect(upstream).toHaveBeenCalledTimes(cases.length);
   });
 });
 
