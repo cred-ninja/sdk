@@ -5673,7 +5673,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       if (page && itemCap !== null) {
         const capped = new URL(upstreamUrl);
         const asked = Number(capped.searchParams.get(page.param));
-        const size = Math.max(1, Math.min(page.max, itemCap, Number.isFinite(asked) && asked > 0 ? asked : Infinity));
+        const limit = Math.min(page.max, itemCap, Number.isFinite(asked) && asked > 0 ? asked : Infinity);
+        const size = Math.max(1, Math.floor(limit));
         capped.searchParams.set(page.param, String(size));
         meteredUrl = capped.toString();
       }
