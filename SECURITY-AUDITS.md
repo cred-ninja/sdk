@@ -1,6 +1,6 @@
 # Security Review Notes
 
-Last updated 2026-11-10. The Design Principles, Test Coverage and Dependencies sections describe `main` at commit `8aa78d3`.
+Last updated 2026-12-04. The Design Principles, Test Coverage and Dependencies sections describe `main` at commit [`27b58db`](https://github.com/cred-ninja/sdk/tree/27b58dbaca12bc73e620e81bcbd669c33abf86ad).
 
 These are notes from security reviews Cred's maintainers ran on the SDK, MCP, integration, and self-hosted server packages. They are not independent audits: no third party has audited Cred. Each review describes the code on its date and covers only the scope it names, and later changes can make it out of date. The current code is authoritative.
 
@@ -12,12 +12,12 @@ For vulnerabilities reported or fixed since these reviews, see this repository's
 
 These are the design goals for the SDK-facing packages in this repo. Where a test checks a principle, it is linked.
 
-- **Bounded credential persistence.** SDKs keep no credential state between calls. In local mode the MCP server stores delegated access tokens only in-process behind opaque handles until expiration; in remote server mode it stores brokered handles and leaves provider tokens on the Cred server. Refresh tokens stay in the encrypted vault, which derives its AES key from a passphrase with PBKDF2-SHA256 at 100,000 iterations (`packages/vault/src/crypto.ts`).
-- **HTTPS for remote transport.** The TypeScript and Python SDKs reject non-HTTPS base URLs at construction time, except `localhost`, `127.0.0.1` and `::1` for local development (tested in `packages/sdk/src/__tests__/cred.test.ts` and `packages/sdk-python/tests/test_security.py`). In remote mode, the MCP server accepts only HTTPS for `CRED_BASE_URL`, with no localhost exception (`packages/mcp/src/config.ts`). No test covers that MCP check.
+- **Bounded credential persistence.** In local mode the MCP server stores delegated access tokens in-process behind opaque handles until expiration. The brokered cloud path stores handles and leaves provider tokens on the Cred server. The encrypted vault derives its AES-256-GCM key from a passphrase with PBKDF2-SHA256 at 100,000 iterations (`packages/vault/src/crypto.ts`).
+- **HTTPS for remote transport.** The TypeScript and Python SDKs reject non-HTTPS base URLs at construction time, except `localhost`, `127.0.0.1` and `::1` for local development (tested in `packages/sdk/src/__tests__/cred.test.ts` and `packages/sdk-python/tests/test_security.py`). The MCP server's cloud startup tests cover rejection of remote and localhost HTTP URLs and acceptance of HTTPS. [MCP cloud startup tests](packages/mcp/src/__tests__/cloud-startup.test.ts)
 - **No third-party runtime dependencies in cloud mode (TypeScript SDK).** `@credninja/sdk` depends only on two first-party packages, `@credninja/attenuation` and `@credninja/protocol`, which have no runtime dependencies of their own. It uses Node.js built-in `fetch` and `crypto`. Local mode loads the optional peers `@credninja/oauth` and `@credninja/vault`, and the vault depends on `better-sqlite3`.
 - **Minimal dependencies (Python SDK).** `cred-auth` depends on `httpx` and `cryptography`.
 - **Small cryptography surface.** DID identity uses Node.js built-in `crypto` in TypeScript and the Python `cryptography` package in Python.
-- **Token isolation.** The SDKs are designed so that agent tokens do not appear in error messages. Tests check this for HTTPS-rejection, invalid-URL, API-error and network-failure errors in TypeScript (`packages/sdk/src/__tests__/cred.test.ts`), and for base-URL errors in Python (`packages/sdk-python/tests/test_security.py`). No test checks log output. `ConsentRequiredError` carries only a message, the code `consent_required`, status 403 and the consent URL.
+- **Token isolation.** Tests check for agent-token redaction in HTTPS-rejection, invalid-URL, API and network errors in TypeScript, and in base-URL errors in Python. MCP tests run the built CLI and check that successful startup and a configuration failure keep the agent token out of stderr. [TypeScript tests](packages/sdk/src/__tests__/cred.test.ts) · [Python tests](packages/sdk-python/tests/test_security.py) · [MCP cloud startup tests](packages/mcp/src/__tests__/cloud-startup.test.ts)
 
 ---
 
@@ -64,7 +64,7 @@ These are the design goals for the SDK-facing packages in this repo. Where a tes
 **Checked:**
 - `cred_use` tool relays authenticated requests without exposing tokens to the LLM context window
 - SSRF allowlist (`isAllowedUrl()`) tested against URL parser confusion and encoding variants. See Test Coverage below for the current suite
-- `cred_use` does not follow upstream redirects, so a token is not forwarded to a redirect target (`packages/mcp/src/tools/use.ts`, tested in `packages/mcp/src/__tests__/use-classification.test.ts`). The deprecated opt-out that follows redirects re-checks each hop against the allowlist; no test covers that path
+- By default, `cred_use` refuses upstream redirects. The deprecated redirect opt-in checks each hop against the allowlist and stops after five redirects. Tests cover the default refusal, blocked destinations in legacy mode, and the legacy hop limit. [MCP relay tests](packages/mcp/src/__tests__/use-classification.test.ts)
 - Responses truncated at 32KB with `truncated: true` indicator
 - Errors returned as MCP tool content, not thrown into the LLM runtime
 - Token cache returns copies, not references. Callers cannot mutate cached state
@@ -147,7 +147,7 @@ These are the design goals for the SDK-facing packages in this repo. Where a tes
 
 ## Test Coverage
 
-As of commit `8aa78d3`.
+As of commit `27b58db`.
 
 | Package | Tests | How to run |
 |---------|-------|------------|
@@ -166,7 +166,7 @@ Key test suites:
 
 ## Dependencies
 
-Direct runtime dependencies as of commit `8aa78d3`, from each package's `package.json` or `pyproject.toml`. Peer dependencies are listed separately.
+Direct runtime dependencies as of commit `27b58db`, from each package's `package.json` or `pyproject.toml`. Peer dependencies are listed separately.
 
 | Package | Runtime dependencies | Notes |
 |---------|---------------------|-------|
@@ -178,7 +178,7 @@ Direct runtime dependencies as of commit `8aa78d3`, from each package's `package
 | `@credninja/guard` | 3 (`@credninja/protocol`, `@types/express`, `graphql`) | Policy engine and operation classifier |
 | `@credninja/ai` (Vercel AI SDK) | 1 (`@types/json-schema`) | Peers: `@credninja/sdk`, `ai`, `zod` |
 | `cred-langchain` | 2 (`langchain-core`, `cred-auth`) | |
-| `cred-crewai` | 3 (`crewai`, `langchain-core`, `cred-auth`) | |
+| `cred-crewai` | 2 (`crewai`, `cred-auth`) | |
 | `cred-openai-agents` | 2 (`openai-agents`, `cred-auth`) | |
 | `cred-autogen` | 2 (`autogen-core`, `cred-auth`) | |
 | `cred-semantic-kernel` | 2 (`semantic-kernel`, `cred-auth`) | |
