@@ -5161,9 +5161,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
    *
    * Distinct from the admin-only GET /providers above: agent-Bearer auth
    * instead of admin auth, and the response is stripped down to only
-   * non-secret fields (slug, defaultScopes) an agent can use to discover
-   * what's available before calling cred_delegate — never client
-   * id/secret or any other admin-only configuration.
+   * non-secret provider and approval metadata an agent can use to discover
+   * what's available before requesting a delegation.
    */
   app.get('/api/v1/providers', tokenRateLimiter, requireAgentAuth, verifyWebBotAuth, async (_req: Request, res: Response) => {
     try {
@@ -5172,7 +5171,17 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         defaultScopes: p.defaultScopes,
       }));
 
-      res.json({ providers });
+      const base = publicBaseUri();
+      res.json({
+        providers,
+        approval: {
+          profile: 'cred-ciba-poll-v1',
+          backchannel_authentication_endpoint: `${base}/bc-authorize`,
+          token_endpoint: `${base}/api/v1/token`,
+          grant_type: CIBA_GRANT_TYPE,
+          approval_state: 'process',
+        },
+      });
     } catch (err) {
       console.error('[/api/v1/providers] Error:', err);
       res.status(500).json({ error: 'Failed to list providers' });
