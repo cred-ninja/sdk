@@ -7,6 +7,9 @@
 - Require Node 22.13 or later on the Node 22 line for the private development
   workspace to match ESLint 10. Node 24 and 26 support is unchanged. (#165)
 
+- Add the opt-in `requireBoundAgentUser` server setting. User-scoped agent
+  routes outside Cred Link require an authenticated user binding when enabled.
+
 ## [2.2.0] - 2026-12-04
 
 npm 2.2.0 for every `@credninja` package. This section also records the Python

@@ -498,9 +498,14 @@ export function createServer(config: ServerConfig) {
   });
 
   const singleUserMode = config.singleUserMode === true;
-  console.log(singleUserMode
-    ? '[cred] SINGLE_USER_MODE=true: legacy requests without user_id act on the shared "default" user'
-    : '[cred] Multi-user mode: legacy requests must name user_id (set SINGLE_USER_MODE=true for a single shared user)');
+  const requireBoundAgentUser = config.requireBoundAgentUser === true;
+  if (requireBoundAgentUser) {
+    console.log('[cred] User-scoped agent routes require a principal with a verified user binding');
+  } else {
+    console.log(singleUserMode
+      ? '[cred] SINGLE_USER_MODE=true: legacy requests without user_id act on the shared "default" user'
+      : '[cred] Multi-user mode: legacy requests must name user_id (set SINGLE_USER_MODE=true for a single shared user)');
+  }
 
   const linkService: LinkService | null = config.linkEnabled
     ? createLinkService({
@@ -668,7 +673,7 @@ export function createServer(config: ServerConfig) {
 
   type UserIdResolution =
     | { ok: true; userId: string }
-    | { ok: false; status: 400 | 403; error: 'user_id_required' | 'user_id_mismatch'; message: string };
+    | { ok: false; status: 400 | 403; error: 'user_id_required' | 'user_id_mismatch' | 'agent_user_binding_required'; message: string };
 
   const USER_ID_REQUIRED_MESSAGE =
     'user_id is required: send the user_id of the user this call is for, or set SINGLE_USER_MODE=true on the server to act on the shared "default" user when user_id is omitted.';
@@ -705,6 +710,14 @@ export function createServer(config: ServerConfig) {
       }
       return { ok: true, userId: bound };
     }
+    if (input.agent && requireBoundAgentUser) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'agent_user_binding_required',
+        message: 'This route requires an authenticated agent principal with a user binding',
+      };
+    }
     if (input.explicit !== undefined) return { ok: true, userId: input.explicit };
     if (singleUserMode) return { ok: true, userId: 'default' };
     return { ok: false, status: 400, error: 'user_id_required', message: USER_ID_REQUIRED_MESSAGE };
@@ -712,7 +725,7 @@ export function createServer(config: ServerConfig) {
 
   /**
    * Resolve the request's user id for a JSON route, or send the refusal
-   * (user_id_required, user_id_mismatch, or the reserved-id 400) and
+   * (missing or mismatched subject, or the reserved-id 400) and
    * return null. `source` 'body' reads only the JSON body (delegate,
    * subdelegate); the default reads the body, then the query string.
    */
@@ -2162,7 +2175,7 @@ export function createServer(config: ServerConfig) {
   if (config.receiptSigner || config.receiptSigningKeyPem || config.receiptAcceptedAlgs || config.receiptVerificationKeys) {
     getReceiptKeys();
   }
-  if (config.agentToken && !config.agentRequestVerifier && !singleUserMode) {
+  if (config.agentToken && !config.agentRequestVerifier && !singleUserMode && !requireBoundAgentUser) {
     console.warn('[cred] One static AGENT_TOKEN serves every user on this server: the legacy routes take the user from the request\'s user_id, so anyone holding the token can act for any user. Run one server per user with SINGLE_USER_MODE=true, or bind each agent to its user with an agentRequestVerifier.');
   }
   if (externalIdentity && externalIdentity.sources.length > 0 && config.webBotAuthMode === 'require') {
@@ -3751,7 +3764,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     const provider = named !== undefined && providerMap.has(named) ? named : 'unknown';
     const explicitUser = explicitRequestUserId(req);
     const boundUser = principalBoundUserId(req);
-    const knownUser = boundUser ?? (singleUserMode && explicitUser === undefined ? 'default' : undefined);
+    const knownUser = boundUser ?? (!requireBoundAgentUser && singleUserMode && explicitUser === undefined ? 'default' : undefined);
     const claimedUserId = explicitUser !== undefined && explicitUser !== knownUser ? claim(explicitUser, 128) : undefined;
     const claimedAgentDid = claim(req.body?.agent_did, 256);
     refusals.record({

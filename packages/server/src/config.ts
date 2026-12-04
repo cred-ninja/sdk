@@ -113,6 +113,8 @@ export interface ServerConfig {
   redirectBaseUri: string;
 
   singleUserMode?: boolean;
+  /** Require a user-bound agent principal on subject-scoped non-Link routes. Defaults to false. */
+  requireBoundAgentUser?: boolean;
 
   receiptTtlSeconds?: number;
 

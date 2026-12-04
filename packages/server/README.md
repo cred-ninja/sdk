@@ -661,6 +661,16 @@ acts on that user (in both modes), and one that names a different
 `AGENT_TOKEN` principal is never bound to a user. Admin routes are not
 affected.
 
+**Require a user binding.** Pass `requireBoundAgentUser: true` to
+`createServer()` after configuring an `agentRequestVerifier` that returns a
+trusted `principal.userId`. User-scoped non-Link agent routes then return
+`403 agent_user_binding_required` when the authenticated principal has no
+user binding. `SINGLE_USER_MODE` cannot supply a user on those routes when
+this flag is enabled. Existing agent auth and proof requirements still apply.
+The built-in static bearer and external workload principals carry agent
+identity only. Migrate callers that need these routes to a user-bound
+verifier before enabling the flag. The flag defaults to `false`.
+
 **Starting a connection.** `GET /connect/:provider` no longer takes the user
 id and scopes from the query string when the browser is signed in with the
 admin session cookie (that cookie is sent on a cross-site top-level link, so
