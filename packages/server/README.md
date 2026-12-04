@@ -207,6 +207,38 @@ npm run dev
 > token can carry `cnf`. The receipt records the token's `jti` and the scope mapping
 > (`chain_profile`).
 
+### Cred CIBA poll profile
+
+Discover the `cred-ciba-poll-v1` profile through the `approval` object in
+`GET /api/v1/providers`. It gives the approval endpoint, token endpoint, grant
+type, and pending state lifetime.
+
+Authenticate as a Cred agent and send DPoP proof for the endpoint. Send
+`service`, `agent_did`, a `login_hint` identifying the Cred user, and optional
+provider-native `scopes` and `binding_message` to `POST /bc-authorize`. The
+response gives `auth_req_id`, `expires_in`, and `interval`. Poll the token
+endpoint with that `auth_req_id`, the advertised grant type, and a new DPoP
+proof from the same key.
+
+| Response | Meaning |
+|---|---|
+| `authorization_pending` | Poll again after the advertised interval. |
+| `slow_down` | Increase the polling interval by five seconds. |
+| `access_denied` | The approval ended in denial. |
+| `expired_token` | Start a new approval request. |
+| `invalid_grant` | Cred cannot redeem this request ID. A successful redemption consumes it. |
+| `consent_required` from `/bc-authorize` | The requested provider connection requires consent before Cred can ask for approval. |
+
+This Cred profile uses Cred agent authentication, a `scopes` array, and Cred
+Delegation Tokens. Use the same live server process for the approval request,
+decision, and polling. After a restart, request approval again for any pending
+request that had no issued token. Consents already recorded in the vault follow
+their existing retention and revocation settings.
+
+Cred's outbound connection to an external OpenID Provider uses
+[OpenID CIBA Poll](https://openid.net/specs/openid-client-initiated-backchannel-authentication-core-1_0.html#token_response).
+Configure that provider separately with the `CRED_CIBA_*` settings.
+
 ### Legacy token routes
 
 Both methods on `/api/token/:provider` are deprecated as of December 3, 2026.

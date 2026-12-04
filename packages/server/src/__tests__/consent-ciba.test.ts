@@ -31,9 +31,13 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-async function setup(agent: AgentIdentity, approver: 'subject' | 'admin' | 'both' | null, extra: Partial<ServerConfig> = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cred-ciba-'));
-  dirs.push(dir);
+async function setup(
+  agent: AgentIdentity,
+  approver: 'subject' | 'admin' | 'both' | null,
+  extra: Partial<ServerConfig> = {},
+) {
+  const dir = extra.vaultPath ? path.dirname(extra.vaultPath) : fs.mkdtempSync(path.join(os.tmpdir(), 'cred-ciba-'));
+  if (!extra.vaultPath) dirs.push(dir);
   const server = createServer({
     port: 0, host: '127.0.0.1', vaultPassphrase: 'test-passphrase-not-for-production', vaultStorage: 'sqlite',
     vaultPath: path.join(dir, 'vault.sqlite'), tofuStorage: 'file', tofuPath: path.join(dir, 'tofu.json'),
@@ -89,6 +93,57 @@ async function approveViaLink(app: App, approveUrl: string, decision: 'approve' 
 }
 
 const claimsOf = (jws: string) => JSON.parse(Buffer.from(jws.split('.')[1]!, 'base64url').toString('utf8'));
+
+describe('Cred CIBA poll profile', () => {
+  it('advertises the Cred approval endpoints through agent discovery', async () => {
+    const agent = await newAgent();
+    const { app } = await setup(agent, 'admin');
+    const response = await request(app).get('/api/v1/providers').set('Authorization', `Bearer ${TOKEN}`);
+    expect(response.status).toBe(200);
+    expect(response.body.approval).toEqual({
+      profile: 'cred-ciba-poll-v1',
+      backchannel_authentication_endpoint: `${BASE}/bc-authorize`,
+      token_endpoint: `${BASE}/api/v1/token`,
+      grant_type: 'urn:openid:params:grant-type:ciba',
+      approval_state: 'process',
+    });
+  });
+
+  it('validates the request and returns pending, slow-down, and expiration over HTTP', async () => {
+    const agent = await newAgent();
+    const { app } = await setup(agent, 'admin');
+    const invalid = await bcAuthorize(app, agent, { binding_message: 'a'.repeat(101) });
+    expect(invalid.status).toBe(400);
+    expect(invalid.body.error).toBe('invalid_binding_message');
+
+    const asked = await bcAuthorize(app, agent);
+    expect(asked.status).toBe(200);
+    const { auth_req_id: authReqId, expires_in: expiresIn } = asked.body;
+    expect((await poll(app, agent, authReqId)).body.error).toBe('authorization_pending');
+    expect((await poll(app, agent, authReqId)).body.error).toBe('slow_down');
+
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + (expiresIn + 1) * 1000);
+    const expired = await poll(app, agent, authReqId);
+    expect(expired.status).toBe(400);
+    expect(expired.body.error).toBe('expired_token');
+  });
+
+  it('requires a new approval request after restart with the same vault', async () => {
+    const agent = await newAgent();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cred-ciba-restart-'));
+    dirs.push(dir);
+    const paths = { vaultPath: path.join(dir, 'vault.sqlite'), tofuPath: path.join(dir, 'tofu.json') };
+    const original = await setup(agent, 'admin', paths);
+    const asked = await bcAuthorize(original.app, agent);
+    expect(asked.status).toBe(200);
+
+    const restarted = await setup(agent, null, paths);
+    const polled = await poll(restarted.app, agent, asked.body.auth_req_id);
+    expect(polled.status).toBe(400);
+    expect(polled.body.error).toBe('invalid_grant');
+    expect((await bcAuthorize(restarted.app, agent)).status).toBe(200);
+  });
+});
 
 describe('external CIBA over HTTP', () => {
   const key = generateKeyPairSync('rsa', { modulusLength: 2048 });

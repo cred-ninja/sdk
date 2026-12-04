@@ -186,7 +186,7 @@ back to `default` on its own.
 | GET | `/connect/:provider/callback` | None | OAuth callback |
 | GET | `/api/token/:provider` | Bearer | Deprecated raw-token route. Use `POST /api/v1/delegate` with brokered exercise |
 | DELETE | `/api/token/:provider` | Bearer | Deprecated connection revocation. Use `DELETE /api/v1/connections/:provider` |
-| GET | `/api/v1/providers` | Bearer | List configured provider slugs |
+| GET | `/api/v1/providers` | Bearer | List configured provider slugs and discover the Cred approval profile |
 | GET | `/api/v1/connections` | Bearer | List stored connections |
 | DELETE | `/api/v1/connections/:provider` | Bearer | Revoke a stored connection |
 | POST | `/api/v1/use` | Delegation Token + DPoP (+ WIT and HTTP signature when `externalIdentity` is set; required, with a bound Txn-Token, for agents in a trust domain that requires Txn-Tokens) | Brokered upstream API call: `Authorization: DPoP <Delegation Token>` and a DPoP proof by the key the token is bound to, naming the token (`ath`) and the exact body (`cred_req`), Cred Link delegations included. Each call is classified against the grant (`packages/guard/src/operations.ts`): `403 operation_not_mapped` when the tables do not map it, `403 scope_insufficient` when the grant does not cover it |
