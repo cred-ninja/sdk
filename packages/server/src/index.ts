@@ -19,6 +19,7 @@ export type {
   AgentRequestAuthResult,
   AgentRequestVerifier,
   ExternalIdentityConfig,
+  LinkTxnTokenPolicy,
 } from './config.js';
 
 export { createWimseIdentitySource, verifyWit, verifyWpt, validateWorkloadIdentifier } from './identity/wimse.js';

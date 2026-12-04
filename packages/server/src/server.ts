@@ -94,6 +94,7 @@ import { signWimseResponse, WIMSE_PROBLEM_TYPES, WIMSE_SIGNATURE_TAG } from './i
 import { parseDictionary } from './identity/structured-fields.js';
 import { checkTxnTokenTrust, mappedProviderScopes, txnTokenExpired, type TxnTokenTrust, type VerifiedTxnToken } from './identity/txn-token.js';
 import { decideTxnToken, isCredentialRoute, normalizeTxnTrustDomains, txnTrustRequiredFor as policyTxnTrustRequiredFor } from './identity/txn-policy.js';
+import { checkLinkTxnSubject, configureLinkTxnPolicies } from './identity/link-txn-policy.js';
 
 interface PendingOAuth {
   provider: string;
@@ -368,6 +369,9 @@ export function createServer(config: ServerConfig) {
     throw new Error('Either agentToken or agentRequestVerifier is required');
   }
   assertLinkConfig(config);
+  const externalIdentity = config.externalIdentity;
+  const txnTokenTrust = normalizeTxnTrustDomains(externalIdentity?.txnTokens);
+  const linkTxnPolicies = configureLinkTxnPolicies(externalIdentity?.linkTxnTokens ?? [], txnTokenTrust, config.linkEnabled === true);
   const askExternalProvider = config.cibaProvider ? createExternalCibaClient(config.cibaProvider) : undefined;
 
   const app = express();
@@ -508,6 +512,7 @@ export function createServer(config: ServerConfig) {
         storePath: resolveLinkStorePath(config),
         customVerifier: Boolean(config.agentRequestVerifier),
         checkAgentKey: (req, res, resourceId) => checkLinkAgentKey(req, res, resourceId),
+        resolveTxnAgent: resolveLinkTxnAgent,
         issueToken: (req, res, input) => issueLinkDelegationToken(req, res, input),
         async revokeDelegation({ connection, delegationId, correlationId }) {
           const started = performance.now();
@@ -976,11 +981,9 @@ export function createServer(config: ServerConfig) {
     return crypto.createHash('sha256').update(`${principal.type}:${stableId}`).digest('hex');
   }
 
-  const externalIdentity = config.externalIdentity;
   const externalDpopJtiSeen = createJtiReplayCache();
   /** The agent a verified external identity mapped to, per request. */
   const provenExternalAgent = new WeakMap<Request, { agentDid: string; identity: VerifiedExternalIdentity }>();
-  const txnTokenTrust = normalizeTxnTrustDomains(externalIdentity?.txnTokens);
   for (const [td, trust] of Object.entries(txnTokenTrust ?? {})) {
     try {
       checkTxnTokenTrust(trust);
@@ -990,6 +993,35 @@ export function createServer(config: ServerConfig) {
   }
   /** The verified Txn-Token of a request, with the trust it verified under. */
   const verifiedTxnTokens = new WeakMap<Request, { token: VerifiedTxnToken; trust: TxnTokenTrust }>();
+
+  function linkTxnPolicyFor(clientId: string, agentId: string) {
+    return linkTxnPolicies.find((policy) => policy.clientId === clientId && policy.agentId === agentId);
+  }
+
+  function linkTxnWorkload(req: Request) {
+    const identity = provenExternalAgent.get(req)?.identity;
+    return identity?.kind === 'wimse' ? identity : undefined;
+  }
+
+  async function resolveLinkTxnAgent(req: Request, connectionId: string): Promise<string | undefined> {
+    const workload = linkTxnWorkload(req);
+    const matching = workload && linkTxnPolicies.filter((policy) => policy.workloadSubject === workload.subject);
+    if (!matching?.length) return undefined;
+    const connection = await linkService?.context.store.getConnection(connectionId);
+    return matching.find((policy) => policy.clientId === connection?.client_id)?.agentId;
+  }
+
+  function refuseLinkTxnIssuance(req: Request, res: Response, failure: { error: string; message: string }): void {
+    const identity = provenExternalAgent.get(req)?.identity;
+    writeIdentityDenyAudit(req, failure.error, identity && {
+      kind: identity.kind, subject: identity.subject, proof: identity.proof,
+    });
+    res.status(403).json(failure);
+  }
+
+  const linkTxnUnsupported = {
+    error: 'txn_user_mismatch', message: 'A Cred Link delegation is never for a transaction\'s user',
+  };
 
   function credentialRoute(req: Request): boolean {
     return isCredentialRoute(req.originalUrl);
@@ -2058,7 +2090,9 @@ export function createServer(config: ServerConfig) {
   function brokeredCallMetadata(delegationId: string, delegation: BrokeredDelegation, url?: string): Record<string, unknown> {
     return {
       delegationId,
-      ...(classifyBrokerCalls || auditContext.getStore()?.classifyExercise ? {} : { enforcementOptOuts: ['unclassified_broker_calls'] }),
+      ...(classifyBrokerCalls || auditContext.getStore()?.classifyExercise
+        || (delegation.link && linkTxnPolicyFor(delegation.link.clientId, delegation.link.agentId))
+        ? {} : { enforcementOptOuts: ['unclassified_broker_calls'] }),
       ...(delegation.link ? { linkAgentId: delegation.link.agentId } : {}),
       ...(url !== undefined ? auditOriginAndRoute(url, (origin) => KNOWN_PROVIDER_ORIGINS.has(origin)
         || (delegation.service === 'salesforce' && origin === delegation.instanceOrigin)) : {}),
@@ -4450,9 +4484,18 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
    */
   function checkLinkAgentKey(req: Request, res: Response, resourceId: string): string | null {
     const named: unknown = req.body?.agent_did;
-    const agentDid = typeof named === 'string' ? named : undefined;
+    const state = linkDelegateState(req);
+    const policy = state && linkTxnPolicyFor(state.access.connection.client_id, state.agentId);
+    const agentDid = policy ? provenExternalAgent.get(req)?.agentDid : typeof named === 'string' ? named : undefined;
     if (!checkDpop(req, res, { agentDid, path: '/api/v1/delegate', resource: { type: 'connection', id: resourceId } })) return null;
     if (!checkRootAssertion(req, res, agentDid, '/api/v1/delegate')) return null;
+    if (state && policy) {
+      const subject = checkLinkTxnSubject(policy, state.access.connection, linkTxnWorkload(req), verifiedTxnTokens.get(req));
+      if ('error' in subject) {
+        refuseLinkTxnIssuance(req, res, subject);
+        return null;
+      }
+    }
     return agentDid!;
   }
 
@@ -4463,7 +4506,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
    * end user confirmed.
    */
   async function issueLinkDelegationToken(req: Request, res: Response, input: {
-    audit: () => void;
+    audit: AuditEventInput;
     delegationId: string;
     agentDid: string;
     service: string;
@@ -4477,6 +4520,11 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     const agentCheck = await didAgentCheck(input.agentDid, input.service, input.scopes);
     if (!agentCheck.ok) {
       res.status(403).json({ error: agentCheck.error, message: agentCheck.message });
+      return;
+    }
+    const txn = verifiedTxnTokens.get(req);
+    if (txn && txnTokenExpired(txn.token.exp, txn.trust)) {
+      refuseLinkTxnIssuance(req, res, { error: 'txn_token_expired', message: 'The transaction expired before the delegation was issued' });
       return;
     }
     const expiresIn = Math.max(1, Math.min(input.expiresIn, getReceiptTtlSeconds()));
@@ -4522,7 +4570,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       grant,
     }, crypto.randomUUID());
     if (!recorded) return;
-    input.audit();
+    vault.writeAuditEvent(withAuditContext(input.audit));
     const { user_id: _internalUserId, ...response } = buildDelegationResponse({
       tokenFormat: 'handle',
       grant,
@@ -5096,26 +5144,46 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
   };
   const delegateRouteHandlers: Array<express.RequestHandler> = [delegateRateLimiter, requireAgentAuth, verifyWebBotAuth, refuseUncheckableLinkCall(false), requireRawAgentProof];
   if (linkService) {
-    delegateRouteHandlers.push(async (req, res, next) => {
-      if (req.body?.connection_id === undefined) { next(); return; }
-      try {
-        const proven = provenExternalAgent.get(req)?.identity;
-        const who = proven ? { kind: proven.kind, subject: proven.subject, proof: proven.proof } : {};
-        if (verifiedTxnTokens.get(req)) {
-          writeIdentityDenyAudit(req, 'txn_user_mismatch', who);
-          res.status(403).json({ error: 'txn_user_mismatch', message: 'A Cred Link delegation is never for a transaction\'s user' });
-          return;
-        }
-        next();
-      } catch (err) {
-        next(err);
+    delegateRouteHandlers.push((req, res, next) => {
+      if (req.body?.connection_id !== undefined && verifiedTxnTokens.has(req)
+        && !linkTxnPolicies.some((policy) => policy.workloadSubject === linkTxnWorkload(req)?.subject)) {
+        refuseLinkTxnIssuance(req, res, linkTxnUnsupported);
+        return;
       }
+      next();
     });
     delegateRouteHandlers.push(linkService.delegatePrecheck);
     delegateRouteHandlers.push(async (req, res, next) => {
       const state = linkDelegateState(req);
       if (!state || !txnTokenTrust || !externalIdentity) { next(); return; }
       try {
+        const txn = verifiedTxnTokens.get(req);
+        const { connection } = state.access;
+        const policy = linkTxnPolicyFor(connection.client_id, state.agentId);
+        if (policy) {
+          const subject = checkLinkTxnSubject(policy, connection, linkTxnWorkload(req), txn);
+          if ('error' in subject) {
+            refuseLinkTxnIssuance(req, res, subject);
+            return;
+          }
+          if (req.body.token_format === 'raw') {
+            refuseLinkTxnIssuance(req, res, { error: 'txn_handle_required', message: 'A transaction can receive only a brokered Link handle' });
+            return;
+          }
+          const mapped = mappedProviderScopes(subject.txn.trust, connection.provider, subject.txn.token.scopes);
+          const scopes = state.access.effective_scopes.filter((scope) => mapped?.some((allowed) => scopeEquivalent(scope, allowed)));
+          if (scopes.length === 0) {
+            refuseLinkTxnIssuance(req, res, { error: 'txn_scope_exceeded', message: 'The Link scopes are outside the transaction\'s scope' });
+            return;
+          }
+          state.access = { ...state.access, effective_scopes: scopes };
+          next();
+          return;
+        }
+        if (txn) {
+          refuseLinkTxnIssuance(req, res, linkTxnUnsupported);
+          return;
+        }
         const principalId = (req as any).agentPrincipal?.principalId;
         const candidates = [
           state.agentId,
@@ -5125,9 +5193,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         ].filter((d): d is string => typeof d === 'string' && d.startsWith('did:'));
         const required = candidates.find((did) => txnTrustRequiredFor(did) !== undefined);
         if (required) {
-          const proven = provenExternalAgent.get(req)?.identity;
-          writeIdentityDenyAudit(req, 'txn_required_link_unsupported', proven ? { kind: proven.kind, subject: proven.subject, proof: proven.proof } : {});
-          res.status(403).json({
+          refuseLinkTxnIssuance(req, res, {
             error: 'txn_required_link_unsupported',
             message: 'This Link agent has a did:key whose trust domain requires Txn-Tokens. A Cred Link delegation cannot be bound to a transaction, and a fresh key would carry the Link Permission outside one, so Link delegations are refused for this agent.',
           });
@@ -5565,7 +5631,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         res.status(403).json({ error: 'exercise_not_supported', message: 'This operation requires a vault-backed token for the operation\'s provider' });
         return;
       }
-      const classifyOperation = classifyBrokerCalls || operation !== null;
+      const linkTxnPolicy = delegation.link && linkTxnPolicyFor(delegation.link.clientId, delegation.link.agentId);
+      const classifyOperation = classifyBrokerCalls || operation !== null || linkTxnPolicy !== undefined;
       const agentAtAuthorization = delegation.agentDid ? await vault.getAgentByDid?.(delegation.agentDid) : null;
       if (agentAtAuthorization?.status === 'suspended') {
         res.status(403).json({ error: 'agent_suspended', message: 'Agent is suspended' });
@@ -5618,6 +5685,15 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           ? new URL(linkAccess.connection.instance_url).origin
           : undefined;
       }
+      const txn = verifiedTxnTokens.get(req);
+      if (linkTxnPolicy && linkAccess) {
+        const subject = checkLinkTxnSubject(linkTxnPolicy, linkAccess.connection, linkTxnWorkload(req), txn);
+        if ('error' in subject) {
+          refuseBrokeredCall(delegationId, delegation, url, subject.error, { method: normalizedMethod });
+          res.status(403).json(subject);
+          return;
+        }
+      }
       let scopesNow = linkAccess
         ? linkAccess.effective_scopes
         : await scopesAllowedNow(delegationId, delegation, restored.connection ?? undefined);
@@ -5626,14 +5702,13 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         res.status(403).json({ error: 'scope_insufficient', message: 'The Permission behind this delegation no longer covers it: it was narrowed, replaced by a new grant, revoked or expired. Ask for a new delegation.' });
         return;
       }
-      const txn = verifiedTxnTokens.get(req);
       if (txn) {
         if (txn.token.userId === undefined) {
           refuseBrokeredCall(delegationId, delegation, url, 'txn_autonomous', { method: normalizedMethod });
           res.status(403).json({ error: 'txn_autonomous', message: 'This transaction names no user, so it cannot use a credential a user delegated' });
           return;
         }
-        if (delegation.link || txn.token.userId !== delegation.userId) {
+        if (delegation.link ? !linkTxnPolicy : txn.token.userId !== delegation.userId) {
           refuseBrokeredCall(delegationId, delegation, url, 'txn_user_mismatch', { method: normalizedMethod });
           res.status(403).json({ error: 'txn_user_mismatch', message: 'The transaction is for another user than this delegation' });
           return;
@@ -5782,6 +5857,11 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
 
       let upstreamToken = delegation.accessToken;
       if (linkAccess && delegation.link) {
+        if (linkTxnPolicy && txn && txnTokenExpired(txn.token.exp, txn.trust)) {
+          refuseBrokeredCall(delegationId, delegation, upstreamUrl, 'txn_token_expired', { method: normalizedMethod });
+          res.status(403).json({ error: 'txn_token_expired', message: 'The transaction expired before the provider credential was loaded' });
+          return;
+        }
         const loaded = await linkService!.loadUseToken(req, res, linkAccess, delegation.link.agentId);
         if (loaded === null) return;
         upstreamToken = loaded;
@@ -5805,7 +5885,30 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           return;
         }
       }
-      if (!linkAccess) {
+      if (linkTxnPolicy && delegation.link) {
+        const current = await linkService!.authorizeUse(req, res, {
+          service: delegation.service,
+          scopes: guardResult.effectiveScopes,
+          link: delegation.link,
+        }, true);
+        if (!current) return;
+        const subject = checkLinkTxnSubject(linkTxnPolicy, current.connection, linkTxnWorkload(req), txn);
+        if ('error' in subject) {
+          refuseBrokeredCall(delegationId, delegation, upstreamUrl, subject.error, { method: normalizedMethod });
+          res.status(403).json(subject);
+          return;
+        }
+        if (!guardResult.effectiveScopes.every((scope) => current.effective_scopes.includes(scope))) {
+          refuseBrokeredCall(delegationId, delegation, upstreamUrl, 'scope_insufficient', { method: normalizedMethod, reason: 'permission_changed' });
+          res.status(403).json({ error: 'scope_insufficient', message: 'The Link Permission no longer covers this call' });
+          return;
+        }
+        const revokedDuringLinkCheck = await delegationRevokedBy(delegationId, delegation);
+        if (revokedDuringLinkCheck !== null) {
+          refuseRevokedDelegation(res, delegationId, revokedDuringLinkCheck, delegation);
+          return;
+        }
+      } else if (!linkAccess) {
         const allowedNow = await scopesAllowedNow(delegationId, delegation, restored.connection ?? undefined);
         if (!guardResult.effectiveScopes.every((scope) => allowedNow.includes(scope))) {
           refuseBrokeredCall(delegationId, delegation, upstreamUrl, 'scope_insufficient', { method: normalizedMethod, reason: 'permission_changed' });
@@ -5850,7 +5953,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       const sanitizedExtraHeaders = extraHeaders && typeof extraHeaders === 'object'
         ? Object.fromEntries(
             Object.entries(extraHeaders).filter(([key, value]) => {
-              if (classifyBrokerCalls && key.trim().toLowerCase() === 'content-type') return false;
+              if (classifyOperation && key.trim().toLowerCase() === 'content-type') return false;
               return isForwardableBrokerHeader(key, value);
             }),
           )
