@@ -271,14 +271,28 @@ proof from the same key.
 | `consent_required` from `/bc-authorize` | The requested provider connection requires consent before Cred can ask for approval. |
 
 This Cred profile uses Cred agent authentication, a `scopes` array, and Cred
-Delegation Tokens. Use the same live server process for the approval request,
-decision, and polling. After a restart, request approval again for any pending
-request that had no issued token. Consents already recorded in the vault follow
-their existing retention and revocation settings.
+Delegation Tokens.
 
 Cred's outbound connection to an external OpenID Provider uses
 [OpenID CIBA Poll](https://openid.net/specs/openid-client-initiated-backchannel-authentication-core-1_0.html#token_response).
 Configure that provider separately with the `CRED_CIBA_*` settings.
+
+### Single-process deployment for approvals and grants
+
+Run CIBA approvals and delegation-grant exchange on one Cred server process.
+Send approval initiation, decisions, and polls to that process. Send grant
+creation and redemption to the same process. Cred keeps pending approvals,
+approval link signing keys, outstanding delegation grants, and actor-token
+replay records in that process.
+
+After a restart, request approval again for pending requests that did not
+produce a token, and obtain fresh grants for exchanges still in progress.
+Consents already recorded in the vault follow their configured retention and
+revocation rules.
+
+WIMSE `sharedReplay` coordinates WPT IDs and HTTP-message-signature nonces.
+Use one server process for these approval and grant flows even when WIMSE
+`sharedReplay` is configured.
 
 ### Resource-server DPoP nonce
 
