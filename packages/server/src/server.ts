@@ -5009,23 +5009,21 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     return { entry };
   }
 
-  /**
-   * The issuing rows and current agent limits for this hop. A missing or
-   * expired issuing row ends its authority. Earlier records carry one ID,
-   * with the current agent limits still applied alongside it.
-   */
+  const PERMISSION_LINEAGE_INCOMPLETE = 'permission_lineage_incomplete';
+  const PERMISSION_LINEAGE_REISSUE_MESSAGE =
+    'This delegation is missing complete subject-scoped Permission lineage. Reissue it from current authorization, starting with a new root delegation and recreating each child.';
+
+  type PermissionLimits = Permission[] | null | typeof PERMISSION_LINEAGE_INCOMPLETE;
+
+  /** The issuing rows and current agent limits for this hop. */
   async function permissionLimitsNow(
-    permissionId: string | undefined,
+    issuingIds: readonly string[],
     agentDid: string | undefined,
     service: string,
     subject: string,
-    scopedIds?: readonly string[],
   ): Promise<Permission[] | null> {
-    if (scopedIds !== undefined && (!Array.isArray(scopedIds) || !permissionId || !scopedIds.includes(permissionId)
-      || scopedIds.some((id) => typeof id !== 'string' || id.length === 0))) return null;
-    const ids = scopedIds ?? (permissionId ? [permissionId] : []);
     const limits: Permission[] = [];
-    for (const id of ids) {
+    for (const id of issuingIds) {
       const row = await vault.getPermissionById(id);
       if (!row || (requireSubjectScopedPermissions && (row.subject !== subject || row.connectionId !== service))) return null;
       limits.push(row);
@@ -5033,41 +5031,56 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     const current = agentDid
       ? await permissionForDidAgent(agentDid, await vault.getAgentByDid?.(agentDid) ?? null, service, subject)
       : null;
-    if (requireSubjectScopedPermissions && (!current || limits.length === 0)) return null;
+    if (requireSubjectScopedPermissions && !current) return null;
     if (current) limits.push(current);
     if (limits.some((limit) => limit.expiresAt && limit.expiresAt.getTime() <= Date.now())) return null;
     return limits;
   }
 
-  /** Check each persisted hop against its own subject policy, including after replacement. */
-  async function scopedDelegationLimits(record: DelegationRecord | null, service: string, subject: string): Promise<Permission[] | null> {
-    if (!record) return null;
+  /** Check the recorded issuing rows and current policy at every hop. */
+  async function scopedDelegationLimits(record: DelegationRecord | null, service: string, subject: string): Promise<PermissionLimits> {
+    if (!record) return PERMISSION_LINEAGE_INCOMPLETE;
     const limits: Permission[] = [];
     const seen = new Set<string>();
+    let depth = record.chainDepth;
     for (let hop: DelegationRecord | null = record; hop;) {
-      if (seen.has(hop.id) || hop.service !== service || hop.userId !== subject
-        || hop.status !== 'active' || !hop.agentDid || !hop.grant?.permissionId
+      if (hop.service !== service || hop.userId !== subject || hop.status !== 'active' || !hop.agentDid
         || (hop.expiresAt && Date.parse(hop.expiresAt) <= Date.now())) return null;
+      const { permissionId, permissionIds } = hop.grant ?? {};
+      if (seen.has(hop.id) || hop.chainDepth !== depth || (hop.parentId === null ? depth !== 0 : depth <= 0)
+        || !permissionId || !Array.isArray(permissionIds) || !permissionIds.includes(permissionId)
+        || permissionIds.some((id) => typeof id !== 'string' || id.length === 0)) return PERMISSION_LINEAGE_INCOMPLETE;
       seen.add(hop.id);
-      const current = await permissionLimitsNow(hop.grant.permissionId, hop.agentDid, service, subject, hop.grant.permissionIds);
+      const current = await permissionLimitsNow(permissionIds, hop.agentDid, service, subject);
       if (current === null || scopedPermissionDeadline(Math.floor(Date.parse(hop.createdAt) / 1000), ...current) <= Math.floor(Date.now() / 1000)) return null;
       limits.push(...current);
       if (hop.parentId === null) return limits;
+      depth -= 1;
       hop = await vault.getDelegation(hop.parentId);
     }
-    return null;
+    return PERMISSION_LINEAGE_INCOMPLETE;
+  }
+
+  function delegationPermissionLimits(
+    record: DelegationRecord | null,
+    agentDid: string | undefined,
+    service: string,
+    subject: string,
+  ): Promise<PermissionLimits> {
+    if (requireSubjectScopedPermissions) return scopedDelegationLimits(record, service, subject);
+    const id = record?.grant?.permissionId;
+    return permissionLimitsNow(id ? [id] : [], agentDid, service, subject);
   }
 
   async function scopesAllowedNow(
     delegationId: string,
     delegation: BrokeredDelegation,
     connection?: ConnectionSnapshot,
-  ): Promise<string[]> {
+  ): Promise<string[] | typeof PERMISSION_LINEAGE_INCOMPLETE> {
     const { service } = delegation;
     const record = await vault.getDelegation(delegationId);
-    const limits = requireSubjectScopedPermissions
-      ? await scopedDelegationLimits(record, service, delegation.userId)
-      : await permissionLimitsNow(record?.grant?.permissionId, delegation.agentDid, service, delegation.userId);
+    const limits = await delegationPermissionLimits(record, delegation.agentDid, service, delegation.userId);
+    if (limits === PERMISSION_LINEAGE_INCOMPLETE) return limits;
     if (limits === null) return [];
     if (limits.length === 0) return allowAgentsWithoutPermission ? delegation.scopes : [];
     const row = connection ?? await connectionSnapshot(service, delegation.userId);
@@ -5556,7 +5569,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
 
   /** Why a cold restore refused before loading the provider token. */
   type RestoreRefusal = {
-    refused: 'agent_suspended' | 'permission_lapsed';
+    refused: 'agent_suspended' | 'permission_lapsed' | typeof PERMISSION_LINEAGE_INCOMPLETE;
     agentDid: string;
     jkt: string | undefined;
     service: string;
@@ -5595,9 +5608,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       if ((await vault.getAgentByDid?.(record.agentDid))?.status === 'suspended') {
         return { refused: 'agent_suspended', ...refusedFor };
       }
-      const limits = requireSubjectScopedPermissions
-        ? await scopedDelegationLimits(record, record.service, record.userId)
-        : await permissionLimitsNow(grant.permissionId, record.agentDid, record.service, record.userId);
+      const limits = await delegationPermissionLimits(record, record.agentDid, record.service, record.userId);
+      if (limits === PERMISSION_LINEAGE_INCOMPLETE) return { refused: limits, ...refusedFor };
       if (limits === null || (limits.length === 0 && !allowAgentsWithoutPermission)) {
         return { refused: 'permission_lapsed', ...refusedFor };
       }
@@ -5778,9 +5790,12 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           outcome: 'denied',
           correlationId: crypto.randomUUID(),
           errorMessage: 'scope_insufficient',
-          metadata: { delegationId, method: normalizedMethod, reason: 'permission_narrowed' },
+          metadata: { delegationId, method: normalizedMethod,
+            reason: found.refused === PERMISSION_LINEAGE_INCOMPLETE ? found.refused : 'permission_narrowed' },
         });
-        res.status(403).json({ error: 'scope_insufficient', message: 'The Permission behind this delegation no longer covers it: it was narrowed, replaced by a new grant, revoked or expired. Ask for a new delegation.' });
+        res.status(403).json({ error: 'scope_insufficient', message: found.refused === PERMISSION_LINEAGE_INCOMPLETE
+          ? PERMISSION_LINEAGE_REISSUE_MESSAGE
+          : 'The Permission behind this delegation no longer covers it: it was narrowed, replaced by a new grant, revoked or expired. Ask for a new delegation.' });
         return;
       }
       if (found !== null && typeof found === 'object' && 'revokedBy' in found) {
@@ -5874,9 +5889,14 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       let scopesNow = linkAccess
         ? linkAccess.effective_scopes
         : await scopesAllowedNow(delegationId, delegation, restored.connection ?? undefined);
-      if (scopesNow.length === 0) {
-        refuseBrokeredCall(delegationId, delegation, url, 'scope_insufficient', { method: normalizedMethod, reason: 'permission_narrowed' });
-        res.status(403).json({ error: 'scope_insufficient', message: 'The Permission behind this delegation no longer covers it: it was narrowed, replaced by a new grant, revoked or expired. Ask for a new delegation.' });
+      if (scopesNow === PERMISSION_LINEAGE_INCOMPLETE || scopesNow.length === 0) {
+        const reissue = scopesNow === PERMISSION_LINEAGE_INCOMPLETE;
+        refuseBrokeredCall(delegationId, delegation, url, 'scope_insufficient', {
+          method: normalizedMethod, reason: reissue ? PERMISSION_LINEAGE_INCOMPLETE : 'permission_narrowed',
+        });
+        res.status(403).json({ error: 'scope_insufficient', message: reissue
+          ? PERMISSION_LINEAGE_REISSUE_MESSAGE
+          : 'The Permission behind this delegation no longer covers it: it was narrowed, replaced by a new grant, revoked or expired. Ask for a new delegation.' });
         return;
       }
       if (txn) {
@@ -6087,9 +6107,14 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         }
       } else if (!linkAccess) {
         const allowedNow = await scopesAllowedNow(delegationId, delegation, restored.connection ?? undefined);
-        if (!guardResult.effectiveScopes.every((scope) => allowedNow.includes(scope))) {
-          refuseBrokeredCall(delegationId, delegation, upstreamUrl, 'scope_insufficient', { method: normalizedMethod, reason: 'permission_changed' });
-          res.status(403).json({ error: 'scope_insufficient', message: 'The Permission behind this delegation changed during the call. Ask for a new delegation.' });
+        if (allowedNow === PERMISSION_LINEAGE_INCOMPLETE || !guardResult.effectiveScopes.every((scope) => allowedNow.includes(scope))) {
+          const reissue = allowedNow === PERMISSION_LINEAGE_INCOMPLETE;
+          refuseBrokeredCall(delegationId, delegation, upstreamUrl, 'scope_insufficient', {
+            method: normalizedMethod, reason: reissue ? PERMISSION_LINEAGE_INCOMPLETE : 'permission_changed',
+          });
+          res.status(403).json({ error: 'scope_insufficient', message: reissue
+            ? PERMISSION_LINEAGE_REISSUE_MESSAGE
+            : 'The Permission behind this delegation changed during the call. Ask for a new delegation.' });
           return;
         }
       }
@@ -7643,8 +7668,12 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       const parentPermission = parent.sub.startsWith('did:')
         ? await permissionForDidAgent(parent.sub, await vault.getAgentByDid?.(parent.sub) ?? null, service, userId)
         : null;
-      const scopedParentLimits = requireSubjectScopedPermissions && parentRecord?.agentDid === parent.sub
+      const scopedParentLimits = requireSubjectScopedPermissions && (!parentRecord || parentRecord.agentDid === parent.sub)
         ? await scopedDelegationLimits(parentRecord, service, userId) : null;
+      if (scopedParentLimits === PERMISSION_LINEAGE_INCOMPLETE) {
+        res.status(403).json({ error: 'permission_required', message: PERMISSION_LINEAGE_REISSUE_MESSAGE });
+        return;
+      }
       if (requireSubjectScopedPermissions && (!parentPermission || scopedParentLimits === null)) {
         res.status(403).json({ error: 'permission_required', message: 'The parent needs an active subject-scoped delegation. Ask for a new parent delegation.' });
         return;
@@ -8711,6 +8740,10 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
       if (requireSubjectScopedPermissions) {
         const candidate = await vault.getDelegation(pending.delegationId);
         const limits = await scopedDelegationLimits(candidate, pending.service, pending.userId);
+        if (limits === PERMISSION_LINEAGE_INCOMPLETE) {
+          res.status(400).json({ error: 'invalid_grant', error_description: PERMISSION_LINEAGE_REISSUE_MESSAGE });
+          return;
+        }
         const stored = await connectionSnapshot(pending.service, pending.userId);
         if (!limits || !candidate?.grant || !stored.entry || !candidate.grant.scopes.every((scope) =>
           limits.every((limit) => permissionCovers(pending.service, limit.allowedScopes, scope, stored.held)))) {

@@ -721,9 +721,12 @@ require the exact subject's Permission. When the same agent has a matching
 row under both its record ID and DID, both limit its authority. Newly issued
 ordinary handles and pending delegation grants record every authorizing
 Permission at each hop. An in-place scope reduction applies to existing
-authority. Replacing any recorded row requires a fresh delegation. Reissue
-earlier root and child delegations to record the complete set at every hop. A missing,
-expired or denied row never triggers an unscoped retry in the subject profile.
+authority. Replacing any recorded row requires a fresh delegation. The server
+refuses an ordinary handle or parent receipt if any hop lacks a complete
+record of its issuing Permission IDs. Follow the
+[upgrade checklist](../../docs/releases/npm-2.2.0.md#reissue-strict-subject-scoped-delegations)
+to reissue the affected root and child delegations. A missing, expired or
+denied row never triggers an unscoped retry in the subject profile.
 Subject `ttlOverride` is a positive whole number of seconds. A raw provider
 token must already satisfy any subject Permission deadline. The legacy raw GET
 continues to require the legacy compatibility gates. Connection revocation
@@ -732,8 +735,7 @@ its existing Permissions keyed by Link connection ID.
 
 Provision the exact rows before enabling the profile. The migration preserves
 existing unscoped row IDs and limits, and the server still uses them in
-compatibility mode. In the subject profile unscoped ordinary rows are
-read-only. Request new delegations for handles issued under unscoped rows.
+compatibility mode. In the subject profile unscoped ordinary rows are read-only.
 Back up the SQLite vault before upgrading. For a binary rollback, restore the
 pre-migration backup because older binaries expect the previous unique key.
 
