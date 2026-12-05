@@ -21,6 +21,8 @@
  */
 
 export { OAuthClient } from './client.js';
+export { XaaClient, XaaClientError } from './xaa.js';
+export type { XaaClientOptions, XaaRegistration, XaaSubjectAssertion, XaaTokenResponse } from './xaa.js';
 
 export { OAuthTokenError, isOAuthTokenError, getRawTokenResponse } from './errors.js';
 export type { OAuthTokenOperation } from './errors.js';

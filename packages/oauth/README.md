@@ -52,6 +52,51 @@ await google.revokeToken(tokens.access_token);
 
 ## Provider Reference
 
+### Cross-App Access (XAA)
+
+`XaaClient` is an opt-in server-side client that exchanges an existing OIDC session's ID token for an ID-JAG at a configured IdP, then redeems that grant for a Bearer access token at a separate Resource Authorization Server. It uses the scope-based OIDC profile of the [ID-JAG Internet-Draft -06](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-identity-assertion-authz-grant-06), [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693.html) and [RFC 7523](https://www.rfc-editor.org/rfc/rfc7523.html).
+
+Use two confidential client registrations with separate IDs and secrets. The IdP registration must be authorized for the exact resource and mapped to the Resource Authorization Server's client registration. Both must support `client_secret_post`. See the [XAA.dev registration guide](https://xaa.dev/docs/client-registration/) for the sandbox pair below.
+
+| Setting | Identity provider | Resource Authorization Server |
+| --- | --- | --- |
+| Issuer | `https://idp.xaa.dev` | `https://auth.resource.xaa.dev` |
+| Metadata | `https://idp.xaa.dev/.well-known/openid-configuration` | `https://auth.resource.xaa.dev/.well-known/oauth-authorization-server` |
+| Token endpoint | `https://idp.xaa.dev/token` | `https://auth.resource.xaa.dev/token` |
+| IdP signing keys | `https://idp.xaa.dev/jwks` | |
+
+Keep peer URLs, secrets, the registered resource identifier and its allowed scopes in trusted application configuration. The resource identifier is the protected API's registered URL. Preserve its exact spelling, including any trailing slash.
+
+```typescript
+import { XaaClient } from '@credninja/oauth';
+import type { XaaRegistration, XaaSubjectAssertion } from '@credninja/oauth';
+
+// The application supplies its existing authenticated session context and SSO store.
+function createXaaClient<Session>(
+  idp: XaaRegistration & { jwksUri: string },
+  resourceAuthorizationServer: XaaRegistration,
+  resource: string,
+  allowedScopes: readonly string[],
+  loadSessionAssertion: (session: Session, signal: AbortSignal) => Promise<XaaSubjectAssertion>,
+) {
+  return new XaaClient({
+    idp, resourceAuthorizationServer, resource, allowedScopes,
+    getSubjectAssertion: loadSessionAssertion,
+  });
+}
+
+// In your trusted server-side handler:
+// const token = await client.acquire(authenticatedSession, ['todos.read']);
+// Use token.scope as the effective scope and token.expires_in as the lifetime in seconds.
+// Pass token.access_token directly to your existing credential handling.
+```
+
+The session source must read the ID token and expected issuer and subject from the application's authenticated SSO session. Bind them during the OIDC login, including validation of session state and nonce when used. Derive the expected subject from that session binding and honor the callback's abort signal. The adapter verifies RS256 signatures with keys from the pinned IdP JWKS and checks the ID token's audience, issuer, subject and validity before exchange. The ID-JAG must name the configured resource, downstream client and issuer, and carry the same IdP subject. This profile supports the same subject across both legs, signed grants of up to ten minutes and explicitly reported Bearer token scopes and lifetime. It refuses alternate subject mappings, tenant-scoped claims, rich authorization details and grants that require sender binding. See the [XAA.dev token exchange guide](https://xaa.dev/docs/step2/) and [JWT Bearer grant guide](https://xaa.dev/docs/step3/).
+
+The adapter verifies both metadata documents before posting either credential, refuses redirects, and gives each acquisition a ten-second budget. It returns the access token, Bearer type, lifetime reported by the peer and effective scopes. Use the token for the configured resource and keep it out of application logs and responses to untrusted callers. Each acquisition requests and redeems a fresh ID-JAG once. The IdP may require a new SSO assertion for a later acquisition.
+
+On `XaaClientError`, diagnostics can use `stage`, `code`, `status` and `oauthError`. If the IdP reports `insufficient_user_authentication`, complete step-up through the application SSO flow and acquire with the updated authenticated session. If either server reports `access_denied`, resolve access with that server's operator.
+
 ### Google
 
 ```typescript
