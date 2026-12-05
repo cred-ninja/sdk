@@ -798,11 +798,16 @@ settings with SQLite.
    configured resource URL. The encrypted vault holds the resource Bearer
    token. The SDK receives the ordinary Cred Delegation Token.
 
-`connect` reuses a live credential for the same bound session. A subsequent
-explicit call can acquire after expiry using the current session assertion.
-Acquisition and disconnect are serialized per connection in one broker
-process. The resource credential expires by the upstream expiry or the
-application session deadline, whichever comes first. Only the resource
+`connect` reuses a live credential for the same bound session while its
+expiry fits the application's deadline. The app calls `connect` with the
+updated session when that deadline shortens. Cred persists the earlier
+deadline before attempting a replacement. If acquisition fails, the previous
+credential and its handles still expire by the earlier deadline. A deadline
+that has passed ends exercise without attempting acquisition. A subsequent
+explicit call with an active session can acquire using its current assertion.
+Deadline changes, acquisition and disconnect are serialized per connection
+in one broker process. The resource credential expires by the upstream expiry
+or the application session deadline, whichever comes first. Only the resource
 access token enters vault custody. The app calls `server.xaa.disconnect(session)`
 on logout or session invalidation to delete the encrypted row and revoke its
 Cred delegations. An expired row remains encrypted until disconnect or
@@ -812,6 +817,21 @@ profile. Existing consent and audit retention apply to their records.
 XAA supports brokered root delegations. Permissions requiring CIBA approval
 refuse issuance, and XAA handles cannot be subdelegated. See
 [@credninja/oauth's requesting-client profile](../oauth/README.md#cross-app-access-xaa).
+
+The resource returns `204 No Content` or a UTF-8 `application/json` response
+of at most 32,768 bytes. The broker returns the numeric status, success flag,
+canonical media type and checked JSON body. For `204` the media type and body
+are empty. The broker discards upstream headers and media type parameters.
+The trusted resource must keep credentials, assertions and secrets out of its
+responses, including encoded or derived values. Cred checks the resource Bearer
+against the raw JSON and the decoded broker result and refuses unsafe or
+unsupported responses.
+
+A hosted profile would first need verified issuer metadata, token endpoints
+and signing keys, separate registrations and a bound SSO session, plus the
+exact resource, mapped operation, effective scope, sender-binding policy and
+response contract. The hosted egress policy and an authorized end-to-end run
+against that exact configuration require review before the broker enables it.
 
 ### Starting a connection
 

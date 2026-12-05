@@ -20,6 +20,46 @@ const loopback = (url: URL) => url.protocol === 'https:'
 const bearerToken = /^[A-Za-z0-9._~+\/-]+=*$/;
 const digest = (values: readonly string[]) => createHash('sha256').update(JSON.stringify(values)).digest('hex');
 
+export async function readXaaBrokerResponse(response: Response, bearer: string, maxBytes: number) {
+  const { status, ok } = response;
+  const contentType = status === 204 ? '' : 'application/json';
+  let body: unknown = '';
+  let responseBytes = 0;
+  if (contentType) {
+    const mediaType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+    if (mediaType !== contentType) {
+      void response.body?.cancel().catch(() => undefined);
+      return null;
+    }
+    const reader = response.body?.getReader();
+    if (!reader) return null;
+    try {
+      const chunks: Uint8Array[] = [];
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        responseBytes += value.byteLength;
+        if (responseBytes > maxBytes) return null;
+        chunks.push(value);
+      }
+      const raw = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, responseBytes));
+      if (raw.includes(bearer)) return null;
+      body = JSON.parse(raw);
+    } catch {
+      return null;
+    } finally {
+      void reader.cancel().catch(() => undefined);
+    }
+  }
+  const payload = { status, ok, contentType, body };
+  try {
+    // Check the exact object to be returned, after JSON escape sequences have resolved.
+    return JSON.stringify(payload).includes(bearer) ? null : { payload, responseBytes };
+  } catch {
+    return null;
+  }
+}
+
 export function createXaaConnection(
   config: XaaBrokerConfig,
   vault: CredVault,
@@ -94,11 +134,18 @@ export function createXaaConnection(
     const deadline = session.expiresAt.getTime();
     const binding = { ...session, expiresAt: new Date(deadline) };
     return serialize(userId, async () => {
-      if (!Number.isFinite(deadline) || deadline <= Date.now()) {
-        throw new XaaClientError('subject', 'invalid_subject');
-      }
+      if (!Number.isFinite(deadline)) throw new XaaClientError('subject', 'invalid_subject');
       const current = await load(userId);
-      if (current && current.entry.expiresAt.getTime() <= deadline) {
+      const shortened = current && current.entry.expiresAt.getTime() > deadline;
+      if (shortened) {
+        // Keep existing grants tied to this version within the shorter deadline, even if renewal fails.
+        await vault.store({
+          provider: XAA_SERVICE, userId, accessToken: `${current.handle} ${current.entry.accessToken}`,
+          expiresAt: new Date(deadline), scopes: current.entry.scopes,
+        });
+      }
+      if (deadline <= Date.now()) throw new XaaClientError('subject', 'invalid_subject');
+      if (current && !shortened) {
         return { userId, expiresAt: current.entry.expiresAt, scopes: current.entry.scopes ?? [] };
       }
       const acquisitionStartedAt = Date.now();

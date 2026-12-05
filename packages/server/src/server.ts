@@ -64,7 +64,7 @@ import { assertLinkConfig, resolveLinkStorePath } from './config.js';
 import { createLinkService } from './link/index.js';
 import { linkDelegateState } from './link/enforcement.js';
 import { brokerScopeEquivalent, isAllowedGoogleScopeEndpoint } from './google-scopes.js';
-import { createXaaConnection, XAA_SERVICE } from './xaa.js';
+import { createXaaConnection, readXaaBrokerResponse, XAA_SERVICE } from './xaa.js';
 import type { LinkHandleBinding, LinkService } from './link/index.js';
 import { contentTypeMismatch, createExpressMiddleware, evaluateOperation, isBrokerOnlyScope, methodOverrideChannel, providerScopesFor, withDerivedScopes, withDerivedScopesUnder, withStoredDerivedScopes, withoutRedundantDerivedScopes, type GuardContext, type GuardDecision } from '@credninja/guard';
 import { computeTofuAuthorization, resolveTofuPrincipal, toTofuPrincipalId } from './tofu-bridge.js';
@@ -6240,34 +6240,52 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         throw err;
       }
 
-      const contentType = upstream.headers.get('content-type') ?? '';
-      const raw = await upstream.text();
-      if (xaaUse && raw.includes(upstreamToken)) {
-        refuseBrokeredCall(delegationId, delegation, upstreamUrl, 'unsafe_provider_response', { method: normalizedMethod }, 'error');
-        res.status(502).json({ error: 'Unsafe upstream response' });
-        return;
-      }
-      const truncated = raw.length > MAX_BROKER_RESPONSE_BYTES;
-      const responseBody = truncated ? raw.slice(0, MAX_BROKER_RESPONSE_BYTES) : raw;
-      let parsedBody: unknown = responseBody;
-      try {
-        parsedBody = JSON.parse(responseBody);
-      } catch {
-        // Leave non-JSON responses as text.
-      }
+      let providerResult;
+      let responseMeasure;
+      if (xaaUse) {
+        const verified = await readXaaBrokerResponse(upstream, upstreamToken, MAX_BROKER_RESPONSE_BYTES);
+        if (!verified) {
+          refuseBrokeredCall(delegationId, delegation, upstreamUrl, 'unsafe_provider_response', { method: normalizedMethod }, 'error');
+          res.status(502).json({ error: 'Unsafe upstream response' });
+          return;
+        }
+        providerResult = verified.payload;
+        responseMeasure = {
+          responseBytes: verified.responseBytes,
+          items: countItems(providerResult.body, providerResult.contentType === 'application/json', upstream.status === 204),
+        };
+      } else {
+        const contentType = upstream.headers.get('content-type') ?? '';
+        const raw = await upstream.text();
+        const truncated = raw.length > MAX_BROKER_RESPONSE_BYTES;
+        const responseBody = truncated ? raw.slice(0, MAX_BROKER_RESPONSE_BYTES) : raw;
+        let parsedBody: unknown = responseBody;
+        try {
+          parsedBody = JSON.parse(responseBody);
+        } catch {
+          // Leave non-JSON responses as text.
+        }
 
-      let fullParsed: unknown;
-      let isJson = false;
-      try {
-        fullParsed = JSON.parse(raw);
-        isJson = true;
-      } catch {
-        // Not JSON: record counts cannot be measured.
+        let fullParsed: unknown;
+        let isJson = false;
+        try {
+          fullParsed = JSON.parse(raw);
+          isJson = true;
+        } catch {
+          // Not JSON: record counts cannot be measured.
+        }
+        responseMeasure = {
+          responseBytes: Buffer.byteLength(raw, 'utf8'),
+          items: countItems(fullParsed, isJson, raw.trim() === ''),
+        };
+        providerResult = {
+          status: upstream.status,
+          ok: upstream.ok,
+          contentType: contentType.split(';')[0].trim(),
+          body: parsedBody,
+          ...(truncated ? { truncated: true, truncatedAt: MAX_BROKER_RESPONSE_BYTES } : {}),
+        };
       }
-      const responseMeasure = {
-        responseBytes: Buffer.byteLength(raw, 'utf8'),
-        items: countItems(fullParsed, isJson, raw.trim() === ''),
-      };
       const withhold = (constraint: string, detail: string, error = 'ceiling_exceeded') => {
         writeAuditEventIfSupported({
           id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
@@ -6342,13 +6360,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         },
       });
 
-      res.json({
-        status: upstream.status,
-        ok: upstream.ok,
-        contentType: contentType.split(';')[0].trim(),
-        body: parsedBody,
-        ...(truncated ? { truncated: true, truncatedAt: MAX_BROKER_RESPONSE_BYTES } : {}),
-      });
+      res.json(providerResult);
     } catch (err) {
       console.error(`[${path}] Error:`, err instanceof Error ? err.name : 'unknown');
       res.status(502).json({ error: 'Brokered upstream request failed' });
