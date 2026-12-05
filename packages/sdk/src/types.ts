@@ -303,6 +303,7 @@ export interface PermissionRecord {
   id: string;
   agentId: string;
   connectionId: string;
+  readonly subject?: string;
   allowedScopes: string[];
   rateLimit?: PermissionRateLimit;
   ttlOverride?: number;
@@ -318,6 +319,8 @@ export interface PermissionRecord {
 export interface CreatePermissionParams {
   agentId: string;
   connectionId: string;
+  /** Exact subject for an ordinary server Permission. */
+  subject?: string;
   allowedScopes: string[];
   rateLimit?: PermissionRateLimit;
   ttlOverride?: number;

@@ -20,7 +20,9 @@ Then:
 
 4. Give your agent `agent.env`: the server URL, the agent token and a new agent identity, generated for this app.
 
-**`user_id` is not an authorization boundary for `AGENT_TOKEN`.** Requiring `user_id` stops a request acting on a shared user by accident. It does not limit who a caller may name: whoever holds the token can name any user and act on that user's connections, within what the named agent's Permission allows. A Permission is per agent and service, not per user, so `npm run grant` grants across every user of this server. Give the token only to agents you trust with all of them. To bind callers to one user each, configure a custom [`agentRequestVerifier`](https://github.com/cred-ninja/sdk/tree/main/packages/server#user-ids).
+**`user_id` is not an authorization boundary for `AGENT_TOKEN`.** A holder can name any `user_id` and act within the named agent's Permission. The generated CLI and `npm run grant` use Permissions by agent and service.
+
+To require exact subject Permissions, use a custom `createServer()` entry point with SQLite, a trusted `agentRequestVerifier` that supplies `principal.userId`, and both `requireBoundAgentUser: true` and `requireSubjectScopedPermissions: true`. Provision each row through admin `POST /admin/permissions` with `agentId`, `connectionId` (the provider slug), `subject` (the exact verified user ID), and `allowedScopes`. Existing unscoped rows remain available in compatibility mode. After enabling the profile, obtain new brokered delegations under the subject rows. See the [server setup and migration guide](https://github.com/cred-ninja/sdk/tree/main/packages/server#subject-scoped-permissions).
 
 Agents get what they are granted, and each brokered call is checked against it: under `github.read` a read reaches GitHub and a write is refused. See [operation enforcement](https://github.com/cred-ninja/sdk/tree/main/packages/server#operation-enforcement).
 

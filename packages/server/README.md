@@ -687,7 +687,45 @@ identity only. Migrate callers that need these routes to a user-bound
 verifier before enabling the flag. The server warns at startup if the flag is
 on and no verifier is configured. The flag defaults to `false`.
 
-**Starting a connection.** `GET /connect/:provider` no longer takes the user
+### Subject-scoped Permissions
+
+On SQLite, enable `requireSubjectScopedPermissions: true` in `createServer()`
+with `requireBoundAgentUser: true` and an `agentRequestVerifier` that supplies
+the authenticated `principal.userId`. The server refuses startup with file
+storage or either deprecated Permission or revocation opt-out. The generated
+CLI uses compatibility mode. A custom entry point configures the verifier and
+enables this profile.
+
+An administrator creates an exact row with `POST /admin/permissions` using
+`agentId`, `connectionId` (the ordinary provider slug), `subject` (the
+canonical user ID) and `allowedScopes`. The response includes `subject`.
+`GET /admin/permissions?agent_id=…&subject=…` lists that subject's rows. Add
+`connection_id` to fetch the exact row. Omit `subject` to read unscoped rows.
+PATCH edits limits by ID and keeps the subject immutable. DELETE and restore
+affect the named subject and the applicable delegation tree. A scoped restore
+or re-grant clears holds for that subject. An existing all-user hold remains
+in force and can be managed in compatibility mode.
+
+Root and child issuance, approval, grant redemption and brokered exercise
+require the exact subject's Permission. When the same agent has a matching
+row under both its record ID and DID, both limit its authority. A missing,
+expired or denied row never triggers an unscoped retry in the subject profile.
+Subject `ttlOverride` is a positive whole number of seconds. A raw provider
+token must already satisfy any subject Permission deadline. The legacy raw GET
+continues to require the legacy compatibility gates. Connection revocation
+continues to use its existing user and authentication checks. Cred Link uses
+its existing Permissions keyed by Link connection ID.
+
+Provision the exact rows before enabling the profile. The migration preserves
+existing unscoped row IDs and limits, and the server still uses them in
+compatibility mode. In the subject profile unscoped ordinary rows are
+read-only. Request new delegations for handles issued under unscoped rows.
+Back up the SQLite vault before upgrading. For a binary rollback, restore the
+pre-migration backup because older binaries expect the previous unique key.
+
+### Starting a connection
+
+`GET /connect/:provider` no longer takes the user
 id and scopes from the query string when the browser is signed in with the
 admin session cookie (that cookie is sent on a cross-site top-level link, so
 a crafted link could otherwise connect an account under a user id and scopes

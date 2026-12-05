@@ -115,6 +115,8 @@ export interface ServerConfig {
   singleUserMode?: boolean;
   /** Require a user-bound agent principal on subject-scoped non-Link routes. Defaults to false. */
   requireBoundAgentUser?: boolean;
+  /** Require an exact subject Permission for ordinary credential issuance and exercise. */
+  requireSubjectScopedPermissions?: boolean;
 
   receiptTtlSeconds?: number;
 
