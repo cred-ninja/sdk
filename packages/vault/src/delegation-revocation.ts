@@ -61,6 +61,8 @@ export interface DelegationGrant {
   link?: Record<string, unknown>;
   /** The Permission that authorized this delegation: it limits every exercise, as it stands then. */
   permissionId?: string;
+  /** All Permission identities that authorized a new subject-scoped delegation. */
+  permissionIds?: string[];
   /** Salesforce: the instance this delegation was issued for. Its token is good nowhere else. */
   instanceOrigin?: string;
 }

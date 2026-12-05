@@ -2550,6 +2550,18 @@ export function createServer(config: ServerConfig) {
     return claims.length > 0 ? claims : undefined;
   }
 
+  function attachVerifiedParentReceiptClaims(req: Request, parent: ReturnType<typeof parseAndVerifyReceipt>): void {
+    (req as any).verifiedParentReceipt = parent;
+    req.body = {
+      ...(req.body ?? {}),
+      receipt_claims: parent.receiptClaims,
+      metadata: {
+        ...((req.body?.metadata && typeof req.body.metadata === 'object') ? req.body.metadata : {}),
+        receiptClaims: parent.receiptClaims,
+      },
+    };
+  }
+
   const attachParentReceiptClaimsForGuard: express.RequestHandler = (req, res, next) => {
     const parentReceipt = req.body?.parent_receipt;
     if (typeof parentReceipt !== 'string' || parentReceipt.trim() === '') {
@@ -2557,16 +2569,7 @@ export function createServer(config: ServerConfig) {
       return;
     }
     try {
-      const parent = parseAndVerifyReceipt(parentReceipt);
-      (req as any).verifiedParentReceipt = parent;
-      req.body = {
-        ...(req.body ?? {}),
-        receipt_claims: parent.receiptClaims,
-        metadata: {
-          ...((req.body?.metadata && typeof req.body.metadata === 'object') ? req.body.metadata : {}),
-          receiptClaims: parent.receiptClaims,
-        },
-      };
+      attachVerifiedParentReceiptClaims(req, parseAndVerifyReceipt(parentReceipt));
       next();
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Invalid receipt';
@@ -3907,7 +3910,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           let tofuFingerprint: string | undefined;
           if (req.route?.path === '/api/v1/delegate' && req.body?.connection_id === undefined) {
             const { tofu_fingerprint, tofu_payload, tofu_signature, service, appClientId = 'local' } = req.body ?? {};
-            const user = resolveUserId(req, { explicit: explicitRequestUserId(req), agent: true });
+            const explicit = requireBoundAgentUser ? explicitUserIdValue(req.body?.user_id) : explicitRequestUserId(req);
+            const user = resolveUserId(req, { explicit, agent: true });
             if (user.ok && typeof service === 'string' && typeof appClientId === 'string'
               && typeof tofu_fingerprint === 'string' && typeof tofu_payload === 'string' && typeof tofu_signature === 'string') {
               try {
@@ -3960,19 +3964,11 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     return async (req, _res, next) => {
       try {
         const service = typeof req.params.provider === 'string' ? req.params.provider : undefined;
-        if (service && scopesNamedBy(req).length === 0 && req.body?.connection_id === undefined) {
+        if (service && req.body?.connection_id === undefined && scopesNamedBy(req).length === 0) {
           const explicit = subject === 'login_hint' ? explicitUserIdValue(req.body?.login_hint) : explicitRequestUserId(req);
           const resolved = resolveUserId(req, { explicit, agent: true });
           if (resolved.ok && !isReservedLinkVaultUserId(resolved.userId)) {
-            const stored = await vault.getStored({ provider: service, userId: resolved.userId });
-            if (stored) {
-              const agentDid = req.body?.agent_did;
-              const record = typeof agentDid === 'string' ? await vault.getAgentByDid?.(agentDid) ?? null : null;
-              const permission = typeof agentDid === 'string' ? await permissionForDidAgent(agentDid, record, service, resolved.userId) : null;
-              storedScopesForGuard.set(req, permission
-                ? withoutRedundantDerivedScopes(service, scopesForDidAgent(service, stored.scopes ?? [], record, permission))
-                : requireSubjectScopedPermissions ? [] : stored.scopes ?? []);
-            }
+            await projectStoredScopesToGuard(req, service, resolved.userId);
           }
         }
       } catch {
@@ -3980,6 +3976,36 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       }
       next();
     };
+  }
+
+  async function projectStoredScopesToGuard(req: Request, service: string, userId: string): Promise<void> {
+    if (scopesNamedBy(req).length > 0) return;
+    try {
+      const stored = await vault.getStored({ provider: service, userId });
+      if (!stored) return;
+      const agentDid = req.body?.agent_did;
+      const record = typeof agentDid === 'string' ? await vault.getAgentByDid?.(agentDid) ?? null : null;
+      const permission = typeof agentDid === 'string' ? await permissionForDidAgent(agentDid, record, service, userId) : null;
+      storedScopesForGuard.set(req, permission
+        ? withoutRedundantDerivedScopes(service, scopesForDidAgent(service, stored.scopes ?? [], record, permission))
+        : requireSubjectScopedPermissions ? [] : stored.scopes ?? []);
+    } catch {
+      // Nothing shown: the route decides, and refuses if Guard allowed nothing.
+    }
+  }
+
+  async function guardBoundSubject(req: Request, res: Response, service: string, userId: string, parent?: ReturnType<typeof parseAndVerifyReceipt>): Promise<boolean> {
+    if (!requireBoundAgentUser || !guardMiddleware) return true;
+    if (!service.trim()) {
+      res.status(400).json({ error: 'service is required' });
+      return false;
+    }
+    req.params.provider = service;
+    if (parent) attachVerifiedParentReceiptClaims(req, parent);
+    else await projectStoredScopesToGuard(req, service, userId);
+    let allowed = false;
+    await guardMiddleware(req, res, () => { allowed = true; });
+    return allowed;
   }
 
   const assignProviderFromBody: express.RequestHandler = (req, res, next) => {
@@ -4524,8 +4550,9 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     link?: LinkHandleBinding;
     /** The stored connection's instance, for a Salesforce delegation. */
     instanceUrl?: string;
-    /** The Permission that authorized it. */
-    permissionId?: string;
+    /** The Permissions that authorized it. */
+    permission?: EffectivePermission | null;
+    additionalPermission?: EffectivePermission | null;
   }): DelegationGrant | null {
     const jkt = dpopBindingFor(input.agentDid);
     if (!jkt) return null;
@@ -4540,7 +4567,15 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       prf: input.prf,
       ...(input.link ? { link: { ...input.link } } : {}),
       ...(input.service === 'salesforce' && input.instanceUrl ? { instanceOrigin: new URL(input.instanceUrl).origin } : {}),
-      ...(input.permissionId ? { permissionId: input.permissionId } : {}),
+      ...(input.permission ? {
+        permissionId: input.permission.id,
+        ...(requireSubjectScopedPermissions ? {
+          permissionIds: [...new Set([
+            ...permissionRowIds(input.permission),
+            ...(input.additionalPermission ? permissionRowIds(input.additionalPermission) : []),
+          ])].sort(),
+        } : {}),
+      } : {}),
     };
   }
 
@@ -4975,32 +5010,31 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
   }
 
   /**
-   * What a live delegation may do now: its scopes, within the Permission that
-   * authorized it and the agent's Permission as they stand. A Permission narrowed
-   * after issuance takes effect at once, like a revocation. A row that has gone or
-   * expired covers nothing, and a re-grant is a new row: a delegation under the
-   * replaced one stops.
-   */
-  /**
-   * The Permission rows that bound a delegation now: the row that authorized it
-   * and the agent's current row for the service. Null when the authorizing row
-   * is gone or either row has expired, which covers nothing; an empty list when
-   * neither exists. One definition for exercise and for cold restore.
+   * The issuing rows and current agent limits for this hop. A missing or
+   * expired issuing row ends its authority. Earlier records carry one ID,
+   * with the current agent limits still applied alongside it.
    */
   async function permissionLimitsNow(
     permissionId: string | undefined,
     agentDid: string | undefined,
     service: string,
     subject: string,
+    scopedIds?: readonly string[],
   ): Promise<Permission[] | null> {
-    const authorizing = permissionId ? await vault.getPermissionById(permissionId) : null;
-    if (permissionId && !authorizing) return null;
+    if (scopedIds !== undefined && (!Array.isArray(scopedIds) || !permissionId || !scopedIds.includes(permissionId)
+      || scopedIds.some((id) => typeof id !== 'string' || id.length === 0))) return null;
+    const ids = scopedIds ?? (permissionId ? [permissionId] : []);
+    const limits: Permission[] = [];
+    for (const id of ids) {
+      const row = await vault.getPermissionById(id);
+      if (!row || (requireSubjectScopedPermissions && (row.subject !== subject || row.connectionId !== service))) return null;
+      limits.push(row);
+    }
     const current = agentDid
       ? await permissionForDidAgent(agentDid, await vault.getAgentByDid?.(agentDid) ?? null, service, subject)
       : null;
-    if (requireSubjectScopedPermissions && (!current || !authorizing
-      || authorizing.subject !== subject || authorizing.connectionId !== service)) return null;
-    const limits = [authorizing, current].filter((limit): limit is Permission => limit !== null);
+    if (requireSubjectScopedPermissions && (!current || limits.length === 0)) return null;
+    if (current) limits.push(current);
     if (limits.some((limit) => limit.expiresAt && limit.expiresAt.getTime() <= Date.now())) return null;
     return limits;
   }
@@ -5015,7 +5049,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         || hop.status !== 'active' || !hop.agentDid || !hop.grant?.permissionId
         || (hop.expiresAt && Date.parse(hop.expiresAt) <= Date.now())) return null;
       seen.add(hop.id);
-      const current = await permissionLimitsNow(hop.grant.permissionId, hop.agentDid, service, subject);
+      const current = await permissionLimitsNow(hop.grant.permissionId, hop.agentDid, service, subject, hop.grant.permissionIds);
       if (current === null || scopedPermissionDeadline(Math.floor(Date.parse(hop.createdAt) / 1000), ...current) <= Math.floor(Date.now() / 1000)) return null;
       limits.push(...current);
       if (hop.parentId === null) return limits;
@@ -5220,7 +5254,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
    * Auth: Bearer cred_at_<token>
    */
   const tokenRouteHandlers: Array<express.RequestHandler> = [tokenRateLimiter, requireAgentAuth, verifyWebBotAuth];
-  if (guardMiddleware) {
+  if (guardMiddleware && !requireBoundAgentUser) {
     tokenRouteHandlers.push(exposeStoredScopesToGuard('user_id'), guardMiddleware);
   }
 
@@ -5339,11 +5373,18 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     });
   }
   if (guardMiddleware) {
-    delegateRouteHandlers.push(assignProviderFromBody, exposeStoredScopesToGuard('user_id'), guardMiddleware);
+    if (!requireBoundAgentUser) {
+      delegateRouteHandlers.push(assignProviderFromBody, exposeStoredScopesToGuard('user_id'), guardMiddleware);
+    } else if (linkService) {
+      delegateRouteHandlers.push((req, res, next) => {
+        if (req.body?.connection_id === undefined) return next();
+        return assignProviderFromBody(req, res, () => guardMiddleware(req, res, next));
+      });
+    }
   }
 
   const subdelegateRouteHandlers: Array<express.RequestHandler> = [subdelegateRateLimiter, requireAgentAuth, verifyWebBotAuth, refuseUncheckableLinkCall(true)];
-  if (guardMiddleware) {
+  if (guardMiddleware && !requireBoundAgentUser) {
     subdelegateRouteHandlers.push(attachParentReceiptClaimsForGuard, assignProviderFromBody, guardMiddleware);
   }
 
@@ -5366,6 +5407,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       const userId = requestUserId(req, res, { agent: true });
       if (userId === null) return;
       if (rejectReservedUserId(res, userId)) return;
+      if (!await guardBoundSubject(req, res, slug, userId)) return;
       if (!allowAgentsWithoutPermission) {
         refuseAnonymousRawToken(res);
         return;
@@ -6276,7 +6318,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       const {
         service,
         appClientId = 'local',
-        scopes,
         constraints: requestedConstraintsRaw,
         authorization_details: requestedCapabilities,
         agent_did: agentDid,
@@ -6373,7 +6414,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       }
       const provedAgentDid = tokenFormatFromBody(req) === 'handle' ? agentDid : provedRawAgentDid.get(req);
       if (!checkRootAssertion(req, res, provedAgentDid, '/api/v1/delegate')) return;
-      const requestedScopes = normalizeRequestedScopes(scopes);
+      if (!await guardBoundSubject(req, res, service, userId)) return;
+      const requestedScopes = normalizeRequestedScopes(req.body.scopes);
       const txnRefusal = txnIssuanceRefusal(req, {
         agentDid: await delegatingAgentOf(req), userId, service, requestedScopes, handle: tokenFormatFromBody(req) === 'handle',
       });
@@ -6416,7 +6458,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       let principalId: string | null = null;
       let principalFingerprint: string | undefined;
       let allowedByPrincipal: string[] | undefined;
-      let authorizingPermission: Permission | null = null;
+      let authorizingPermission: EffectivePermission | null = null;
       let didAgentRecord: AgentRecord | null = null;
       if (agentDid && vault.getAgentByDid) {
         didAgentRecord = await vault.getAgentByDid(agentDid) ?? (agentDid.startsWith('did:') ? null : await vault.getAgent?.(agentDid) ?? null);
@@ -6516,7 +6558,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       }
 
       let approvalRequired = false;
-      let didPermission: Permission | null = null;
+      let didPermission: EffectivePermission | null = null;
       const enforcementOptOuts: string[] = [];
       if (tokenFormat === 'raw') {
         enforcementOptOuts.push('raw_tokens');
@@ -6663,7 +6705,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         });
         grant = newDelegationGrant({
           ...(entry.instanceUrl ? { instanceUrl: entry.instanceUrl } : {}),
-          ...(authorizingPermission ? { permissionId: authorizingPermission.id } : {}),
+          permission: authorizingPermission,
+          additionalPermission: didPermission,
           agentDid,
           service,
           scopes: grantedScopes,
@@ -7317,7 +7360,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         agent_did: agentDid,
         service,
         appClientId = 'local',
-        scopes: requestedScopes,
         constraints: requestedConstraintsRaw,
         authorization_details: requestedCapabilities,
         ancestor_receipts: ancestorReceipts,
@@ -7481,6 +7523,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         res.status(403).json({ error: 'App does not match parent receipt' });
         return;
       }
+      if (!await guardBoundSubject(req, res, service, userId, parent)) return;
+      const requestedScopes = (req.body as { scopes?: string[] }).scopes;
 
       if (ancestorReceipts !== undefined) {
         if (!Array.isArray(ancestorReceipts) || ancestorReceipts.some((r) => typeof r !== 'string' || r.trim() === '')) {
@@ -7953,7 +7997,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       })).id;
       const grantState = newDelegationGrant({
         ...(entry.instanceUrl ? { instanceUrl: entry.instanceUrl } : {}),
-        permissionId: permission.id,
+        permission,
         agentDid,
         service,
         scopes: validation.grantedScopes,
@@ -8188,7 +8232,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
    * did:key with a DPoP proof; the approval is bound to that key.
    */
   const bcAuthorizeHandlers: Array<express.RequestHandler> = [subdelegateRateLimiter, requireAgentAuth, verifyWebBotAuth];
-  if (guardMiddleware) bcAuthorizeHandlers.push(assignProviderFromBody, exposeStoredScopesToGuard('login_hint'), guardMiddleware);
+  if (guardMiddleware && !requireBoundAgentUser) bcAuthorizeHandlers.push(assignProviderFromBody, exposeStoredScopesToGuard('login_hint'), guardMiddleware);
   app.post('/bc-authorize', ...bcAuthorizeHandlers, async (req: Request, res: Response) => {
     try {
       const body = (req.body ?? {}) as Record<string, unknown>;
@@ -8244,6 +8288,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         res.status(400).json({ error: 'invalid_binding_message', error_description: 'binding_message must be a string of at most 100 characters' });
         return;
       }
+      if (!await guardBoundSubject(req, res, service, subject)) return;
       const requestedScopes = guardedRequestedScopes(req, res, normalizeRequestedScopes(body.scopes));
       if (requestedScopes === null) return;
       const txnRefusal = txnIssuanceRefusal(req, { agentDid, userId: subject, service, requestedScopes, handle: true });
@@ -8422,7 +8467,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     const consentId = `consent_${crypto.randomBytes(16).toString('hex')}`;
     const grant = newDelegationGrant({
       ...(vaultEntry.entry.instanceUrl ? { instanceUrl: vaultEntry.entry.instanceUrl } : {}),
-      permissionId: permission.id,
+      permission,
       agentDid: request.agentDid,
       service: request.service,
       scopes: request.scopes,

@@ -657,7 +657,7 @@ describe('TOFU identity for Link checks', () => {
 });
 
 describe('Guard integration for Link calls', () => {
-  it('passes the Link context from verified state and includes code in guard denials', async () => {
+  it.each([false, true])('passes verified Link context to Guard with subject binding set to %s', async (strict) => {
     const seen: GuardContext[] = [];
     let hooksRef: Harness | null = null;
     const recorder: CredPolicy = {
@@ -673,7 +673,7 @@ describe('Guard integration for Link calls', () => {
         recorder,
       ],
     });
-    const { app, server } = await harness({ guard });
+    const { app, server } = await harness({ guard, requireBoundAgentUser: strict, requireSubjectScopedPermissions: strict });
     hooksRef = h;
     const client = await registerClient(app);
     const connectionId = await connectAndActivate(app, client);

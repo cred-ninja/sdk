@@ -280,13 +280,23 @@ Configure that provider separately with the `CRED_CIBA_*` settings.
 ### Single-process deployment for approvals and grants
 
 Run CIBA approvals and delegation-grant exchange on one Cred server process.
-Send approval initiation, decisions, and polls to that process. Send grant
-creation and redemption to the same process. Cred keeps pending approvals,
-approval link signing keys, outstanding delegation grants, and actor-token
-replay records in that process.
+Send approval initiation, decisions, polls and cancellation to that process.
+For cancellation, this includes `POST /admin/consents/revoke` with `subject`
+or `agent_did`, and Permission or agent revocations through
+`DELETE /admin/permissions/:id` and `DELETE /admin/agents/:agentId`. Route
+other operations that cancel affected approvals there too, including
+delegation revocations and Permission updates that require approval and
+revoke existing delegations.
+
+Send all `POST /api/v1/subdelegate` requests and grant redemptions to the
+same process. Cred keeps pending approvals, approval link signing keys,
+outstanding delegation grants and the actor-token replay history for direct
+subdelegation and grant exchange in that process.
 
 After a restart, request approval again for pending requests that did not
 produce a token, and obtain fresh grants for exchanges still in progress.
+The process starts with an empty local replay history. Send a fresh proof or
+assertion for each request.
 Consents already recorded in the vault follow their configured retention and
 revocation rules.
 
@@ -708,7 +718,11 @@ in force and can be managed in compatibility mode.
 
 Root and child issuance, approval, grant redemption and brokered exercise
 require the exact subject's Permission. When the same agent has a matching
-row under both its record ID and DID, both limit its authority. A missing,
+row under both its record ID and DID, both limit its authority. Newly issued
+ordinary handles and pending delegation grants record every authorizing
+Permission at each hop. An in-place scope reduction applies to existing
+authority. Replacing any recorded row requires a fresh delegation. Reissue
+earlier root and child delegations to record the complete set at every hop. A missing,
 expired or denied row never triggers an unscoped retry in the subject profile.
 Subject `ttlOverride` is a positive whole number of seconds. A raw provider
 token must already satisfy any subject Permission deadline. The legacy raw GET

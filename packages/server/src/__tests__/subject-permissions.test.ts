@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import Database from 'better-sqlite3';
+import { generateKeyPairSync, sign } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -72,6 +73,12 @@ function delegate(app: App, agent: AgentIdentity, userId: string, fields: Record
   return delegateAs(app, agent, { service: 'google', scopes: [scope], ...fields }, { bearer: `fixture-${userId}` });
 }
 
+async function registerAgentRecord(vault: Awaited<ReturnType<typeof start>>['vault'], agent: AgentIdentity, id: string) {
+  const now = new Date().toISOString();
+  await vault.registerAgent({ id, name: 'fixture', did: agent.did, scopeCeiling: [],
+    fingerprint: `${id}-key`, status: 'active', createdBy: 'fixture', createdAt: now, updatedAt: now });
+}
+
 it('keeps exact subject Permissions independent over the admin and delegation APIs', async () => {
   const config = fixtureConfig();
   const agent = await newAgent();
@@ -113,9 +120,7 @@ it('intersects a DID and its record ID within the subject, even when one exact r
   const { app, vault } = await start(fixtureConfig(), { seed: true });
   const agent = await newAgent();
   const recordId = 'agt_subject_fixture';
-  const now = new Date().toISOString();
-  await vault.registerAgent({ id: recordId, name: 'fixture', did: agent.did, scopeCeiling: [],
-    fingerprint: 'subject-fixture-key', status: 'active', createdBy: 'fixture', createdAt: now, updatedAt: now });
+  await registerAgentRecord(vault, agent, recordId);
   await grant(app, agent, 'alice').expect(201);
   await grant(app, agent, 'bob').expect(201);
   await grant(app, agent, 'alice', { agentId: recordId, allowedScopes: [] }).expect(201);
@@ -135,6 +140,57 @@ it('projects only the exact subject scopes to Guard for an implicit scope reques
   await delegate(app, agent, 'alice', { scopes: undefined }).expect(200);
   await delegate(app, agent, 'bob', { scopes: undefined }).expect(403);
   expect(projected).toEqual([[scope], []]);
+});
+
+it('resolves the authenticated subject before Guard on the ordinary credential routes', async () => {
+  const evaluated: string[] = [];
+  const guard = new CredGuard({ policies: [{ name: 'observe', evaluate: ({ provider }) => {
+    evaluated.push(provider);
+    return { decision: 'ALLOW', policy: 'observe' };
+  } }] });
+  const { app } = await start(fixtureConfig({ guard, allowRawTokens: true,
+    agentRequestVerifier: (req) => {
+      if (req.headers.authorization === 'Bearer unbound') {
+        return { ok: true, principal: { type: 'custom', principalId: 'fixture-unbound' } };
+      }
+      if (req.headers.authorization === 'Bearer fixture-alice') {
+        return { ok: true, principal: { type: 'custom', principalId: 'alice', userId: 'alice' } };
+      }
+      return { ok: false, status: 401, error: 'fixture authentication required' };
+    },
+  }), { seed: true });
+  const parent = await newAgent();
+  const child = await newAgent();
+  const policy = { delegatable: true, maxDelegationDepth: 2 };
+  await grant(app, parent, 'alice', policy).expect(201);
+  await grant(app, child, 'alice', policy).expect(201);
+  const root = (await delegate(app, parent, 'alice').expect(200)).body;
+  expect(evaluated.splice(0)).toEqual(['google']);
+
+  const raw = (token: string, userId?: string) => request(app).get('/api/token/google')
+    .set('Authorization', `Bearer ${token}`).query(userId ? { user_id: userId } : {});
+  const childRequest = (token: string, userId?: string) => request(app).post('/api/v1/subdelegate')
+    .set('Authorization', `Bearer ${token}`).send({ service: 'google', parent_receipt: root.receipt,
+      agent_did: child.did, scopes: [scope], user_id: userId, actor_token: actorTokenFor(parent, '/api/v1/subdelegate') });
+  const ask = (token: string, loginHint: string) => request(app).post('/bc-authorize')
+    .set('Authorization', `Bearer ${token}`).set('DPoP', createDpopProof(child, 'POST', `${base}/bc-authorize`))
+    .send({ login_hint: loginHint, service: 'google', agent_did: child.did, scopes: [scope] });
+
+  await raw('invalid').expect(401);
+  expect((await raw('unbound', 'alice').expect(403)).body.error).toBe('agent_user_binding_required');
+  expect((await delegate(app, parent, 'alice', { user_id: 'bob' }).expect(403)).body.error).toBe('user_id_mismatch');
+  expect((await childRequest('unbound', 'alice').expect(403)).body.error).toBe('agent_user_binding_required');
+  expect((await ask('fixture-alice', 'bob').expect(403)).body.error).toBe('user_id_mismatch');
+  await ask('fixture-alice', '').expect(400);
+  await request(app).post('/api/v1/delegate').set('Authorization', 'Bearer unbound')
+    .send({ connection_id: 'fixture-link', service: 'google' }).expect(400);
+  expect(evaluated).toEqual([]);
+
+  await raw('fixture-alice').expect(403);
+  await childRequest('fixture-alice').expect(200);
+  await grant(app, child, 'alice', { requiresApproval: true, approver: 'admin' }).expect(201);
+  await ask('fixture-alice', 'alice').expect(200);
+  expect(evaluated).toEqual(['google', 'google', 'google']);
 });
 
 it('refuses old unscoped handles on cold restore and applies scoped narrowing to an issued handle', async () => {
@@ -159,12 +215,96 @@ it('refuses old unscoped handles on cold restore and applies scoped narrowing to
   expect(new Headers(upstream.mock.calls[0]?.[1]?.headers).get('authorization')).toBe('Bearer fixture-alice');
 });
 
-it('scopes pending approval and redemption to their subject Permission', async () => {
-  const { app } = await start(fixtureConfig(), { seed: true });
+it.each(['DID', 'record ID'])('requires fresh root issuance after replacing the %s Permission', async (rowToReplace) => {
+  const config = fixtureConfig();
+  const { app, vault } = await start(config, { seed: true });
   const agent = await newAgent();
+  const recordId = 'agt_root_fixture';
+  await registerAgentRecord(vault, agent, recordId);
+  const didRow = (await grant(app, agent, 'alice').expect(201)).body.permission;
+  const recordRow = (await grant(app, agent, 'alice', { agentId: recordId }).expect(201)).body.permission;
+  const { body: issued } = await delegate(app, agent, 'alice').expect(200);
+  expect((await vault.getDelegation(issued.delegation_id))?.grant?.permissionIds).toEqual([didRow.id, recordRow.id].sort());
+
+  const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+    new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }));
+  await exerciseAs(app, agent, issued.access_token, operation).expect(200);
+  const replaced = rowToReplace === 'DID' ? didRow : recordRow;
+  const { body: patched } = await request(app).patch(`/admin/permissions/${replaced.id}`).set(adminHeader)
+    .send({ allowedScopes: [] }).expect(200);
+  expect(patched.permission.id).toBe(replaced.id);
+  expect((await exerciseAs(app, agent, issued.access_token, operation).expect(403)).body.error).toBe('scope_insufficient');
+  const replacement = (await grant(app, agent, 'alice', { agentId: replaced.agentId }).expect(201)).body.permission;
+  expect(replacement.id).not.toBe(replaced.id);
+  await exerciseAs(app, agent, issued.access_token, operation).expect(403);
+  const reopened = await start(config);
+  await exerciseAs(reopened.app, agent, issued.access_token, operation).expect(403);
+  const fresh = (await delegate(reopened.app, agent, 'alice').expect(200)).body;
+  await exerciseAs(reopened.app, agent, fresh.access_token, operation).expect(200);
+  expect(upstream).toHaveBeenCalledTimes(2);
+});
+
+it('restores an earlier strict handle stored with a single Permission identity', async () => {
+  const config = fixtureConfig();
+  const { app, vault } = await start(config, { seed: true });
+  const agent = await newAgent();
+  const recordId = 'agt_upgrade_fixture';
+  await registerAgentRecord(vault, agent, recordId);
+  await grant(app, agent, 'alice').expect(201);
+  await grant(app, agent, 'alice', { agentId: recordId }).expect(201);
+  const { body: issued } = await delegate(app, agent, 'alice').expect(200);
+  const stored = (await vault.getDelegation(issued.delegation_id))?.grant;
+  expect(stored?.permissionIds).toHaveLength(2);
+  const database = new Database(config.vaultPath);
+  try {
+    // Use the previous on-disk grant shape for the upgrade control.
+    database.prepare("UPDATE vault_delegations SET grant_json = json_remove(grant_json, '$.permissionIds') WHERE id = ?")
+      .run(issued.delegation_id);
+  } finally {
+    database.close();
+  }
+  const reopened = await start(config);
+  const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+    new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }));
+  expect((await reopened.vault.getDelegation(issued.delegation_id))?.grant).toMatchObject({ permissionId: stored?.permissionId });
+  await exerciseAs(reopened.app, agent, issued.access_token, operation).expect(200);
+  expect(upstream).toHaveBeenCalledTimes(1);
+});
+
+it('records the TOFU Permission alongside both DID Permission identities when all authorize issuance', async () => {
+  const { app, tofu, vault } = await start(fixtureConfig(), { seed: true });
+  const agent = await newAgent();
+  const recordId = 'agt_tofu_root_fixture';
+  await registerAgentRecord(vault, agent, recordId);
+  await tofu.init();
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const registration = await tofu.registerAgent({
+    publicKey: publicKey.export({ type: 'spki', format: 'der' }).subarray(-32), initialScopes: [scope],
+  });
+  const didRow = (await grant(app, agent, 'alice').expect(201)).body.permission;
+  const recordRow = (await grant(app, agent, 'alice', { agentId: recordId }).expect(201)).body.permission;
+  const tofuRow = (await grant(app, agent, 'alice', { agentId: `tofu:${registration.agentId}` }).expect(201)).body.permission;
+  const payload = Buffer.from(JSON.stringify({
+    service: 'google', userId: 'alice', appClientId: 'local', scopes: [scope], timestamp: new Date().toISOString(),
+  }));
+  const { body: issued } = await delegate(app, agent, 'alice', {
+    tofu_fingerprint: registration.fingerprint,
+    tofu_payload: payload.toString('base64'),
+    tofu_signature: sign(null, payload, privateKey).toString('base64'),
+  }).expect(200);
+  expect((await vault.getDelegation(issued.delegation_id))?.grant?.permissionIds)
+    .toEqual([tofuRow.id, didRow.id, recordRow.id].sort());
+});
+
+it('scopes pending approval, redemption and issued handles to their subject Permissions', async () => {
+  const { app, vault } = await start(fixtureConfig(), { seed: true });
+  const agent = await newAgent();
+  const recordId = 'agt_ciba_fixture';
+  await registerAgentRecord(vault, agent, recordId);
   const policy = { requiresApproval: true, approver: 'admin' };
   const alice = (await grant(app, agent, 'alice', policy).expect(201)).body.permission;
-  await grant(app, agent, 'bob', policy).expect(201);
+  const bob = (await grant(app, agent, 'bob', policy).expect(201)).body.permission;
+  const bobRecord = (await grant(app, agent, 'bob', { agentId: recordId }).expect(201)).body.permission;
   const ask = (user: string) => request(app).post('/bc-authorize')
     .set('Authorization', `Bearer fixture-${user}`).set('DPoP', createDpopProof(agent, 'POST', `${base}/bc-authorize`))
     .send({ login_hint: user, service: 'google', agent_did: agent.did, scopes: [scope] });
@@ -177,23 +317,33 @@ it('scopes pending approval and redemption to their subject Permission', async (
     .send({ grant_type: 'urn:openid:params:grant-type:ciba', auth_req_id: id });
   expect((await poll('alice', askAlice).expect(400)).body.error).toBe('access_denied');
   expect((await poll('alice', askBob).expect(403)).body.error).toBe('user_id_mismatch');
-  await poll('bob', askBob).expect(200);
+  const issued = (await poll('bob', askBob).expect(200)).body;
+  expect((await vault.getDelegation(issued.delegation_id))?.grant?.permissionIds).toEqual([bob.id, bobRecord.id].sort());
+  const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+    new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }));
+  await exerciseAs(app, agent, issued.access_token, operation).expect(200);
   const renewed = (await ask('bob').expect(200)).body.auth_req_id;
   await request(app).post(`/admin/approvals/${renewed}`).set(adminHeader).send({ decision: 'approve' }).expect(200);
   await grant(app, agent, 'bob', policy).expect(201);
   expect((await poll('bob', renewed).expect(400)).body.error).toBe('invalid_grant');
+  await exerciseAs(app, agent, issued.access_token, operation).expect(403);
+  expect(upstream).toHaveBeenCalledTimes(1);
 });
 
-it('rechecks a scoped parent and child before redeeming a delegation grant', async () => {
-  const { app } = await start(fixtureConfig({ requireExchangeDpop: true }), { seed: true });
+it.each(['root', 'child'])('checks both %s Permission identities on direct and pending child delegations', async (replaceAt) => {
+  const { app, vault } = await start(fixtureConfig({ requireExchangeDpop: true }), { seed: true });
   const parent = await newAgent();
   const child = await newAgent();
   const policy = { delegatable: true, maxDelegationDepth: 2 };
+  await registerAgentRecord(vault, parent, 'agt_parent_fixture');
+  await registerAgentRecord(vault, child, 'agt_child_fixture');
+  await grant(app, parent, 'alice', { ...policy, agentId: 'agt_parent_fixture' }).expect(201);
   await grant(app, parent, 'alice', policy).expect(201);
-  await grant(app, child, 'alice', policy).expect(201);
+  const childRecord = (await grant(app, child, 'alice', { ...policy, agentId: 'agt_child_fixture' }).expect(201)).body.permission;
+  const childDid = (await grant(app, child, 'alice', policy).expect(201)).body.permission;
   const root = (await delegate(app, parent, 'alice').expect(200)).body;
-  const mint = () => request(app).post('/api/v1/subdelegate').set('Authorization', 'Bearer fixture-alice').send({
-    parent_receipt: root.receipt, agent_did: child.did, service: 'google', exchange: 'grant',
+  const mint = (exchange?: 'grant') => request(app).post('/api/v1/subdelegate').set('Authorization', 'Bearer fixture-alice').send({
+    parent_receipt: root.receipt, agent_did: child.did, service: 'google', exchange,
     actor_token: actorTokenFor(parent, '/api/v1/subdelegate'),
   });
   const redeem = (subjectToken: string, withProof = true) => {
@@ -203,13 +353,24 @@ it('rechecks a scoped parent and child before redeeming a delegation grant', asy
       subject_token_type: 'urn:credninja:params:oauth:token-type:delegation-grant',
       actor_token: actorTokenFor(child, '/api/v1/token'), actor_token_type: 'urn:ietf:params:oauth:token-type:jwt' });
   };
-  const first = (await mint().expect(200)).body.delegation_grant;
+  const direct = (await mint().expect(200)).body;
+  expect((await vault.getDelegation(direct.delegation_id))?.grant?.permissionIds).toEqual([childDid.id, childRecord.id].sort());
+  const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+    new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }));
+  await exerciseAs(app, child, direct.access_token, operation).expect(200);
+  const first = (await mint('grant').expect(200)).body.delegation_grant;
   await redeem(first, false).expect(401);
   await redeem(first).expect(200);
-  const next = (await mint().expect(200)).body.delegation_grant;
-  await grant(app, parent, 'alice', policy).expect(201);
+  const next = (await mint('grant').expect(200)).body.delegation_grant;
+  await grant(app, replaceAt === 'root' ? parent : child, 'alice', policy).expect(201);
   expect((await redeem(next).expect(400)).body.error).toBe('invalid_grant');
-  expect((await mint().expect(403)).body.error).toBe('permission_required');
+  await exerciseAs(app, child, direct.access_token, operation).expect(403);
+  expect(upstream).toHaveBeenCalledTimes(1);
+  if (replaceAt === 'root') {
+    expect((await mint().expect(403)).body.error).toBe('permission_required');
+  } else {
+    await redeem((await mint('grant').expect(200)).body.delegation_grant).expect(200);
+  }
 });
 
 it('migrates the pre-subject SQLite schema and keeps the legacy row on reopen', async () => {
