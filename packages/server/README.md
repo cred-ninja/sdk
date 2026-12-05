@@ -718,8 +718,14 @@ in force and can be managed in compatibility mode.
 
 Root and child issuance, approval, grant redemption and brokered exercise
 require the exact subject's Permission. When the same agent has a matching
-row under both its record ID and DID, both limit its authority. Newly issued
-ordinary handles and pending delegation grants record every authorizing
+row under both its record ID and DID, both limit its authority. A new child
+handoff or exchange grant with no matching grantor row returns
+`403 delegation_not_allowed` and records a `grantor_permission_missing` denial.
+In compatibility mode, a missing grantor row still falls back to the receiving
+agent's Permission. Each use logs a deprecation warning and records an audit
+event with the grantor's DID and the `grantor_permission_fallback` marker.
+
+Newly issued ordinary handles and pending delegation grants record every authorizing
 Permission at each hop. An in-place scope reduction applies to existing
 authority. Replacing any recorded row requires a fresh delegation. The server
 refuses an ordinary handle or parent receipt if any hop lacks a complete
@@ -746,8 +752,9 @@ requires the recorded IDs of every authorizing Permission at each hop. This
 applies to older unscoped delegations and earlier strict delegations that
 recorded a single Permission ID without the complete set. Even a recently
 issued child needs reissue if one of its ancestors lacks that record. The
-server refuses exercise with `403 scope_insufficient` and subdelegation with
-`403 permission_required`. Both responses instruct the caller to reissue.
+server refuses incomplete lineage at exercise with `403 scope_insufficient`
+and at sub-delegation with `403 permission_required` when the grantor's exact
+row exists. Both responses instruct the caller to reissue.
 An in-flight exchange grant with incomplete lineage returns `400 invalid_grant`.
 
 1. Back up the SQLite vault. Check that the user-bound verifier supplies each

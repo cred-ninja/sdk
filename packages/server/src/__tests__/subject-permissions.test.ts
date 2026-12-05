@@ -2,10 +2,12 @@ import { afterEach, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import Database from 'better-sqlite3';
 import { generateKeyPairSync, sign } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createDpopProof } from '@credninja/sdk';
+import { Cred, createDpopProof } from '@credninja/sdk';
 import { CredGuard } from '@credninja/guard';
 import { createServer } from '../server.js';
 import type { ServerConfig } from '../config.js';
@@ -238,6 +240,57 @@ it('refuses old unscoped handles on cold restore and applies scoped narrowing to
   await requestChild(reopenedCompat.app, agent, recipient, old.body.receipt).expect(200);
   expect(upstream).toHaveBeenCalledTimes(2);
   expect(new Headers(upstream.mock.calls[0]?.[1]?.headers).get('authorization')).toBe('Bearer fixture-alice');
+});
+
+it('audits and returns the stable missing-grantor code through the cloud SDK', async () => {
+  const listener = createHttpServer().listen(0, '127.0.0.1');
+  try {
+    await once(listener, 'listening');
+    const address = listener.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP listener');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    const config = fixtureConfig({ redirectBaseUri: baseUrl });
+    const parent = await newAgent();
+    const child = await newAgent();
+    const compat = await start({ ...config, requireSubjectScopedPermissions: false, allowAgentsWithoutPermission: true }, { seed: true });
+    const issueRoot = (app: App) => delegateAs(app, parent, { service: 'google', scopes: [scope] }, { bearer: 'fixture-alice', base: baseUrl });
+    const { body: old } = await issueRoot(compat.app).expect(200);
+    const { app, vault } = await start(config);
+    listener.on('request', app);
+    const limits = { delegatable: true, maxDelegationDepth: 2 };
+    await grant(app, child, 'alice', limits).expect(201);
+
+    const cred = new Cred({ agentToken: 'fixture-alice', baseUrl });
+    const params = { parentReceipt: old.receipt, agentDid: child.did, delegatorIdentity: parent, service: 'google', userId: 'alice', scopes: [scope] };
+    const denied = {
+      code: 'delegation_not_allowed', statusCode: 403,
+      message: 'The delegating agent holds no Permission for this service and subject',
+    };
+    const warn = vi.spyOn(console, 'warn');
+    await expect(cred.subDelegate(params)).rejects.toMatchObject(denied);
+    await grant(app, parent, 'bob', limits).expect(201);
+    await expect(cred.subDelegateGrant(params)).rejects.toMatchObject(denied);
+    const denials = vault.queryAuditEvents({ action: 'deny', actorId: parent.did });
+    expect(denials).toHaveLength(2);
+    for (const event of denials) {
+      expect(event).toMatchObject({
+        outcome: 'denied', resource: { type: 'token', id: 'google/alice' }, scopesRequested: [scope],
+        errorMessage: 'grantor_permission_missing', metadata: { parentDelegationId: old.delegation_id },
+      });
+    }
+
+    await grant(app, parent, 'alice', limits).expect(201);
+    await expect(cred.subDelegateHandle(params)).rejects.toMatchObject({
+      code: 'permission_required', message: expect.stringMatching(/Reissue it from current authorization/),
+    });
+    const { body: root } = await issueRoot(app).expect(200);
+    const fresh = { ...params, parentReceipt: root.receipt };
+    await expect(cred.subDelegateHandle(fresh)).resolves.toMatchObject({ chainDepth: 1, scopes: [scope] });
+    await expect(cred.subDelegateGrant(fresh)).resolves.toMatchObject({ chainDepth: 1, scopes: [scope], delegationGrant: expect.any(String) });
+    expect(warn).not.toHaveBeenCalled();
+  } finally {
+    await new Promise<void>((resolve, reject) => listener.close((error) => error ? reject(error) : resolve()));
+  }
 });
 
 it.each(['DID', 'record ID'])('requires fresh root issuance after replacing the %s Permission', async (rowToReplace) => {

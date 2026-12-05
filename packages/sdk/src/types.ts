@@ -67,6 +67,8 @@ export interface CredLocalConfig {
   providers: Record<string, CredProviderConfig>;
   /** Require the configured local vault backend to persist audit events. */
   requireAudit?: boolean;
+  /** Require the grantor's exact subject Permission for sub-delegation in a SQLite vault. */
+  requireSubjectScopedPermissions?: boolean;
   /**
    * Delegation receipt TTL, in seconds. Controls the `exp` claim minted onto
    * new local receipts, and the age at which legacy receipts (no `exp`

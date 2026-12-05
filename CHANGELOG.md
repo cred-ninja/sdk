@@ -30,6 +30,10 @@
   records in memory, a token whose consent was lost on restart keeps its own
   expiry, as before. A revoked consent whose record was purged still answers
   as revoked.
+- With `requireSubjectScopedPermissions: true`, the server and local TypeScript
+  SDK refuse and audit sub-delegation when the grantor lacks a Permission for the
+  subject and service. The default recipient Permission fallback now logs a
+  deprecation warning and an audit event on each use. (#216)
 
 ## [2.3.0] - 2026-12-05
 
