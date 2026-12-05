@@ -17,7 +17,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { createServer } from '../server.js';
 import { newAgent, delegateAs } from './token-helpers.js';
-import type { RequestAgentPrincipal, ServerConfig } from '../config.js';
+import type { AgentRequestVerifier, RequestAgentPrincipal, ServerConfig } from '../config.js';
 
 const AGENT_TOKEN = `cred_at_${crypto.randomBytes(32).toString('hex')}`;
 const ADMIN_TOKEN = `cred_admin_${crypto.randomBytes(32).toString('hex')}`;
@@ -186,6 +186,61 @@ describe('rule 1: SINGLE_USER_MODE', () => {
     const providersJson = await admin(request(app).get('/providers'));
     expect(providersJson.body.error).toBe('user_id_required');
     expect((await request(app).get('/connect?user_id=alice').set('Cookie', cookie)).status).toBe(200);
+  });
+});
+
+describe('required agent user binding', () => {
+  it.each([false, true])('requires a bound user on subject-scoped agent routes with single-user mode %s', async (singleUserMode) => {
+    const config = { requireBoundAgentUser: true, singleUserMode };
+    const { app } = await server(config);
+    const sites = callSites(app).filter(([name]) => name.includes('/api/'));
+    sites.push(
+      ['DELETE /api/v1/delegations/:id', () => agent(request(app).delete('/api/v1/delegations/absent'))],
+      ['DELETE /delegation/:id', () => agent(request(app).delete('/delegation/absent'))],
+      ['POST /bc-authorize', () => agent(request(app).post('/bc-authorize').send({
+        login_hint: 'alice', service: 'google', agent_did: AGENT.did,
+      }))],
+    );
+    for (const [name, call] of sites) {
+      const res = await call();
+      expect({ name, status: res.status, error: res.body.error }).toEqual({
+        name, status: 403, error: 'agent_user_binding_required',
+      });
+    }
+  });
+
+  it.each([
+    'urn:openid:params:grant-type:ciba',
+    'urn:ietf:params:oauth:grant-type:token-exchange',
+  ])('checks the user binding before looking up redemption state for %s', async (grantType) => {
+    const config = { requireBoundAgentUser: true };
+    const { app } = await server(config);
+    const res = await agent(request(app).post('/api/v1/token').send({ grant_type: grantType }));
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe('agent_user_binding_required');
+  });
+
+  it('uses the verifier subject and preserves the admin and unscoped agent routes', async () => {
+    const verifier: AgentRequestVerifier = (req) => {
+      if (req.get('Authorization') !== `Bearer ${AGENT_TOKEN}`) return { ok: false };
+      return { ok: true, principal: { type: 'custom', userId: 'alice' } };
+    };
+    const config = { requireBoundAgentUser: true, agentRequestVerifier: verifier };
+    const { app, vault } = await server(config);
+    await vault.store({ provider: 'google', userId: 'alice', accessToken: 'owned-fixture', scopes: ['openid'] });
+    const connections = await agent(request(app).get('/api/v1/connections'));
+    expect(connections.status).toBe(200);
+    expect(connections.body.connections).toEqual([expect.objectContaining({ slug: 'google' })]);
+    const named = await agent(request(app).get('/api/v1/connections?user_id=alice'));
+    expect(named.body).toEqual(connections.body);
+    const other = await agent(request(app).get('/api/v1/connections?user_id=other'));
+    expect(other.status).toBe(403);
+    expect(other.body.error).toBe('user_id_mismatch');
+    expect((await request(app).get('/api/v1/connections')).status).toBe(401);
+    expect((await admin(request(app).get('/providers?user_id=alice'))).status).toBe(200);
+
+    const unbound = await server({ ...config, agentRequestVerifier: undefined });
+    expect((await agent(request(unbound.app).get('/api/v1/providers'))).status).toBe(200);
   });
 });
 
