@@ -109,7 +109,7 @@ async function setup(overrides?: Partial<ServerConfig>) {
     scopes: ['openid', 'email', 'profile'],
   });
   await vault.clearAgentRevocations([ROOT.did], 'google');
-  for (const agent of [CHILD, SIBLING]) {
+  for (const agent of [ROOT, CHILD, SIBLING]) {
     await vault.createPermission!({
       agentId: agent.did,
       connectionId: 'google',

@@ -166,14 +166,12 @@ describe("Cred.subDelegate() local mode: the grantor's own Permission", () => {
     })).rejects.toMatchObject({ code: 'scope_escalation_denied' });
   });
 
-  it('leaves a grantor the vault holds no Permission row for working as before', async () => {
+  it('refuses a grantor the vault holds no Permission row for, releasing no credential', async () => {
     const s = await setup({ child: PERMISSIVE });
     const root = await s.cred.delegate({ service: 'github', userId: 'alice', appClientId: 'local', agentDid: s.agents.ghost.did, scopes: SCOPES });
-    const child = await s.cred.subDelegate({
+    await expect(s.cred.subDelegate({
       parentReceipt: root.receipt!, service: 'github', userId: 'alice', appClientId: 'local', agentDid: s.agents.child.did, scopes: SCOPES,
-    });
-    expect(child.chainDepth).toBe(1);
-    expect(child.receipt).toBeTypeOf('string');
+    })).rejects.toMatchObject({ code: 'delegation_not_allowed' });
   });
 });
 

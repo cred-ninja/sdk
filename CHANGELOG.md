@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+- Fail closed on sub-delegation when the grantor holds no Permission row for the
+  service. `Cred.subDelegate` in local mode and `POST /api/v1/subdelegate` used
+  to fall back to the recipient's Permission as the gate in that case; they now
+  deny with `delegation_not_allowed`, matching the deny-by-default posture of
+  every other Permission check. Local vaults that mint parent receipts with no
+  Permission rows need a row created for the parent agent before it can
+  sub-delegate, and server flows relying on the deprecated
+  `CRED_ALLOW_AGENTS_WITHOUT_PERMISSION` opt-out lose sub-delegation for
+  permissionless agents as well as root delegation. (#106)
 - Require a bound Transaction Token for opted-in Cred Link agents. Issuance and
   brokered use check the configured workload, user, and effective grant. (#199)
 - Require Node 22.13 or later on the Node 22 line for the private development

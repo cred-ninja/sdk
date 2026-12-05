@@ -236,6 +236,15 @@ describe('brokered handle hardening', () => {
       createdBy: 'test',
     });
     const parent = await newAgent();
+    await vault.createPermission({
+      agentId: parent.did,
+      connectionId: 'google',
+      allowedScopes: ['calendar.readonly'],
+      delegatable: true,
+      maxDelegationDepth: 2,
+      requiresApproval: false,
+      createdBy: 'test',
+    });
     const root = await mintHandle(app, parent, {}, 'parent');
     expect(root.status).toBe(200);
 
@@ -268,6 +277,15 @@ describe('brokered handle hardening', () => {
       createdBy: 'test',
     });
     const parent = await newAgent();
+    await vault.createPermission({
+      agentId: parent.did,
+      connectionId: 'google',
+      allowedScopes: ['calendar.readonly'],
+      delegatable: true,
+      maxDelegationDepth: 2,
+      requiresApproval: false,
+      createdBy: 'test',
+    });
     const root = await mintHandle(app, parent, {}, 'parent');
 
     const child = await request(app)

@@ -314,7 +314,7 @@ describe('Delegation Token exercise', () => {
 describe('Delegation Token sub-delegation', () => {
   it('extends prf, keeps the consent, and nests the delegator in act', async () => {
     const [root, child] = [await generateAgentIdentity(), await generateAgentIdentity()];
-    const { app } = await setup([child]);
+    const { app } = await setup([root, child]);
     const parent = await delegateAs(app, root);
     const sub = await request(app).post('/api/v1/subdelegate').set('Authorization', `Bearer ${TEST_TOKEN}`).send({
       parent_receipt: parent.body.receipt,
@@ -334,7 +334,7 @@ describe('Delegation Token sub-delegation', () => {
 
   it('never lets a redeemed child outlive its parent, even after the provider token is refreshed', async () => {
     const [root, child] = [await generateAgentIdentity(), await generateAgentIdentity()];
-    const { app, vault } = await setup([child]);
+    const { app, vault } = await setup([root, child]);
     await vault.store({
       provider: 'google', userId: 'alice', accessToken: 'ya29.short',
       expiresAt: new Date(Date.now() + 120 * 1000), scopes: ['openid', 'email'],
@@ -366,7 +366,7 @@ describe('Delegation Token sub-delegation', () => {
 
   it('issues the token at the exchange to the agent that redeems the grant', async () => {
     const [root, child] = [await generateAgentIdentity(), await generateAgentIdentity()];
-    const { app } = await setup([child]);
+    const { app } = await setup([root, child]);
     const parent = await delegateAs(app, root);
     const authorized = await request(app).post('/api/v1/subdelegate').set('Authorization', `Bearer ${TEST_TOKEN}`).send({
       parent_receipt: parent.body.receipt,

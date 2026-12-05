@@ -475,7 +475,7 @@ describe('DPoP across sub-delegation', () => {
 
   it('binds a child handle to the receiving agent, not to the delegator who holds it', async () => {
     const [root, child] = [await generateAgentIdentity(), await generateAgentIdentity()];
-    const { app } = await setup(undefined, [child]);
+    const { app } = await setup(undefined, [root, child]);
     const parent = await delegateAs(app, root);
     const sub = await subdelegate(app, parent.body.receipt, root, child.did);
     expect(sub.status).toBe(200);
@@ -513,7 +513,7 @@ describe('DPoP across sub-delegation', () => {
 
   it('binds the handle issued by token exchange to the agent that redeemed the grant', async () => {
     const [root, child] = [await generateAgentIdentity(), await generateAgentIdentity()];
-    const { app } = await setup(undefined, [child]);
+    const { app } = await setup(undefined, [root, child]);
     const parent = await delegateAs(app, root);
     const grant = await subdelegate(app, parent.body.receipt, root, child.did, { exchange: 'grant' });
     expect(grant.status).toBe(200);

@@ -234,7 +234,7 @@ describe("the delegating agent's own Permission bounds a sub-delegation", () => 
     expect(tooDeep.body.code).toBe('depth_exceeded');
   });
 
-  it('leaves a registered grantor that holds no Permission row working as before', async () => {
+  it('refuses a registered grantor that holds no Permission row, releasing no credential', async () => {
     const s = await setup({ child: PERMISSIVE });
     const receipt = signReceipt({
       sub: s.ghost.agent.did,
@@ -246,8 +246,8 @@ describe("the delegating agent's own Permission bounds a sub-delegation", () => 
       chainDepth: 0,
     });
     const res = await hop(s.app, receipt, s.ghost.agent, s.child.agent);
-    expect(res.status, JSON.stringify(res.body)).toBe(200);
-    expect(res.body.chain_depth).toBe(1);
+    expect(res.status, JSON.stringify(res.body)).toBe(403);
+    expect(res.body.code).toBe('delegation_not_allowed');
   });
 });
 

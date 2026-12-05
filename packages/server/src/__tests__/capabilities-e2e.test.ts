@@ -174,7 +174,7 @@ describe('capabilities across sub-delegation', () => {
 
   it('passes a narrowed parent\'s capabilities down unchanged', async () => {
     const [root, child] = [await newAgent(), await newAgent()];
-    const app = await setup([child]);
+    const app = await setup([root, child]);
     const parent = await delegateFile(app, root);
     const sub = await subdelegate(app, parent.body.receipt, root, child);
     expect(sub.status).toBe(200);
@@ -185,7 +185,7 @@ describe('capabilities across sub-delegation', () => {
 
   it('inherits an omitted deadline and refuses a later deadline through multiple hops', async () => {
     const [root, child, grandchild] = await Promise.all([newAgent(), newAgent(), newAgent()]);
-    const app = await setup([child, grandchild]);
+    const app = await setup([root, child, grandchild]);
     const base = fileOnly('abc')[0];
     const now = Date.now();
     const expires = new Date(now + 60_000).toISOString();
@@ -214,7 +214,7 @@ describe('capabilities across sub-delegation', () => {
 
   it('refuses a destination prefix that only extends its parent\'s mid-segment', async () => {
     const [root, child] = [await newAgent(), await newAgent()];
-    const app = await setup([child]);
+    const app = await setup([root, child]);
     const parent = await delegateAs(app, root, {
       service: 'google', user_id: 'alice', scopes: [DRIVE], constraints: [{ key: 'destination', prefix: FILE_URL('a') }],
     }, { bearer: TOKEN, base: BASE });
@@ -228,7 +228,7 @@ describe('capabilities across sub-delegation', () => {
 
   it('refuses a child that asks for more than its parent', async () => {
     const [root, child] = [await newAgent(), await newAgent()];
-    const app = await setup([child]);
+    const app = await setup([root, child]);
     const parent = await delegateFile(app, root);
     for (const details of [fileOnly('xyz'), [{ type: 'cred_delegation', provider: 'google', operations: [DRIVE] }]]) {
       const sub = await subdelegate(app, parent.body.receipt, root, child, { authorization_details: details });
