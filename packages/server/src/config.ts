@@ -15,6 +15,7 @@ import type { ExternalIdentitySource, ExternalIdentityMapping } from './identity
 import type { TxnTokenTrust } from './identity/txn-token.js';
 import { isCibaSigningAlgorithm, type ExternalCibaProvider } from './ciba.js';
 import { parseDpopAcceptedAlgs, type DpopAlgorithm } from './dpop.js';
+import type { XaaBrokerConfig } from './xaa.js';
 
 export interface ProviderConfig {
   slug: BuiltinAdapterSlug;
@@ -98,6 +99,8 @@ export interface ServerConfig {
   adminToken: string;
   agentToken?: string;
   agentRequestVerifier?: AgentRequestVerifier;
+  /** Programmatic opt-in for the loopback XAA requesting client. */
+  xaa?: XaaBrokerConfig;
   /**
    * Opt-in external identity (off when absent). Each source verifies a
    * credential Cred did not issue (a WIMSE WIT with its WPT, a Tailscale node

@@ -769,6 +769,70 @@ An in-flight exchange grant with incomplete lineage returns `400 invalid_grant`.
 Deployments using ordinary compatibility mode and Cred Link clients continue
 to use their existing Permission policies.
 
+### Cross-App Access broker connection
+
+An embedded application can pass `xaa` to `createServer` with one IdP and
+one distinct Resource Authorization Server registration. The controlled
+profile uses TLS on literal loopback addresses and one exact `/documents`
+resource. The broker classifies `GET /documents` under `documents.read`.
+It accepts the configured resource URL exactly and refuses custom upstream
+headers. Enable the existing bound-agent and subject-scoped Permission
+settings with SQLite.
+
+1. After verifying its SSO session, the application calls
+   `server.xaa.connect(session)` in process. The session carries
+   `tenantId`, `issuer`, `subject`, a unique `sessionId`, and
+   `expiresAt`. The configured `getSubjectAssertion(session, signal)`
+   retrieves that session's IdP ID token from the application's trusted
+   session store. The adapter checks the issuer, subject, signature,
+   audience and expiry before exchange.
+2. The existing `agentRequestVerifier` authenticates the agent's request
+   and resolves the same active session through the application. It sets
+   `principal.userId` to `server.xaa.userIdFor(session)`. The application
+   resolves the session from its authenticated context and session store.
+   An administrator grants the agent an exact Permission for the returned
+   user ID with `connectionId: "xaa"` and the intended scopes.
+3. The agent calls `cred.delegateHandle()` with `service: "xaa"`, the
+   bound user ID, app client ID, scopes and agent identity. It invokes
+   `cred.use()` with the Delegation Token, the same DPoP identity and the
+   configured resource URL. The encrypted vault holds the resource Bearer
+   token. The SDK receives the ordinary Cred Delegation Token.
+
+`connect` reuses a live credential for the same bound session while its
+expiry fits the application's deadline. The app calls `connect` with the
+updated session when that deadline shortens. Cred persists the earlier
+deadline before attempting a replacement. If acquisition fails, the previous
+credential and its handles still expire by the earlier deadline. A deadline
+that has passed ends exercise without attempting acquisition. A subsequent
+explicit call with an active session can acquire using its current assertion.
+Deadline changes, acquisition and disconnect are serialized per connection
+in one broker process. The resource credential expires by the upstream expiry
+or the application session deadline, whichever comes first. Only the resource
+access token enters vault custody. The app calls `server.xaa.disconnect(session)`
+on logout or session invalidation to delete the encrypted row and revoke its
+Cred delegations. An expired row remains encrypted until disconnect or
+replacement. Disconnect live sessions before changing the registered peer,
+resource or scope ceiling. The broker binds each connection to its original
+profile. Existing consent and audit retention apply to their records.
+XAA supports brokered root delegations. Permissions requiring CIBA approval
+refuse issuance, and XAA handles cannot be subdelegated. See
+[@credninja/oauth's requesting-client profile](../oauth/README.md#cross-app-access-xaa).
+
+The resource returns `204 No Content` or a UTF-8 `application/json` response
+of at most 32,768 bytes. The broker returns the numeric status, success flag,
+canonical media type and checked JSON body. For `204` the media type and body
+are empty. The broker discards upstream headers and media type parameters.
+The trusted resource must keep credentials, assertions and secrets out of its
+responses, including encoded or derived values. Cred checks the resource Bearer
+against the raw JSON and the decoded broker result and refuses unsafe or
+unsupported responses.
+
+A hosted profile would first need verified issuer metadata, token endpoints
+and signing keys, separate registrations and a bound SSO session, plus the
+exact resource, mapped operation, effective scope, sender-binding policy and
+response contract. The hosted egress policy and an authorized end-to-end run
+against that exact configuration require review before the broker enables it.
+
 ### Starting a connection
 
 `GET /connect/:provider` no longer takes the user

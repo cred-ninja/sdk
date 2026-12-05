@@ -64,6 +64,7 @@ import { assertLinkConfig, resolveLinkStorePath } from './config.js';
 import { createLinkService } from './link/index.js';
 import { linkDelegateState } from './link/enforcement.js';
 import { brokerScopeEquivalent, isAllowedGoogleScopeEndpoint } from './google-scopes.js';
+import { createXaaConnection, readXaaBrokerResponse, XAA_SERVICE } from './xaa.js';
 import type { LinkHandleBinding, LinkService } from './link/index.js';
 import { contentTypeMismatch, createExpressMiddleware, evaluateOperation, isBrokerOnlyScope, methodOverrideChannel, providerScopesFor, withDerivedScopes, withDerivedScopesUnder, withStoredDerivedScopes, withoutRedundantDerivedScopes, type GuardContext, type GuardDecision } from '@credninja/guard';
 import { computeTofuAuthorization, resolveTofuPrincipal, toTofuPrincipalId } from './tofu-bridge.js';
@@ -369,6 +370,9 @@ export function createServer(config: ServerConfig) {
     throw new Error('Either agentToken or agentRequestVerifier is required');
   }
   const requireSubjectScopedPermissions = config.requireSubjectScopedPermissions === true;
+  if (config.xaa && !requireSubjectScopedPermissions) {
+    throw new Error('XAA requires subject-scoped Permissions and an application-bound agent verifier');
+  }
   if (requireSubjectScopedPermissions) {
     if (config.requireBoundAgentUser !== true || !config.agentRequestVerifier) {
       throw new Error('requireSubjectScopedPermissions requires requireBoundAgentUser and a user-bound agentRequestVerifier');
@@ -862,7 +866,10 @@ export function createServer(config: ServerConfig) {
    * caller's already-normalized path and query, so the scheme and authority of
    * the outbound request are never copied from caller input.
    */
+  const xaa = config.xaa && createXaaConnection(config.xaa, vault, writeAuditEventIfSupported, revokeCredential);
+
   function resolveBrokerUrl(service: string, url: string, scopes?: string[]): string | null {
+    if (service === XAA_SERVICE && xaa) return url === xaa.resource ? xaa.resource : null;
     let parsed: URL;
     try {
       parsed = new URL(url);
@@ -2127,12 +2134,13 @@ export function createServer(config: ServerConfig) {
   function brokeredCallMetadata(delegationId: string, delegation: BrokeredDelegation, url?: string): Record<string, unknown> {
     return {
       delegationId,
-      ...(classifyBrokerCalls || auditContext.getStore()?.classifyExercise
+      ...(classifyBrokerCalls || delegation.service === XAA_SERVICE || auditContext.getStore()?.classifyExercise
         || (delegation.link && linkTxnPolicyFor(delegation.link.clientId, delegation.link.agentId))
         ? {} : { enforcementOptOuts: ['unclassified_broker_calls'] }),
       ...(delegation.link ? { linkAgentId: delegation.link.agentId } : {}),
       ...(url !== undefined ? auditOriginAndRoute(url, (origin) => KNOWN_PROVIDER_ORIGINS.has(origin)
-        || (delegation.service === 'salesforce' && origin === delegation.instanceOrigin)) : {}),
+        || (delegation.service === 'salesforce' && origin === delegation.instanceOrigin)
+        || (delegation.service === XAA_SERVICE && xaa !== undefined && origin === new URL(xaa.resource).origin)) : {}),
     };
   }
 
@@ -2786,7 +2794,7 @@ export function createServer(config: ServerConfig) {
       }
       const subject = body.subject;
       if (subject !== undefined && (!validPermissionSubject(subject)
-        || isConnectionId(body.connectionId) || !getProviderConfig(body.connectionId))) {
+        || isConnectionId(body.connectionId) || !(getProviderConfig(body.connectionId) || (xaa && body.connectionId === XAA_SERVICE)))) {
         res.status(400).json({ error: 'invalid_permission_subject', message: 'subject must name one user on a configured ordinary provider' });
         return;
       }
@@ -4098,7 +4106,11 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     }
   }
 
-  async function revokeStoredProvider(slug: string, userId: string): Promise<void> {
+  function revokeStoredProvider(slug: string, userId: string): Promise<void> {
+    return xaa && slug === XAA_SERVICE ? xaa.disconnectUser(userId) : revokeCredential(slug, userId);
+  }
+
+  async function revokeCredential(slug: string, userId: string): Promise<void> {
     if (isReservedLinkVaultUserId(userId)) throw new ReservedVaultUserIdError('delete');
     const stored = await vault.getStored({ provider: slug, userId });
     await vault.delete({ provider: slug, userId });
@@ -4494,20 +4506,23 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         grant: input.grant,
         expiresIn: input.expiresIn,
       });
-      storeBrokeredDelegation({
-        agentDid: input.agentDid,
-        dpopJkt: input.grant.jkt,
-        capabilities: input.grant.authorizationDetails as CredDelegationDetail[],
-        delegationId: input.delegationId,
-        accessToken: input.accessToken,
-        service: input.service,
-        userId: input.userId,
-        scopes: input.scopes,
-        expiresIn: input.expiresIn,
-        ...(input.credentialScopes ? { credentialScopes: input.credentialScopes } : {}),
-        ...(input.constraints ? { constraints: input.constraints } : {}),
-        ...(input.link ? { link: input.link } : {}),
-      });
+      // XAA always exercises against the active encrypted connection version.
+      if (input.service !== XAA_SERVICE) {
+        storeBrokeredDelegation({
+          agentDid: input.agentDid,
+          dpopJkt: input.grant.jkt,
+          capabilities: input.grant.authorizationDetails as CredDelegationDetail[],
+          delegationId: input.delegationId,
+          accessToken: input.accessToken,
+          service: input.service,
+          userId: input.userId,
+          scopes: input.scopes,
+          expiresIn: input.expiresIn,
+          ...(input.credentialScopes ? { credentialScopes: input.credentialScopes } : {}),
+          ...(input.constraints ? { constraints: input.constraints } : {}),
+          ...(input.link ? { link: input.link } : {}),
+        });
+      }
     }
 
     return {
@@ -4553,11 +4568,13 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     /** The Permissions that authorized it. */
     permission?: EffectivePermission | null;
     additionalPermission?: EffectivePermission | null;
+    /** The version of the XAA connection held in encrypted storage. */
+    credentialHandle?: string;
   }): DelegationGrant | null {
     const jkt = dpopBindingFor(input.agentDid);
     if (!jkt) return null;
     return {
-      credentialHandle: `ch_${crypto.randomBytes(16).toString('hex')}`,
+      credentialHandle: input.credentialHandle ?? `ch_${crypto.randomBytes(16).toString('hex')}`,
       consentId: input.consentId,
       jkt,
       scopes: input.scopes,
@@ -5491,10 +5508,10 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
    */
   app.get('/api/v1/providers', tokenRateLimiter, requireAgentAuth, verifyWebBotAuth, async (_req: Request, res: Response) => {
     try {
-      const providers = config.providers.map((p) => ({
-        slug: p.slug,
-        defaultScopes: p.defaultScopes,
-      }));
+      const providers = [
+        ...config.providers.map((p) => ({ slug: p.slug, defaultScopes: p.defaultScopes })),
+        ...(xaa ? [{ slug: XAA_SERVICE, defaultScopes: xaa.scopes }] : []),
+      ];
 
       const base = publicBaseUri();
       res.json({
@@ -5519,7 +5536,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       if (userId === null) return;
       const entries = await vault.list({ userId });
       res.json({
-        connections: entries.map((entry) => ({
+        connections: entries.filter((entry) => entry.provider !== XAA_SERVICE
+          || (xaa && entry.expiresAt && entry.expiresAt.getTime() > Date.now())).map((entry) => ({
           slug: entry.provider,
           scopesGranted: entry.scopes ?? [],
           consentedAt: entry.createdAt?.toISOString() ?? null,
@@ -5613,14 +5631,16 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       if (limits === null || (limits.length === 0 && !allowAgentsWithoutPermission)) {
         return { refused: 'permission_lapsed', ...refusedFor };
       }
-      const vaultEntry = allowProviderRefresh
+      const xaaCredential = record.service === XAA_SERVICE ? await xaa?.load(record.userId) : undefined;
+      if (record.service === XAA_SERVICE && xaaCredential?.handle !== grant.credentialHandle) return null;
+      const vaultEntry = xaaCredential ? { entry: xaaCredential.entry } : allowProviderRefresh
         ? await getVaultEntry(record.service, record.userId)
         : { entry: await vault.getStored({ provider: record.service, userId: record.userId }) };
       if ('status' in vaultEntry || !vaultEntry.entry) return null;
       const { entry } = vaultEntry;
       if (!allowProviderRefresh && (!getProviderConfig(record.service)
         || (entry.expiresAt !== undefined && entry.expiresAt.getTime() <= Date.now()))) return null;
-      accessToken = entry.accessToken;
+      if (!xaaCredential) accessToken = entry.accessToken;
       providerLifetime = handleLifetimeSeconds(entry.expiresAt);
       credentialScopes = entry.scopes ?? [];
       out.connection = { entry, held: withStoredDerivedScopes(record.service, credentialScopes) };
@@ -5649,7 +5669,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       capabilities: grant.authorizationDetails as CredDelegationDetail[],
     };
     // A read-only restore is request-local and does not replace the legacy cache.
-    if (!allowProviderRefresh) return makeBrokeredDelegation(brokered);
+    if (!allowProviderRefresh || record.service === XAA_SERVICE) return makeBrokeredDelegation(brokered);
     storeBrokeredDelegation(brokered);
     return getBrokeredDelegation(delegationId);
   }
@@ -5759,7 +5779,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       if (!cached) {
         const record = await vault.getDelegation(delegationId);
         if (record?.grant && record.agentDid) {
-          if (!tokenBinding || tokenBinding.agentDid !== record.agentDid || tokenBinding.jkt !== record.grant.jkt) {
+          if (tokenBinding.agentDid !== record.agentDid || tokenBinding.jkt !== record.grant.jkt
+            || (record.service === XAA_SERVICE && tokenBinding.credentialHandle !== record.grant.credentialHandle)) {
             refuseDelegationToken(res, 'The Delegation Token does not match its delegation');
             return;
           }
@@ -5824,7 +5845,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         return;
       }
       const linkTxnPolicy = delegation.link && linkTxnPolicyFor(delegation.link.clientId, delegation.link.agentId);
-      const classifyOperation = classifyBrokerCalls || operation !== null || linkTxnPolicy !== undefined;
+      const xaaUse = delegation.service === XAA_SERVICE;
+      const classifyOperation = classifyBrokerCalls || operation !== null || linkTxnPolicy !== undefined || xaaUse;
       const agentAtAuthorization = delegation.agentDid ? await vault.getAgentByDid?.(delegation.agentDid) : null;
       if (agentAtAuthorization?.status === 'suspended') {
         res.status(403).json({ error: 'agent_suspended', message: 'Agent is suspended' });
@@ -5966,9 +5988,12 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         }
       }
       if (classifyOperation) {
-        const verdict = contentTypeMismatch(extraHeaders && typeof extraHeaders === 'object' ? extraHeaders : {})
-          ? { outcome: 'not_mapped' as const, reason: 'content_type' }
-          : evaluateOperation({ service: delegation.service, method: normalizedMethod, url: upstreamUrl, body }, guardResult.effectiveScopes);
+        const headers = extraHeaders && typeof extraHeaders === 'object' ? extraHeaders : {};
+        const verdict = xaaUse && Object.keys(headers).length > 0
+          ? { outcome: 'not_mapped' as const, reason: 'extra_headers' }
+          : contentTypeMismatch(headers)
+            ? { outcome: 'not_mapped' as const, reason: 'content_type' }
+            : evaluateOperation({ service: delegation.service, method: normalizedMethod, url: upstreamUrl, body }, guardResult.effectiveScopes);
         if (verdict.outcome === 'not_mapped') {
           refuseBrokeredCall(delegationId, delegation, upstreamUrl, 'operation_not_mapped', { method: normalizedMethod, reason: verdict.reason });
           res.status(403).json({ error: 'operation_not_mapped', message: `This server does not map this ${delegation.service} call to a scope, so it is refused` });
@@ -6118,7 +6143,14 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           return;
         }
       }
-      if (!delegation.link && !(await vault.getStored({ provider: delegation.service, userId: delegation.userId }))) {
+      const currentXaa = xaaUse ? await xaa?.load(delegation.userId) : undefined;
+      if (xaaUse && (!currentXaa || currentXaa.handle !== tokenBinding.credentialHandle)) {
+        refuseBrokeredCall(delegationId, delegation, upstreamUrl, 'connection_revoked', { method: normalizedMethod });
+        res.status(401).json({ error: 'connection_revoked', message: 'The XAA connection is no longer active' });
+        return;
+      }
+      if (currentXaa) upstreamToken = currentXaa.entry.accessToken;
+      if (!delegation.link && !xaaUse && !(await vault.getStored({ provider: delegation.service, userId: delegation.userId }))) {
         brokeredDelegations.delete(delegationId);
         writeAuditEventIfSupported({
           id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
@@ -6166,6 +6198,12 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         requestDebit = null;
       };
       const dispatchAt = Date.now();
+      if (currentXaa && currentXaa.entry.expiresAt.getTime() <= dispatchAt) {
+        refundRequestDebit();
+        refuseBrokeredCall(delegationId, delegation, upstreamUrl, 'connection_revoked', { method: normalizedMethod });
+        res.status(401).json({ error: 'connection_revoked', message: 'The XAA connection is no longer active' });
+        return;
+      }
       if (tokenExpiresAt !== undefined && tokenExpiresAt * 1000 <= dispatchAt) {
         refundRequestDebit();
         refuseDelegationToken(res, 'The Delegation Token expired before the provider call');
@@ -6202,29 +6240,52 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         throw err;
       }
 
-      const contentType = upstream.headers.get('content-type') ?? '';
-      const raw = await upstream.text();
-      const truncated = raw.length > MAX_BROKER_RESPONSE_BYTES;
-      const responseBody = truncated ? raw.slice(0, MAX_BROKER_RESPONSE_BYTES) : raw;
-      let parsedBody: unknown = responseBody;
-      try {
-        parsedBody = JSON.parse(responseBody);
-      } catch {
-        // Leave non-JSON responses as text.
-      }
+      let providerResult;
+      let responseMeasure;
+      if (xaaUse) {
+        const verified = await readXaaBrokerResponse(upstream, upstreamToken, MAX_BROKER_RESPONSE_BYTES);
+        if (!verified) {
+          refuseBrokeredCall(delegationId, delegation, upstreamUrl, 'unsafe_provider_response', { method: normalizedMethod }, 'error');
+          res.status(502).json({ error: 'Unsafe upstream response' });
+          return;
+        }
+        providerResult = verified.payload;
+        responseMeasure = {
+          responseBytes: verified.responseBytes,
+          items: countItems(providerResult.body, providerResult.contentType === 'application/json', upstream.status === 204),
+        };
+      } else {
+        const contentType = upstream.headers.get('content-type') ?? '';
+        const raw = await upstream.text();
+        const truncated = raw.length > MAX_BROKER_RESPONSE_BYTES;
+        const responseBody = truncated ? raw.slice(0, MAX_BROKER_RESPONSE_BYTES) : raw;
+        let parsedBody: unknown = responseBody;
+        try {
+          parsedBody = JSON.parse(responseBody);
+        } catch {
+          // Leave non-JSON responses as text.
+        }
 
-      let fullParsed: unknown;
-      let isJson = false;
-      try {
-        fullParsed = JSON.parse(raw);
-        isJson = true;
-      } catch {
-        // Not JSON: record counts cannot be measured.
+        let fullParsed: unknown;
+        let isJson = false;
+        try {
+          fullParsed = JSON.parse(raw);
+          isJson = true;
+        } catch {
+          // Not JSON: record counts cannot be measured.
+        }
+        responseMeasure = {
+          responseBytes: Buffer.byteLength(raw, 'utf8'),
+          items: countItems(fullParsed, isJson, raw.trim() === ''),
+        };
+        providerResult = {
+          status: upstream.status,
+          ok: upstream.ok,
+          contentType: contentType.split(';')[0].trim(),
+          body: parsedBody,
+          ...(truncated ? { truncated: true, truncatedAt: MAX_BROKER_RESPONSE_BYTES } : {}),
+        };
       }
-      const responseMeasure = {
-        responseBytes: Buffer.byteLength(raw, 'utf8'),
-        items: countItems(fullParsed, isJson, raw.trim() === ''),
-      };
       const withhold = (constraint: string, detail: string, error = 'ceiling_exceeded') => {
         writeAuditEventIfSupported({
           id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
@@ -6299,13 +6360,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         },
       });
 
-      res.json({
-        status: upstream.status,
-        ok: upstream.ok,
-        contentType: contentType.split(';')[0].trim(),
-        body: parsedBody,
-        ...(truncated ? { truncated: true, truncatedAt: MAX_BROKER_RESPONSE_BYTES } : {}),
-      });
+      res.json(providerResult);
     } catch (err) {
       console.error(`[${path}] Error:`, err instanceof Error ? err.name : 'unknown');
       res.status(502).json({ error: 'Brokered upstream request failed' });
@@ -6372,6 +6427,11 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         res.status(400).json({ error: 'service is required' });
         return;
       }
+      const xaaRequest = xaa && service === XAA_SERVICE;
+      if (xaaRequest && tokenFormatFromBody(req) === 'raw') {
+        refuseRawToken(res);
+        return;
+      }
       if (tokenFormatFromBody(req) === 'raw' && !allowRawTokens) {
         refuseRawToken(res);
         return;
@@ -6416,7 +6476,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         });
         return;
       }
-      if (tokenFormatFromBody(req) === 'handle' && !isBrokerableService(service)) {
+      if (tokenFormatFromBody(req) === 'handle' && !isBrokerableService(service) && !xaaRequest) {
         res.status(400).json({
           error: 'brokered_format_unsupported',
           message: `'${service}' has no brokered-use path; request token_format "raw" to receive the provider token`,
@@ -6448,7 +6508,12 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         res.status(403).json({ error: txnRefusal.error, message: txnRefusal.message });
         return;
       }
-      const vaultEntry = await getVaultEntry(service, userId);
+      const xaaCredential = xaaRequest ? await xaa.load(userId) : undefined;
+      if (xaaRequest && !xaaCredential) {
+        res.status(403).json({ error: 'xaa_connection_required', message: 'Connect the active session through the configured application' });
+        return;
+      }
+      const vaultEntry = xaaCredential ? { entry: xaaCredential.entry } : await getVaultEntry(service, userId);
       if ('status' in vaultEntry) {
         if (vaultEntry.status === 404 && getProviderConfig(service)) {
           res.status(403).json({
@@ -6624,6 +6689,10 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         res.status(403).json({ error: 'approval_required', message: 'This permission requires approval, which only a Delegation Token can carry' });
         return;
       }
+      if (approvalRequired && xaaRequest) {
+        res.status(403).json({ error: 'approval_required', message: 'This Permission requires an approval flow that the XAA connection does not support' });
+        return;
+      }
 
       const principalScopes = (entry.scopes ?? []).filter((scope) => !principalId || !allowedByPrincipal || allowedByPrincipal.includes(scope));
       const { grantedScopes, widenedScopes } = resolveGrantedScopes(
@@ -6729,6 +6798,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           ...(capabilities ? { capabilities } : {}),
         });
         grant = newDelegationGrant({
+          ...(xaaCredential ? { credentialHandle: xaaCredential.handle } : {}),
           ...(entry.instanceUrl ? { instanceUrl: entry.instanceUrl } : {}),
           permission: authorizingPermission,
           additionalPermission: didPermission,
@@ -6803,7 +6873,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       res.json(buildDelegationResponse({
         tokenFormat,
         ...(grant ? { grant } : {}),
-        accessToken: entry.accessToken,
+        accessToken: xaaCredential ? '' : entry.accessToken,
         expiresIn,
         service,
         userId,
@@ -6817,7 +6887,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       }));
     } catch (err) {
       if (sendReservedUserIdError(res, err)) return;
-      console.error('[/api/v1/delegate] Error:', err);
+      console.error('[/api/v1/delegate] Error:', xaa && req.body?.service === XAA_SERVICE
+        ? (err instanceof Error ? err.name : 'unknown') : err);
       res.status(500).json({ error: 'Delegation failed' });
     }
   });
@@ -8961,5 +9032,8 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
   }, 60_000);
   if (firstPurge.unref) firstPurge.unref();
 
-  return { app, vault, tofu, link: linkService, purgeExpiredConsents, flushAuditAggregates: () => refusals.flush() };
+  return {
+    app, vault, tofu, link: linkService, ...(xaa ? { xaa: xaa.application } : {}),
+    purgeExpiredConsents, flushAuditAggregates: () => refusals.flush(),
+  };
 }
