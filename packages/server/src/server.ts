@@ -33,7 +33,7 @@ import { performance } from 'node:perf_hooks';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import { CredVault, validateSubDelegation, DelegationChainError, scopeCoveredBy, parseConstraints, constraintsSubsume, unresolvableRankLabels, cumulativeConstraints, producerConstraintViolations, CUMULATIVE_CONSTRAINT_UNENFORCEABLE, parseStrictJson, StrictJsonError, isReservedLinkVaultUserId, ReservedVaultUserIdError, DelegationRevokedError, AGENT_REVOCATION_ALL_USERS } from '@credninja/vault';
-import type { AgentRecord, Permission, UpdatePermissionInput, AuditEvent, AuditActor, DelegationConstraint, DelegationRevocationResult, DelegationRecord, RecordDelegationInput, CumulativeLedger, DelegationGrant, VaultEntry } from '@credninja/vault';
+import type { AgentRecord, Permission, UpdatePermissionInput, AuditEvent, AuditActor, ConsentRecord, ConsentRevocation, DelegationConstraint, DelegationRevocationResult, DelegationRecord, RecordDelegationInput, CumulativeLedger, DelegationGrant, VaultEntry } from '@credninja/vault';
 import { SqliteCumulativeLedger } from '@credninja/vault';
 import {
   receiptActorClaims,
@@ -56,6 +56,7 @@ import {
 import type { CredDelegationDetail } from '@credninja/attenuation';
 import { createReceiptKeys, checkReceiptSignature, type ReceiptKeys } from './receipt-signing.js';
 import { createDelegationGrantStore, createJtiReplayCache, verifyActorToken, DELEGATION_GRANT_TOKEN_TYPE, JWT_BEARER_ASSERTION_TYPE, JWT_TOKEN_TYPE, TOKEN_EXCHANGE_GRANT_TYPE } from './delegation-grants.js';
+import type { PendingDelegationGrant } from './delegation-grants.js';
 import { AgentVault, agentIdentityToDirectoryJwks, publicKeyToJwkWithKid } from '@credninja/tofu';
 import { OAuthClient, createAdapter, toVaultRefreshAdapter } from '@credninja/oauth';
 import type { BuiltinAdapterSlug } from '@credninja/oauth';
@@ -4487,6 +4488,12 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
      * token at each exercise and records none.
      */
     credentialScopes?: string[];
+    /**
+     * Unix seconds the Delegation Token may not outlive (the authority
+     * deadline, see authorityDeadline): an absolute ceiling on its `exp`,
+     * so time spent recording the delegation cannot carry it past.
+     */
+    notAfter?: number;
   }): Record<string, unknown> {
     if (input.receipt || input.tokenFormat === 'handle') {
       cumulativeLedger.register({
@@ -4505,6 +4512,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         lineage: input.lineage,
         grant: input.grant,
         expiresIn: input.expiresIn,
+        ...(input.notAfter !== undefined ? { notAfter: input.notAfter } : {}),
       });
       // XAA always exercises against the active encrypted connection version.
       if (input.service !== XAA_SERVICE) {
@@ -4738,6 +4746,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     lineage?: string[];
     grant: DelegationGrant;
     expiresIn: number;
+    /** Absolute ceiling on `exp`, in Unix seconds. Minting refuses a lifetime it leaves at zero. */
+    notAfter?: number;
   }): string {
     const nowSeconds = Math.floor(Date.now() / 1000);
     const actor = receiptActorClaims({ principal: input.userId, agentDid: input.agentDid, priorActors: input.lineage });
@@ -4750,7 +4760,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       ...(input.grant.constraints && input.grant.constraints.length > 0 ? { delegation_constraints: input.grant.constraints } : {}),
       cnf: { jkt: input.grant.jkt },
       iat: nowSeconds,
-      exp: nowSeconds + Math.max(1, Math.min(input.expiresIn, MAX_RECEIPT_TTL_SECONDS)),
+      exp: Math.min(nowSeconds + Math.max(1, Math.min(input.expiresIn, MAX_RECEIPT_TTL_SECONDS)), input.notAfter ?? Infinity),
       jti: input.delegationId,
       consent_id: input.grant.consentId,
       credential_handle: input.grant.credentialHandle,
@@ -4944,6 +4954,169 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
 
   function permissionRowIds(permission: EffectivePermission): string[] {
     return permission.alsoLimitedBy ? [permission.id, permission.alsoLimitedBy.id].sort() : [permission.id];
+  }
+
+  /**
+   * The effective authority deadline of a delegation (draft -02 §5.4,
+   * §5.4.1 step 2 and §8.3), in Unix seconds: the earliest of the parent
+   * token's expiry, the applicable consent's expiresAt, the delegation
+   * record's expiry and, under a finite consent, the pending delegation
+   * grant's expiry, each when one exists. Infinity when none does. A consent
+   * with no expiry leaves the grant's own window out, so issuance under it
+   * is unchanged. The deadline is exclusive (refused from that second on,
+   * see deadlinePassed). `consent` is the applicable consent's own deadline,
+   * so a caller can refuse with consent_expired rather than as a lapsed
+   * lifetime. Each instant is floored to the whole second a token's `exp`
+   * can name, so a token capped at the deadline never outlives it.
+   */
+  function authorityDeadline(bounds: {
+    consentExpiresAt?: string | null;
+    parentExpiresAt?: number;
+    recordExpiresAt?: string | null;
+    /** The pending delegation grant's expiry, in Unix milliseconds. */
+    grantExpiresAt?: number;
+  }): { deadline: number; consent: number } {
+    const consent = instantSeconds(bounds.consentExpiresAt);
+    const grant = Number.isFinite(consent) && bounds.grantExpiresAt !== undefined
+      ? Math.floor(bounds.grantExpiresAt / 1000)
+      : Infinity;
+    return {
+      consent,
+      deadline: Math.min(consent, bounds.parentExpiresAt ?? Infinity, instantSeconds(bounds.recordExpiresAt), grant),
+    };
+  }
+
+  /** An ISO instant from a record, floored to Unix seconds; Infinity when absent. Unparseable throws (fail closed). */
+  function instantSeconds(instant: string | null | undefined): number {
+    if (instant === null || instant === undefined) return Infinity;
+    const ms = Date.parse(instant);
+    if (!Number.isFinite(ms)) throw new Error('A consent or delegation record carries an unreadable expiry');
+    return Math.floor(ms / 1000);
+  }
+
+  /** Whether authority ending at `deadline` (Unix seconds) has ended: at the deadline it has. */
+  function deadlinePassed(deadline: number, nowSeconds = Math.floor(Date.now() / 1000)): boolean {
+    return nowSeconds >= deadline;
+  }
+
+  /**
+   * The expiry a consent puts on the delegations that name it: a CIBA
+   * approval's lifetime (cibaConsentTtlSeconds), or the one a child consent
+   * inherited from its parent's. A Permission consent records that
+   * Permission's expiry at issuance, and the Permission as it stands now
+   * governs every exercise, so the record adds no deadline of its own. Null
+   * for a consent without an expiry (behavior unchanged). Throws on an
+   * unreadable expiry.
+   */
+  function applicableConsentExpiry(consent: ConsentRecord): string | null {
+    if (consent.source === 'permission' || consent.expiresAt === null) return null;
+    instantSeconds(consent.expiresAt);
+    return consent.expiresAt;
+  }
+
+  /** Longest run of parent consents followed before a chain is refused as malformed. */
+  const MAX_CONSENT_CHAIN = 64;
+  /**
+   * Whether this deployment's consent records outlive the process. The
+   * SQLite backend keeps them; the file backend keeps them in memory, so a
+   * restart loses them, and that loss is its stated compatibility path.
+   */
+  const consentRecordsDurable = config.vaultStorage !== 'file';
+
+  /**
+   * The authority of the consent a delegation names, followed up its
+   * `parentConsentId` links to the root: a child under a finite consent
+   * records its own consent, which names its parent's. Gives the earliest
+   * applicable expiry on the way, and the first revocation, so a security
+   * event on any ancestor consent reaches every descendant.
+   *
+   * Every consent a token or delegation names was recorded when it was
+   * named, so a missing record is authority that cannot be read, and it
+   * refuses. The one exception is the file backend, which keeps consent
+   * records in memory and loses them on restart: there a token whose own
+   * consent is gone keeps its own expiry, which issuance capped at the
+   * consent's deadline, so it gains no time. A parent consent that a child
+   * names is a known finite authority, so its absence refuses on any
+   * backend. A revocation outlives the record it revoked (retention purges
+   * revoked records), so a revoked consent still answers as revoked. A store failure, an unreadable expiry or parent reference, and
+   * a chain that loops also refuse: each throws, so the caller's error path
+   * refuses and nothing is issued or sent upstream.
+   */
+  async function consentAuthority(consentId: string | undefined): Promise<{
+    expiresAt: string | null;
+    revocation: ConsentRevocation | null;
+  }> {
+    const authority: { expiresAt: string | null; revocation: ConsentRevocation | null } = { expiresAt: null, revocation: null };
+    const seen = new Set<string>();
+    let id = consentId;
+    while (id !== undefined) {
+      if (seen.has(id) || seen.size >= MAX_CONSENT_CHAIN) throw new Error('A consent chain loops or runs too deep');
+      seen.add(id);
+      authority.revocation ??= await vault.getConsentRevocation(id);
+      const consent = await vault.getConsent(id);
+      if (!consent) {
+        // A revoked consent's record may be purged; its revocation is kept and still ends the lineage.
+        if (authority.revocation !== null || (seen.size === 1 && !consentRecordsDurable)) return authority;
+        throw new Error(seen.size === 1
+          ? 'The consent this delegation names has no record'
+          : 'A parent consent this delegation descends from is missing');
+      }
+      const expiresAt = applicableConsentExpiry(consent);
+      if (expiresAt !== null && instantSeconds(expiresAt) < instantSeconds(authority.expiresAt)) authority.expiresAt = expiresAt;
+      const parent = consent.source === 'delegation' ? consent.chainContext.parentConsentId : undefined;
+      if (parent !== undefined && (typeof parent !== 'string' || parent === '')) throw new Error('A consent names an unreadable parent consent');
+      id = parent;
+    }
+    return authority;
+  }
+
+  const CONSENT_EXPIRED_AT_USE = 'The consent behind this delegation has expired; ask again';
+  const GRANT_CONSENT_EXPIRED = 'The consent behind this grant has expired';
+
+  /**
+   * Whether a Delegation Token refused as expired was ended by its consent,
+   * for a refusal that only names the reason: the token is never exercised.
+   * It must verify in every other respect (signature under an accepted
+   * algorithm and a key Cred holds, type, claims and issuer), match its
+   * recorded delegation, and come with the sender proof a live token needs:
+   * a DPoP proof by the bound key over this request, its token (`ath`) and
+   * its body, with an accepted nonce where nonces are required. Only then is
+   * its consent read: the consent's deadline must have passed, and the
+   * token's lifetime must have reached it. A token or request failing any of
+   * this, one whose own lifetime ran out before its consent did, one whose
+   * agent must also present a workload proof, and a revoked one keep the
+   * generic invalid_token refusal.
+   */
+  async function endedByConsent(req: Request, path: '/api/v1/use' | '/exercise', token: string): Promise<boolean> {
+    const keys = getReceiptKeys();
+    const authentic = verifyDelegationToken(token, {
+      issuer: config.redirectBaseUri,
+      acceptedAlgs: keys.acceptedAlgs,
+      resolveKey: keys.resolveKey,
+      clockSkewSeconds: Number.POSITIVE_INFINITY,
+    });
+    if (!authentic.ok) return false;
+    const { claims } = authentic;
+    const agentDid = claims.client_id;
+    if (!dpopBindingFor(agentDid) || txnTrustRequiredFor(agentDid)
+      || (externalIdentity && req.headers['workload-identity-token'] !== undefined)) return false;
+    const record = await vault.getDelegation(claims.jti);
+    if (!record?.grant || record.agentDid !== agentDid || record.grant.jkt !== claims.cnf.jkt) return false;
+    const requestHash = useRequestHashes.get(req) ?? null;
+    const header = readDpopHeader(req.headers.dpop);
+    if (requestHash === null || header === 'multiple') return false;
+    const ath = delegationTokenAth(token);
+    const proof = verifyRequestDpop(header, {
+      agentDid, htm: 'POST', htu: `${publicBaseUri()}${path}`, ath, req: requestHash, seenJti: dpopJtiSeen,
+    });
+    if (!proof.ok) return false;
+    if (useDpopNonce && useDpopNonce.consume(proof.nonce, { path, ath, requestHash }) !== 'accepted') return false;
+    const consent = await consentAuthority(claims.consent_id);
+    const deadline = authorityDeadline({ consentExpiresAt: consent.expiresAt }).consent;
+    return consent.revocation === null
+      && deadlinePassed(deadline)
+      && claims.exp >= deadline
+      && await delegationRevokedBy(claims.jti) === null;
   }
 
   /** Lifetime remaining under scoped rows, measured from a hop's issuance. */
@@ -5691,6 +5864,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       };
 
       const presentedToken = presentedDelegationToken(req);
+      let consentId: string | undefined;
       let tokenExpiresAt: number | undefined;
       let tokenBinding: { agentDid: string; jkt: string; credentialHandle: string } | undefined;
       let delegationId: string;
@@ -5703,6 +5877,10 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           clockSkewSeconds: 0,
         });
         if (!verified.ok) {
+          if (verified.reason === 'expired' && await endedByConsent(req, path, presentedToken)) {
+            res.status(401).json({ error: 'consent_expired', message: CONSENT_EXPIRED_AT_USE });
+            return;
+          }
           refuseDelegationToken(res, `The Delegation Token is not valid (${verified.reason})`);
           return;
         }
@@ -5713,11 +5891,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           jkt: verified.claims.cnf.jkt,
           credentialHandle: verified.claims.credential_handle,
         };
-        const consentRevoked = await vault.getConsentRevocation(verified.claims.consent_id);
-        if (consentRevoked && await delegationRevokedBy(verified.claims.jti) === null) {
-          res.status(401).json({ error: 'consent_revoked', message: 'The consent behind this delegation was revoked; ask again', reason: consentRevoked.reason });
-          return;
-        }
+        consentId = verified.claims.consent_id;
         (req as any).agentTokenHash = hashTokenValue(`dpop:${verified.claims.client_id}:${verified.claims.cnf.jkt}`);
         if (bodyDelegationId !== undefined && bodyDelegationId !== delegationId) {
           res.status(400).json({ error: 'invalid_request', message: 'delegation_id does not match the Delegation Token' });
@@ -5774,6 +5948,27 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         });
       };
 
+      /**
+       * The consent behind the token and every consent it descends from,
+       * read once the sender has proven the bound key: a revocation of any
+       * of them ends the token, and so does the earliest expiry among them,
+       * which also covers a token issued before lifetimes were capped at it.
+       * A revoked delegation answers as revoked, further on.
+       */
+      const refusedByConsent = async (): Promise<boolean> => {
+        const consent = await consentAuthority(consentId);
+        if (consent.revocation && await delegationRevokedBy(delegationId) === null) {
+          res.status(401).json({ error: 'consent_revoked', message: 'The consent behind this delegation was revoked; ask again', reason: consent.revocation.reason });
+          return true;
+        }
+        if (deadlinePassed(authorityDeadline({ consentExpiresAt: consent.expiresAt }).consent)
+          && await delegationRevokedBy(delegationId) === null) {
+          res.status(401).json({ error: 'consent_expired', message: CONSENT_EXPIRED_AT_USE });
+          return true;
+        }
+        return false;
+      };
+
       const cached = getBrokeredDelegation(delegationId);
       let proofChecked = false;
       if (!cached) {
@@ -5786,8 +5981,10 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           }
           if (!checkExerciseProof(record.agentDid, record.service, record.userId)) return;
           proofChecked = true;
+          if (await refusedByConsent()) return;
         }
       }
+      const consentChecked = proofChecked;
       const restored: { connection: ConnectionSnapshot | null } = { connection: null };
       const found = cached ?? await restoreTokenDelegation(delegationId, tokenExpiresAt!, restored, path === '/api/v1/use');
       if (found === 'cumulative_unenforceable') {
@@ -5834,6 +6031,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         return;
       }
       if (!proofChecked && !checkExerciseProof(delegation.agentDid, delegation.service, delegation.userId)) return;
+      if (!consentChecked && await refusedByConsent()) return;
       const revokedBy = await delegationRevokedBy(delegationId, delegation);
       if (revokedBy !== null) {
         refuseRevokedDelegation(res, delegationId, revokedBy, delegation);
@@ -6736,9 +6934,53 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         res.status(403).json({ error: 'raw_token_wider_than_grant', message: 'The provider token would outlive this Permission. Request token_format "handle".' });
         return;
       }
-      const expiresIn = Math.min(handleLifetimeSeconds(entry.expiresAt), deadline - nowSeconds);
-      if (expiresIn <= 0) {
+      const permissionExpiresIn = Math.min(handleLifetimeSeconds(entry.expiresAt), deadline - nowSeconds);
+      if (permissionExpiresIn <= 0) {
         refusePermission(res, 'permission_expired');
+        return;
+      }
+
+      let capabilities: CredDelegationDetail[] | undefined;
+      let reusedConsent: { id: string; expiresAt: string | null } | null = null;
+      if (tokenFormat === 'handle') {
+        if (grantedScopes.length === 0) {
+          res.status(400).json({ error: 'invalid_scope', message: 'A Delegation Token needs at least one granted scope' });
+          return;
+        }
+        if (requestedCapabilities !== undefined) {
+          const checked = validateCapabilities(requestedCapabilities, service, grantedScopes);
+          if (!checked.ok) {
+            res.status(400).json({ error: 'invalid_authorization_details', message: checked.message });
+            return;
+          }
+          capabilities = checked.details;
+        }
+        if (approvalRequired) {
+          reusedConsent = await reusableConsent({
+            subject: userId,
+            agentDid: agentDid!,
+            service,
+            capabilities: capabilities ?? capabilitiesFor(service, grantedScopes),
+            constraints: rootConstraints.constraints,
+            appClientId,
+            approver: didPermission?.approver,
+          });
+          if (!reusedConsent) {
+            res.status(403).json({
+              error: 'approval_required',
+              message: 'This permission requires approval: ask at /bc-authorize (CIBA) and poll the token endpoint',
+              backchannel_authentication_endpoint: `${publicBaseUri()}/bc-authorize`,
+            });
+            return;
+          }
+        }
+      }
+      // A reused CIBA approval ends at its consent's expiry: the token, its
+      // receipt and its record end no later.
+      const issuanceDeadline = Math.min(deadline, authorityDeadline({ consentExpiresAt: reusedConsent?.expiresAt }).deadline);
+      const expiresIn = Math.min(permissionExpiresIn, issuanceDeadline - nowSeconds);
+      if (expiresIn <= 0) {
+        res.status(403).json({ error: 'consent_expired', message: 'The approval behind this delegation has expired; ask again at /bc-authorize' });
         return;
       }
 
@@ -6751,7 +6993,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
             scopes: grantedScopes,
             delegationId,
             chainDepth: 0,
-            ...(Number.isFinite(deadline) ? { expiresAtSecondsCeiling: deadline } : {}),
+            ...(Number.isFinite(issuanceDeadline) ? { expiresAtSecondsCeiling: issuanceDeadline } : {}),
             receiptClaims: extractTrustedReceiptClaims(req),
             constraints: rootConstraints.constraints,
             ...(chainProfile.wanted ? { chainProfile: { format: 'agent_delegation' as const, jti: delegationId, scopeMapping: 'identity' as const } } : {}),
@@ -6760,40 +7002,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
 
       let grant: DelegationGrant | undefined;
       if (tokenFormat === 'handle') {
-        if (grantedScopes.length === 0) {
-          res.status(400).json({ error: 'invalid_scope', message: 'A Delegation Token needs at least one granted scope' });
-          return;
-        }
-        let capabilities: CredDelegationDetail[] | undefined;
-        if (requestedCapabilities !== undefined) {
-          const checked = validateCapabilities(requestedCapabilities, service, grantedScopes);
-          if (!checked.ok) {
-            res.status(400).json({ error: 'invalid_authorization_details', message: checked.message });
-            return;
-          }
-          capabilities = checked.details;
-        }
-        let reusedConsentId: string | null = null;
-        if (approvalRequired) {
-          reusedConsentId = await reusableConsent({
-            subject: userId,
-            agentDid: agentDid!,
-            service,
-            capabilities: capabilities ?? capabilitiesFor(service, grantedScopes),
-            constraints: rootConstraints.constraints,
-            appClientId,
-            approver: didPermission?.approver,
-          });
-          if (!reusedConsentId) {
-            res.status(403).json({
-              error: 'approval_required',
-              message: 'This permission requires approval: ask at /bc-authorize (CIBA) and poll the token endpoint',
-              backchannel_authentication_endpoint: `${publicBaseUri()}/bc-authorize`,
-            });
-            return;
-          }
-        }
-        const consentId = reusedConsentId ?? await recordRootConsent({
+        const consentId = reusedConsent?.id ?? await recordRootConsent({
           userId, agentDid: agentDid!, service, scopes: grantedScopes, permission: authorizingPermission, delegationId,
           ...(capabilities ? { capabilities } : {}),
         });
@@ -6820,7 +7029,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         service,
         userId,
         chainDepth: 0,
-        expiresAt: new Date(Math.min(Date.now() + expiresIn * 1000, deadline * 1000)).toISOString(),
+        expiresAt: new Date(Math.min(Date.now() + expiresIn * 1000, issuanceDeadline * 1000)).toISOString(),
         ...(grant ? { grant } : {}),
       }, correlationId);
       if (!recorded) return;
@@ -6884,6 +7093,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         ...(agentDelegationToken ? { agentDelegationToken } : {}),
         ...(agentDid ? { agentDid } : {}),
         credentialScopes: entry.scopes ?? [],
+        ...(Number.isFinite(issuanceDeadline) ? { notAfter: issuanceDeadline } : {}),
       }));
     } catch (err) {
       if (sendReservedUserIdError(res, err)) return;
@@ -7675,6 +7885,30 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         return;
       }
 
+      // The parent's applicable consent bounds every child (draft -02 §5.4):
+      // from its deadline on, the chain does not grow.
+      const parentConsentId = parentRecord?.grant?.consentId;
+      const parentConsent = await consentAuthority(parentConsentId);
+      const parentAuthority = authorityDeadline({ consentExpiresAt: parentConsent.expiresAt, parentExpiresAt: receiptExpiryBound(parent) });
+      const refuseExpiredConsent = () => {
+        writeAuditEventIfSupported({
+          id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
+          timestamp: new Date(),
+          actor: { type: 'agent', id: agentDid },
+          action: 'deny',
+          resource: { type: 'token', id: `${service}/${userId}` },
+          outcome: 'denied',
+          errorMessage: 'consent_expired',
+          correlationId,
+          metadata: { parentDelegationId: parent.delegationId },
+        });
+        res.status(403).json({ error: 'consent_expired', message: 'The consent behind the parent delegation has expired; ask again' });
+      };
+      if (deadlinePassed(parentAuthority.consent)) {
+        refuseExpiredConsent();
+        return;
+      }
+
       const ancestorDids = Array.from(new Set([...parent.lineage, parent.sub]));
       for (const ancestorDid of ancestorDids) {
         let ancestorAgentRecord: AgentRecord | null = null;
@@ -8001,9 +8235,14 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         parentChainDepthBound = parentChain.depthBound;
       }
 
+      // The hop may have refreshed the provider token since the first check.
+      if (deadlinePassed(parentAuthority.consent, nowSecondsForChild)) {
+        refuseExpiredConsent();
+        return;
+      }
       const entryExpiresIn = handleLifetimeSeconds(entry.expiresAt);
-      const parentBoundLifetime = parentExpiryBound !== undefined
-        ? Math.max(1, Math.min(entryExpiresIn, parentExpiryBound - nowSecondsForChild))
+      const parentBoundLifetime = Number.isFinite(parentAuthority.deadline)
+        ? Math.max(1, Math.min(entryExpiresIn, parentAuthority.deadline - nowSecondsForChild))
         : entryExpiresIn;
       const childDeadline = scopedPermissionDeadline(nowSecondsForChild, permission);
       const expiresIn = Math.min(parentBoundLifetime, childDeadline - nowSecondsForChild);
@@ -8011,12 +8250,14 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         refusePermission(res, 'permission_expired');
         return;
       }
+      // Neither the child's receipt, its record, its token nor its grant outlives the parent, its consent or the Permission.
+      const childCeiling = Math.min(parentAuthority.deadline, childDeadline);
 
       const delegationId = `del_${crypto.randomUUID().replace(/-/g, '')}`;
       const parentReceiptHash = crypto.createHash('sha256').update(parentReceipt).digest('hex');
 
       const receipt = createReceipt({
-        expiresAtSecondsCeiling: Number.isFinite(childDeadline) ? Math.min(parentExpiryBound ?? Infinity, childDeadline) : parentExpiryBound,
+        ...(Number.isFinite(childCeiling) ? { expiresAtSecondsCeiling: childCeiling } : {}),
         agentDid,
         service,
         userId,
@@ -8084,7 +8325,12 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         res.status(403).json({ error: 'capability_escalation_denied', message: 'The requested capabilities are wider than the parent delegation\'s' });
         return;
       }
-      const consentId = parentGrant?.consentId ?? (await vault.recordConsent({
+      // Under a finite consent the child gets its own consent record, which
+      // carries the deadline and names the parent's consent, so each later
+      // generation keeps both (and a revocation of any ancestor reaches it).
+      // Under a consent with no expiry the child keeps its parent's, as before.
+      const inheritsFiniteConsent = parentConsentId !== undefined && parentConsent.expiresAt !== null;
+      const consentId = (!inheritsFiniteConsent ? parentGrant?.consentId : undefined) ?? (await vault.recordConsent({
         id: `consent_${crypto.randomBytes(16).toString('hex')}`,
         subject: userId,
         agentDid,
@@ -8092,8 +8338,13 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         capabilities: childCapabilities,
         source: 'delegation',
         approvedBy: parent.sub,
-        expiresAt: null,
-        chainContext: { delegationId, parentDelegationId: parent.delegationId, chainDepth: validation.chainDepth },
+        expiresAt: inheritsFiniteConsent ? parentConsent.expiresAt : null,
+        chainContext: {
+          delegationId,
+          parentDelegationId: parent.delegationId,
+          chainDepth: validation.chainDepth,
+          ...(inheritsFiniteConsent ? { parentConsentId } : {}),
+        },
       })).id;
       const grantState = newDelegationGrant({
         ...(entry.instanceUrl ? { instanceUrl: entry.instanceUrl } : {}),
@@ -8122,17 +8373,14 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         service,
         userId,
         chainDepth: validation.chainDepth,
-        expiresAt: new Date(Math.min(Date.now() + expiresIn * 1000, childDeadline * 1000)).toISOString(),
+        expiresAt: new Date(Math.min(Date.now() + expiresIn * 1000, childCeiling * 1000)).toISOString(),
         grant: grantState,
       }, correlationId);
       if (!recorded) return;
 
       if (exchange === 'grant') {
         const ttlSeconds = config.delegationGrantTtlSeconds ?? DEFAULT_DELEGATION_GRANT_TTL_SECONDS;
-        const expiresAt = Math.min(
-          Date.now() + ttlSeconds * 1000,
-          parentExpiryBound !== undefined ? parentExpiryBound * 1000 : Number.POSITIVE_INFINITY,
-        );
+        const expiresAt = Math.min(Date.now() + ttlSeconds * 1000, parentAuthority.deadline * 1000);
         const grant = delegationGrants.issue({
           agentDid,
           delegatorDid: parent.sub,
@@ -8147,6 +8395,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           receipt,
           lineage: ancestorDids,
           ...(agentDelegationToken ? { agentDelegationToken } : {}),
+          ...(parentExpiryBound !== undefined ? { parentExpiresAt: parentExpiryBound } : {}),
           expiresAt,
         });
         writeAuditEventIfSupported({
@@ -8222,6 +8471,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           grant: grantState,
           lineage: ancestorDids,
           credentialScopes: entry?.scopes ?? [],
+          ...(Number.isFinite(childCeiling) ? { notAfter: childCeiling } : {}),
         }),
         token_format_enforced: 'brokered',
         ...(requestedTokenFormat !== 'handle' ? { requested_token_format: requestedTokenFormat } : {}),
@@ -8266,7 +8516,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
    * role the Permission now names, with capabilities at least as wide and
    * ceilings at least as loose. A broader request, looser ceilings, a
    * stricter approver, an expired grant or a security event all mean
-   * asking again (Section 8.3).
+   * asking again (Section 8.3). With its expiry, which caps what is issued
+   * under it.
    */
   async function reusableConsent(input: {
     subject: string;
@@ -8276,11 +8527,16 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     constraints: DelegationConstraint[];
     appClientId: string;
     approver: Permission['approver'];
-  }): Promise<string | null> {
-    const now = new Date().toISOString();
+  }): Promise<{ id: string; expiresAt: string | null } | null> {
     for (const consent of await vault.findConsents({ subject: input.subject, agentDid: input.agentDid, service: input.service })) {
       if (consent.source !== 'ciba') continue;
-      if (consent.expiresAt && consent.expiresAt <= now) continue;
+      let expiresAt: string | null;
+      try {
+        expiresAt = applicableConsentExpiry(consent);
+      } catch {
+        continue;
+      }
+      if (deadlinePassed(authorityDeadline({ consentExpiresAt: expiresAt }).consent)) continue;
       const approved = consent.chainContext as { appClientId?: unknown; constraints?: unknown; approver?: unknown };
       if (approved.appClientId !== input.appClientId) continue;
       if (approved.approver !== 'subject' && approved.approver !== 'admin' && approved.approver !== 'both') continue;
@@ -8289,7 +8545,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       if (!approvedConstraints.ok || !constraintsSubsume(approvedConstraints.constraints, input.constraints).ok) continue;
       if (!capabilitiesSubsumed(consent.capabilities as CredDelegationDetail[], input.capabilities)) continue;
       if (await vault.getConsentRevocation(consent.id)) continue;
-      return consent.id;
+      return { id: consent.id, expiresAt };
     }
     return null;
   }
@@ -8545,9 +8801,13 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     }
     const delegationId = `del_${crypto.randomUUID().replace(/-/g, '')}`;
     const nowSeconds = Math.floor(Date.now() / 1000);
-    const deadline = scopedPermissionDeadline(nowSeconds, permission);
+    // The consent this approval records ends cibaConsentTtlSeconds from now;
+    // the token, its receipt and its record end no later.
+    const consentExpiresAt = new Date((nowSeconds + cibaConsentTtlSeconds) * 1000).toISOString();
+    const deadline = Math.min(scopedPermissionDeadline(nowSeconds, permission), authorityDeadline({ consentExpiresAt }).deadline);
     const expiresIn = Math.min(handleLifetimeSeconds(vaultEntry.entry.expiresAt), deadline - nowSeconds);
     if (expiresIn <= 0) {
+      // cibaConsentTtlSeconds is a positive integer, so only the Permission can end it this early.
       refuse('The Permission behind this approval has expired');
       return;
     }
@@ -8596,7 +8856,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       capabilities,
       source: 'ciba',
       approvedBy: [request.approvals.subject, request.approvals.admin].filter(Boolean).join(', '),
-      expiresAt: new Date(Date.now() + cibaConsentTtlSeconds * 1000).toISOString(),
+      expiresAt: consentExpiresAt,
       chainContext: {
         delegationId,
         chainDepth: 0,
@@ -8630,6 +8890,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       constraints,
       agentDid: request.agentDid,
       credentialScopes: vaultEntry.entry.scopes ?? [],
+      notAfter: deadline,
     }));
   }
 
@@ -8737,6 +8998,49 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
     res.json({ revoked_count: revoked.length, revoked_ids: revoked, cancelled_approvals: cancelled });
   });
 
+  /**
+   * Refuse a delegation grant that cannot be redeemed. One that expired
+   * moments ago is kept, unredeemable (see LAPSED_GRANT_RETENTION_MS), so
+   * that the agent it names can learn why it ended: a grant capped at its
+   * consent's deadline expires with it, and when that deadline has passed
+   * the refusal says the consent expired, not only that the grant did. That
+   * reason, and the end of the retained grant, are only for a caller that
+   * has proven what a redemption requires (`authenticated`: the actor token
+   * by the grant's agent, the bound user, and the DPoP proof where one is
+   * required); anyone else gets the generic refusal and leaves the grant as
+   * it was.
+   */
+  async function refuseUnredeemableGrant(res: Response, value: string, authenticated: (grant: PendingDelegationGrant) => boolean): Promise<void> {
+    const lapsed = delegationGrants.lapsed(value);
+    if (lapsed && authenticated(lapsed)) {
+      delegationGrants.discard(value);
+      const record = await vault.getDelegation(lapsed.delegationId);
+      const consent = await consentAuthority(record?.grant?.consentId);
+      if (deadlinePassed(authorityDeadline({ consentExpiresAt: consent.expiresAt }).consent)) {
+        res.status(400).json({ error: 'invalid_grant', error_description: GRANT_CONSENT_EXPIRED });
+        return;
+      }
+    }
+    res.status(400).json({ error: 'invalid_grant', error_description: 'The delegation grant is unknown, expired, or already redeemed' });
+  }
+
+  /**
+   * Whether the caller proves what redeeming `grant` requires, checked as
+   * the redemption checks it but without answering: the actor token signed
+   * by the grant's agent for this endpoint, the bound user, and a DPoP proof
+   * by the same key when one is required or presented.
+   */
+  function provesRedemption(req: Request, grant: PendingDelegationGrant, actorToken: string, boundUser: string | undefined): boolean {
+    const tokenEndpoint = `${publicBaseUri()}/api/v1/token`;
+    if (!verifyActorToken(actorToken, grant.agentDid, tokenEndpoint, actorTokenJtiSeen).ok) return false;
+    if (boundUser !== undefined && boundUser !== grant.userId) return false;
+    if (!config.requireExchangeDpop && req.headers.dpop === undefined) return true;
+    if (!dpopBindingFor(grant.agentDid)) return false;
+    const header = readDpopHeader(req.headers.dpop);
+    return header !== 'multiple'
+      && verifyRequestDpop(header, { agentDid: grant.agentDid, htm: 'POST', htu: tokenEndpoint, seenJti: dpopJtiSeen }).ok;
+  }
+
   app.post('/api/v1/token', subdelegateRateLimiter, requireAgentAuth, verifyWebBotAuth, async (req: Request, res: Response) => {
     const correlationId = crypto.randomUUID();
     try {
@@ -8780,7 +9084,8 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
       }
       const pending = delegationGrants.peek(body.subject_token);
       if (!pending) {
-        res.status(400).json({ error: 'invalid_grant', error_description: 'The delegation grant is unknown, expired, or already redeemed' });
+        const actorToken = body.actor_token;
+        await refuseUnredeemableGrant(res, body.subject_token, (lapsed) => provesRedemption(req, lapsed, actorToken, boundUser));
         return;
       }
       const tokenEndpoint = `${publicBaseUri()}/api/v1/token`;
@@ -8824,13 +9129,28 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
       }
       const grant = delegationGrants.redeem(body.subject_token);
       if (!grant) {
-        res.status(400).json({ error: 'invalid_grant', error_description: 'The delegation grant is unknown, expired, or already redeemed' });
+        // The grant expired after this caller proved its redemption above.
+        await refuseUnredeemableGrant(res, body.subject_token, (lapsed) => lapsed.agentDid === pending.agentDid);
         return;
       }
 
       const revokedBy = await delegationRevokedBy(grant.delegationId);
       if (revokedBy !== null) {
         res.status(401).json({ error: 'delegation_revoked', message: 'This delegation has been revoked', revoked_ancestor_id: revokedBy });
+        return;
+      }
+      // The child shares its consent with its parent, or carries the parent's
+      // deadline on its own record: a deadline reached between authorization
+      // and this exchange ends the grant.
+      const childRecord = await vault.getDelegation(grant.delegationId);
+      const consent = await consentAuthority(childRecord?.grant?.consentId);
+      const authority = authorityDeadline({
+        consentExpiresAt: consent.expiresAt,
+        ...(grant.parentExpiresAt !== undefined ? { parentExpiresAt: grant.parentExpiresAt } : {}),
+        grantExpiresAt: grant.expiresAt,
+      });
+      if (deadlinePassed(authority.consent)) {
+        res.status(400).json({ error: 'invalid_grant', error_description: GRANT_CONSENT_EXPIRED });
         return;
       }
 
@@ -8856,11 +9176,17 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
         return;
       }
       const entry = vaultEntry.entry;
-      const childRecord = await vault.getDelegation(grant.delegationId);
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      if (deadlinePassed(authority.consent, nowSeconds)) {
+        res.status(400).json({ error: 'invalid_grant', error_description: GRANT_CONSENT_EXPIRED });
+        return;
+      }
+      // The recorded child bounds it as before; the record itself is capped
+      // at the deadline, which also bounds the token.
       const recordedExpiresIn = childRecord?.expiresAt
         ? Math.floor((Date.parse(childRecord.expiresAt) - Date.now()) / 1000)
         : Number.POSITIVE_INFINITY;
-      const expiresIn = Math.min(handleLifetimeSeconds(entry.expiresAt), recordedExpiresIn);
+      const expiresIn = Math.min(handleLifetimeSeconds(entry.expiresAt), recordedExpiresIn, authority.deadline - nowSeconds);
       if (expiresIn <= 0) {
         res.status(400).json({ error: 'invalid_grant', error_description: 'The delegation behind this grant has expired' });
         return;
@@ -8904,6 +9230,7 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
           agentDid: grant.agentDid,
           credentialScopes: entry.scopes ?? [],
           ...(grant.agentDelegationToken ? { agentDelegationToken: grant.agentDelegationToken } : {}),
+          ...(Number.isFinite(authority.deadline) ? { notAfter: authority.deadline } : {}),
         }),
         issued_token_type: 'urn:ietf:params:oauth:token-type:access_token',
         token_format_enforced: 'brokered',

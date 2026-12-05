@@ -2,6 +2,35 @@
 
 ## [Unreleased]
 
+- Fix finite approval consents for deployments that set `cibaConsentTtlSeconds`
+  (`CRED_CIBA_CONSENT_TTL_SECONDS`, default one day). Nothing issued under a CIBA
+  approval now outlives its consent: the root token and receipt, a token issued
+  under the reused approval, a sub-delegated child and every later generation,
+  and a delegation grant and the token redeemed for it all end at the consent's
+  expiry. A token redeemed for a delegation grant under such a consent also ends
+  when the grant's own window does (`delegationGrantTtlSeconds`, default 60
+  seconds). From the consent's expiry on, sub-delegation answers `403
+  consent_expired`, grant redemption `invalid_grant` ("The consent behind this
+  grant has expired"), and brokered use at `/api/v1/use` and `/exercise` `401
+  consent_expired`, including for tokens issued before this fix.
+- A child delegated under such a consent gets its own consent record, which
+  carries the expiry and names its parent's consent; the child's `consent_id`
+  names that record. Revoking any consent up the chain, for example with
+  `POST /admin/consents/revoke` and the root agent's `agent_did`, ends every
+  descendant. Consents without an expiry, and consents recorded from a
+  Permission, behave as before: children keep their parent's `consent_id`.
+- Brokered use answers `consent_revoked` and `consent_expired` only once the
+  request carries the DPoP proof the token is bound to; without it the answer
+  is the DPoP refusal, or the generic `invalid_token` for an expired token.
+  Redemption names the consent only to the grant's own agent, proven as a
+  redemption requires.
+- A consent that cannot be read refuses (a server error, and nothing is issued
+  or sent upstream), and so does a consent record missing from SQLite, which
+  keeps every consent a token names. On the file backend, which keeps consent
+  records in memory, a token whose consent was lost on restart keeps its own
+  expiry, as before. A revoked consent whose record was purged still answers
+  as revoked.
+
 ## [2.3.0] - 2026-12-05
 
 npm and PyPI 2.3.0 align the SDK and integrations. Read the
