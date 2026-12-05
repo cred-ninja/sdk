@@ -31,7 +31,7 @@
     "test": "vitest run"
   },
   "devDependencies": {
-    "fast-check": "^4.10.2",
+    "fast-check": "^4.11.0",
     "typescript": "^5.3.3"
   },
   "publishConfig": {
