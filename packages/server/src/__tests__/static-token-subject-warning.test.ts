@@ -40,13 +40,23 @@ function config(overrides: Partial<ServerConfig>): ServerConfig {
 function startupWarnings(overrides: Partial<ServerConfig>): string[] {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.spyOn(console, 'log').mockImplementation(() => {});
+  warn.mockClear();
   createServer(config(overrides));
-  return warn.mock.calls.map((call) => String(call[0])).filter((line) => line.includes('static AGENT_TOKEN'));
+  return warn.mock.calls.map((call) => String(call[0])).filter((line) => line.includes('static AGENT_TOKEN') || line.includes('requireBoundAgentUser'));
 }
 
 describe('startup warning for one static agent token serving many users', () => {
   it('warns when a static token runs in multi-user mode', () => {
     expect(startupWarnings({ singleUserMode: false })).toHaveLength(1);
+  });
+
+  it('warns when subject binding is required without a verifier', () => {
+    expect(startupWarnings({ requireBoundAgentUser: true, singleUserMode: true }))
+      .toEqual([expect.stringContaining('Configure agentRequestVerifier')]);
+    expect(startupWarnings({
+      requireBoundAgentUser: true,
+      agentRequestVerifier: () => ({ ok: false, status: 401 }),
+    })).toEqual([]);
   });
 
   it('stays quiet for a single-user server and for a verifier that binds users', () => {
