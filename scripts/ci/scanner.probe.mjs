@@ -14,16 +14,26 @@ const run = (command, args, cwd, env = {}) => {
   assert.equal(typeof result.status, 'number');
   return result;
 };
-for (const [path, lineNumber] of [['packages/sdk-python/tests/test_dpop.py', 23], ['packages/sdk-python/tests/test_identity.py', 37]]) {
+for (const [path, name] of [
+  ['packages/sdk-python/tests/test_dpop.py', 'DELEGATION_TOKEN'],
+  ['packages/sdk-python/tests/test_identity.py', 'agent_did'],
+]) {
   test(`exact fixture exception at ${path} does not hide another value on the same line`, () => {
     const dir = mkdtempSync(join(tmpdir(), 'cred-scanner-'));
     try {
-      const original = readFileSync(join(root, path), 'utf8').split('\n')[lineNumber - 1];
+      const lines = readFileSync(join(root, path), 'utf8').split('\n');
+      const assignment = new RegExp(`^\\s*${name}\\s*=\\s*"[^"]+"\\s*$`);
+      const matching = lines.flatMap((line, index) => assignment.test(line) ? [index] : []);
+      assert.equal(matching.length, 1, `Expected exactly one ${name} fixture in ${path}`);
+      const [index] = matching;
+      const original = lines[index].trimEnd();
       mkdirSync(dirname(join(dir, path)), { recursive: true });
       copyFileSync(join(configRoot, '.gitleaks.toml'), join(dir, '.gitleaks.toml'));
       if (existsSync(join(configRoot, '.gitleaksignore'))) copyFileSync(join(configRoot, '.gitleaksignore'), join(dir, '.gitleaksignore'));
-      for (const [line, status] of [[original, 0], [original.replace(/([A-Za-z0-9]{8})"$/, (s) => s.slice(0, 8).split('').reverse().join('') + '"'), 1]]) {
-        writeFileSync(join(dir, path), '\n'.repeat(lineNumber - 1) + line + '\n');
+      const changed = original.replace(/([A-Za-z0-9]{8})"$/, (s) => s.slice(0, 8).split('').reverse().join('') + '"');
+      assert.notEqual(changed, original, `Expected a changed ${name} fixture in ${path}`);
+      for (const [line, status] of [[original, 0], [changed, 1]]) {
+        writeFileSync(join(dir, path), '\n'.repeat(index) + line + '\n');
         const scan = run(binary, ['dir', '.', '--redact=100', '--no-banner'], dir);
         assert.equal(scan.status, status, `Unexpected scanner result at ${path}; values withheld; ${scan.stderr}`);
       }
