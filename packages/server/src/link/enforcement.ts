@@ -43,7 +43,7 @@ import type { RequestAgentPrincipal } from '../config.js';
 import { resolveTofuPrincipal, toTofuPrincipalId } from '../tofu-bridge.js';
 import type { LinkContext } from './core.js';
 import { mintAgentReauthUrl } from './core.js';
-import { NON_EXPIRING_LINK_PROVIDERS } from './providers.js';
+import { LINK_RAW_TOKEN_EXCLUDED_PROVIDERS } from './providers.js';
 import { newId, nowIso, requestId, sendLinkError } from './util.js';
 
 /** The fixed agent id of the static-bearer deployment. */
@@ -365,7 +365,7 @@ export async function handleLinkDelegate(deps: LinkDelegateHandlerDeps, req: Req
   if (format === 'raw') {
     const client = await ctx.store.getClient(connection.client_id);
     const refreshable = ctx.providers.supportsRefresh(connection.provider)
-      && !NON_EXPIRING_LINK_PROVIDERS.has(connection.provider)
+      && !LINK_RAW_TOKEN_EXCLUDED_PROVIDERS.has(connection.provider)
       && typeof loaded.tokens.expires_at === 'string';
     if (!client || !client.allow_raw_tokens || !refreshable) {
       sendLinkError(req, res, 400, 'invalid_request', { message: 'raw tokens are not available for this connection' });

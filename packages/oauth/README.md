@@ -144,10 +144,10 @@ const client = new OAuthClient({
 ```
 
 **Quirks handled:**
-- Token exchange uses `Authorization: Basic base64(clientId:clientSecret)`. client_secret is NOT in the body
-- Notion-Version header sent automatically
-- Tokens don't expire → `refreshToken()` throws
-- No revocation endpoint → `revokeToken()` is a no-op
+- Token exchange and refresh send Basic authentication and the Notion-Version header with a JSON grant request.
+- Keep the refresh token when the exchange supplies one. `refreshToken()` returns the replacement access token and any rotated refresh token. Save the replacement pair for subsequent requests.
+- Access-token expiry stays unknown when Notion omits it.
+- The adapter treats `revokeToken()` as a no-op for Notion.
 - No PKCE support
 
 ---
