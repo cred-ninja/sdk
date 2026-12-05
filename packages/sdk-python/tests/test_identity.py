@@ -2,6 +2,7 @@
 
 import base64
 import json
+import time
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -45,7 +46,18 @@ class TestVerifyDelegationReceipt:
         receipt = f"{header}.{payload}.sig"
         assert verify_delegation_receipt(receipt, expected_did=self.agent_did) is False
 
-    def test_returns_true_for_valid_signature(self):
+    @pytest.mark.parametrize("config,valid", [
+        pytest.param({}, True, id="default"),
+        pytest.param({"accepted_algs": ["EdDSA"]}, True, id="explicit EdDSA"),
+        pytest.param({"accepted_algs": []}, False, id="empty"),
+        pytest.param({"accepted_algs": ["ES256"]}, False, id="unsupported"),
+        pytest.param({"accepted_algs": ["EdDSA", "ES256"]}, False, id="mixed"),
+        pytest.param({"accepted_algs": ["EdDSA", "EdDSA"]}, False, id="duplicate"),
+        pytest.param({"accepted_algs": [0]}, False, id="non-string entry"),
+        pytest.param({"accepted_algs": "EdDSA"}, False, id="bare string"),
+        pytest.param({"accepted_algs": None}, False, id="null"),
+    ])
+    def test_verifies_signed_receipt_with_algorithm_configuration(self, config, valid):
         private_key = Ed25519PrivateKey.generate()
         public_key = private_key.public_key()
         public_key_hex = public_key.public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
@@ -54,7 +66,7 @@ class TestVerifyDelegationReceipt:
         payload = _b64url_json({
             "iss": "did:web:cred.ninja",
             "sub": self.agent_did,
-            "iat": 1234567890,
+            "iat": int(time.time()),
             "service": "google",
             "scopes": ["calendar.read"],
             "userId": "user_hash_123",
@@ -67,7 +79,8 @@ class TestVerifyDelegationReceipt:
             receipt,
             expected_did=self.agent_did,
             cred_public_key=public_key_hex,
-        ) is True
+            **config,
+        ) is valid
 
     def test_draft02_layout_reads_the_agent_from_act_sub(self):
         private_key = Ed25519PrivateKey.generate()

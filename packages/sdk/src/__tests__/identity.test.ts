@@ -216,7 +216,17 @@ describe('verifyDelegationReceipt()', () => {
     expect(result).toBe(false);
   });
 
-  it('valid JWS with correct structure returns true when signature matches', async () => {
+  it.each([
+    { name: 'default', config: {}, valid: true },
+    { name: 'explicit EdDSA', config: { acceptedAlgs: ['EdDSA'] }, valid: true },
+    { name: 'empty', config: { acceptedAlgs: [] }, valid: false },
+    { name: 'unsupported', config: { acceptedAlgs: ['ES256'] }, valid: false },
+    { name: 'mixed', config: { acceptedAlgs: ['EdDSA', 'ES256'] }, valid: false },
+    { name: 'duplicate', config: { acceptedAlgs: ['EdDSA', 'EdDSA'] }, valid: false },
+    { name: 'non-string entry', config: { acceptedAlgs: [0] }, valid: false },
+    { name: 'bare string', config: { acceptedAlgs: 'EdDSA' }, valid: false },
+    { name: 'null', config: { acceptedAlgs: null }, valid: false },
+  ])('verifies a signed receipt with the $name algorithm configuration', async ({ config, valid }) => {
     const { publicKey, privateKey } = await generateKeyPairAsync('ed25519');
 
     const spki = publicKey.export({ type: 'spki', format: 'der' });
@@ -240,11 +250,13 @@ describe('verifyDelegationReceipt()', () => {
 
     const receipt = `${header}.${payload}.${signatureB64}`;
 
+    // @ts-expect-error Some cases exercise invalid configurations from untyped callers.
     const result = await verifyDelegationReceipt(receipt, {
       expectedDid: agentDid,
       credPublicKey: credPublicKeyHex,
+      ...config,
     });
-    expect(result).toBe(true);
+    expect(result).toBe(valid);
   });
 
   it('verifies a draft-02 receipt by act.sub, with the principal in sub', async () => {
