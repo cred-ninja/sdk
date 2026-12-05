@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  merge_group:
+    types: [checks_requested]
   schedule:
     - cron: '17 8 * * 1'
 
@@ -39,20 +41,22 @@ jobs:
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           languages: ${{ matrix.language }}
+          build-mode: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'none' || '' }}
 
+      # Keep repository build scripts out of the SARIF upload job for PR and queue refs.
       - name: Setup Node
-        if: matrix.language == 'javascript-typescript'
+        if: matrix.language == 'javascript-typescript' && (github.event_name == 'push' || github.event_name == 'schedule')
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '26'
           cache: npm
 
       - name: Install Node dependencies
-        if: matrix.language == 'javascript-typescript'
+        if: matrix.language == 'javascript-typescript' && (github.event_name == 'push' || github.event_name == 'schedule')
         run: npm ci
 
       - name: Build Node workspaces
-        if: matrix.language == 'javascript-typescript'
+        if: matrix.language == 'javascript-typescript' && (github.event_name == 'push' || github.event_name == 'schedule')
         run: |
           npm run build --workspace=packages/protocol
           npm run build --workspace=packages/attenuation
@@ -73,3 +77,5 @@ jobs:
 
       - name: Analyze
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        with:
+          upload: always

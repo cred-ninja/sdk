@@ -4,10 +4,18 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      github-actions-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
   - package-ecosystem: npm
     directory: /
     schedule:
       interval: weekly
+    groups:
+      npm-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
   - package-ecosystem: pip
     directories:
       - /packages/sdk-python
@@ -18,3 +26,7 @@ updates:
       - /packages/integrations/semantic-kernel
     schedule:
       interval: weekly
+    groups:
+      pip-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]

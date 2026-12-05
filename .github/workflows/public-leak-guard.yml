@@ -6,6 +6,8 @@ on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, edited]
+  merge_group:
+    types: [checks_requested]
 
 concurrency:
   group: leak-guard-${{ github.ref }}
