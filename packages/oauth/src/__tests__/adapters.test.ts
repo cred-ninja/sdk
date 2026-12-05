@@ -191,13 +191,6 @@ describe('NotionAdapter', () => {
     vi.unstubAllGlobals();
   });
 
-  it('throws on refreshAccessToken', async () => {
-    const adapter = new NotionAdapter();
-    await expect(adapter.refreshAccessToken({
-      refreshToken: 'tok', clientId: 'cid', clientSecret: 'sec',
-    })).rejects.toThrow('Notion tokens do not expire');
-  });
-
   it('revokeToken is a no-op (returns undefined)', async () => {
     const adapter = new NotionAdapter();
     await expect(adapter.revokeToken({ token: 'tok', clientId: 'cid', clientSecret: 'sec' })).resolves.toBeUndefined();
@@ -207,11 +200,11 @@ describe('NotionAdapter', () => {
     expect(new NotionAdapter().supportsPkce).toBe(false);
   });
 
-  it('does not return refresh_token in token response', async () => {
-    vi.stubGlobal('fetch', mockFetch({ access_token: 'tok', token_type: 'Bearer', refresh_token: 'ignored' }));
+  it.each([undefined, null])('preserves a token response with refresh_token %s', async (refreshToken) => {
+    vi.stubGlobal('fetch', mockFetch({ access_token: 'tok', token_type: 'Bearer', refresh_token: refreshToken }));
     const adapter = new NotionAdapter();
     const tokens = await adapter.exchangeCodeForTokens({ ...BASE_PARAMS, code: 'code' });
-    expect(tokens.refresh_token).toBeUndefined();
+    expect(tokens).toEqual({ access_token: 'tok', token_type: 'Bearer' });
     vi.unstubAllGlobals();
   });
 });

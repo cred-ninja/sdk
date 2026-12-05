@@ -45,10 +45,10 @@ export const LINEAR_GRAPHQL_URL = 'https://api.linear.app/graphql';
 export const HUBSPOT_TOKEN_INFO_URL = 'https://api.hubapi.com/oauth/v1/access-tokens/';
 
 /**
- * Providers whose tokens never expire in Phase 1 (Slack bot tokens, Notion
- * tokens, GitHub OAuth App tokens). Raw issuance is never allowed for them.
+ * Providers whose Link connections are brokered only. A Notion refresh can
+ * rotate the token pair without supplying an access-token expiry.
  */
-export const NON_EXPIRING_LINK_PROVIDERS: ReadonlySet<LinkProviderSlug> = new Set(['slack', 'notion', 'github']);
+export const LINK_RAW_TOKEN_EXCLUDED_PROVIDERS: ReadonlySet<LinkProviderSlug> = new Set(['slack', 'notion', 'github']);
 
 /** OAuth `error` codes on refresh that mean the grant is gone (decision 7). */
 const REAUTH_OAUTH_ERRORS = new Set(['invalid_grant', 'bad_refresh_token']);

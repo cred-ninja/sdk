@@ -101,9 +101,16 @@ describe('OAuthClient', () => {
       expect(result.access_token).toBe('new-access');
     });
 
-    it('throws for adapters that do not support refresh (Notion)', async () => {
+    it('propagates Notion refresh status and error code without provider prose', async () => {
+      vi.stubGlobal('fetch', mockFetch({ code: 'invalid_grant', message: 'fixture secret-bearing provider detail' }, 400));
       const client = makeClient(new NotionAdapter());
-      await expect(client.refreshToken('tok')).rejects.toThrow('cannot be refreshed');
+      await expect(client.refreshToken('fixture-refresh')).rejects.toMatchObject({
+        name: 'OAuthTokenError',
+        status: 400,
+        error: 'invalid_grant',
+        operation: 'refresh',
+        message: 'Notion token refresh failed: 400',
+      });
     });
   });
 
@@ -114,7 +121,7 @@ describe('OAuthClient', () => {
       await expect(client.revokeToken('access-tok')).resolves.toBeUndefined();
     });
 
-    it('no-op for Notion (no revocation endpoint)', async () => {
+    it('uses the Notion adapter\'s revocation no-op', async () => {
       const client = makeClient(new NotionAdapter());
       await expect(client.revokeToken('tok')).resolves.toBeUndefined();
     });
