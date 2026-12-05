@@ -46,7 +46,7 @@ jobs:
       # Keep repository build scripts out of the SARIF upload job for PR and queue refs.
       - name: Setup Node
         if: matrix.language == 'javascript-typescript' && (github.event_name == 'push' || github.event_name == 'schedule')
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
           cache: npm
