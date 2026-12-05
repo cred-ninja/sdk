@@ -2,13 +2,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-const matrix = new URL('../../docs/conformance/http-02-matrix.md', import.meta.url);
-const markdown = readFileSync(matrix, 'utf8');
+const matrixNames = ['http-02-matrix.md', 'http-03-matrix.md'];
 const baselineLink = /Source and test definitions inspected at SDK commit \[`[0-9a-f]+`\]\(https:\/\/github\.com\/cred-ninja\/sdk\/tree\/([0-9a-f]{40})\)/;
 const sourceLinks = /\[([^\]\n]+)\]\((?:https:\/\/github\.com\/cred-ninja\/sdk\/blob\/([^/]+)\/|\.\.\/\.\.\/)(packages\/[^#\s)]+)(?:#([^\s)]+))?(?: "([^"]*)")?\)/g;
 const testDeclaration = /^\s*(?:it|test)(?:\.[\w]+)?\(\s*(['"`])((?:\\.|(?!\1).)+)\1\s*,/gm;
 
-test('HTTP conformance source links point to the named evidence', () => {
+function checkSourceLinks(matrix, markdown) {
   const baseline = baselineLink.exec(markdown)?.[1];
   assert.ok(baseline, 'Missing SDK evidence baseline');
   const links = [...markdown.matchAll(sourceLinks)];
@@ -35,9 +34,9 @@ test('HTTP conformance source links point to the named evidence', () => {
       }
     }
   }
-});
+}
 
-test('the matrix names registered SDK routes', () => {
+function checkRegisteredRoutes(markdown) {
   const source = readFileSync(new URL('../../packages/server/src/server.ts', import.meta.url), 'utf8');
   const registered = new Set();
   const registrations = /^\s*app\.(get|post|delete)\(\s*(\[[^\]]+\]|'[^']+'|\/\^(?:\\\/|[a-z0-9-])+\$\/)\s*,/gm;
@@ -55,12 +54,25 @@ test('the matrix names registered SDK routes', () => {
   for (const [, route] of routes) {
     assert.ok(registered.has(route), `The SDK does not register ${route}`);
   }
-});
+}
 
-test('each incomplete HTTP requirement links to an issue', () => {
-  const rows = [...markdown.matchAll(/^\| (.+?) \| (?:Partial|Gap|Optional) \| (.+) \|$/gm)];
-  assert.ok(rows.length > 0, 'Missing incomplete HTTP requirements in the matrix');
-  for (const [, requirement, evidence] of rows) {
-    assert.match(evidence, /\]\(https:\/\/github\.com\/cred-ninja\/sdk\/issues\/\d+\)/, requirement);
+for (const name of matrixNames) {
+  const matrix = new URL(`../../docs/conformance/${name}`, import.meta.url);
+  const markdown = readFileSync(matrix, 'utf8');
+  test(`${name} source links point to the named evidence`, () => {
+    checkSourceLinks(matrix, markdown);
+  });
+  test(`${name} names registered SDK routes`, () => {
+    checkRegisteredRoutes(markdown);
+  });
+
+  if (name === 'http-02-matrix.md') {
+    test(`${name} links each incomplete HTTP requirement to an issue`, () => {
+      const rows = [...markdown.matchAll(/^\| (.+?) \| (?:Partial|Gap|Optional) \| (.+) \|$/gm)];
+      assert.ok(rows.length > 0, 'Missing incomplete HTTP requirements in the matrix');
+      for (const [, requirement, evidence] of rows) {
+        assert.match(evidence, /\]\(https:\/\/github\.com\/cred-ninja\/sdk\/issues\/\d+\)/, requirement);
+      }
+    });
   }
-});
+}
