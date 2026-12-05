@@ -724,7 +724,7 @@ Permission at each hop. An in-place scope reduction applies to existing
 authority. Replacing any recorded row requires a fresh delegation. The server
 refuses an ordinary handle or parent receipt if any hop lacks a complete
 record of its issuing Permission IDs. Follow the
-[upgrade checklist](../../docs/releases/npm-2.2.0.md#reissue-strict-subject-scoped-delegations)
+[upgrade checklist](#reissue-strict-subject-scoped-delegations)
 to reissue the affected root and child delegations. A missing, expired or
 denied row never triggers an unscoped retry in the subject profile.
 Subject `ttlOverride` is a positive whole number of seconds. A raw provider
@@ -738,6 +738,36 @@ existing unscoped row IDs and limits, and the server still uses them in
 compatibility mode. In the subject profile unscoped ordinary rows are read-only.
 Back up the SQLite vault before upgrading. For a binary rollback, restore the
 pre-migration backup because older binaries expect the previous unique key.
+
+#### Reissue strict subject-scoped delegations
+
+With `requireSubjectScopedPermissions: true`, an ordinary handle or receipt
+requires the recorded IDs of every authorizing Permission at each hop. This
+applies to older unscoped delegations and earlier strict delegations that
+recorded a single Permission ID without the complete set. Even a recently
+issued child needs reissue if one of its ancestors lacks that record. The
+server refuses exercise with `403 scope_insufficient` and subdelegation with
+`403 permission_required`. Both responses instruct the caller to reissue.
+An in-flight exchange grant with incomplete lineage returns `400 invalid_grant`.
+
+1. Back up the SQLite vault. Check that the user-bound verifier supplies each
+   canonical subject, and provision the required subject-scoped Permission rows
+   for the intended root agents and recipients.
+2. Restart with the upgraded server and the strict profile enabled. For each
+   affected root, have its agent request a fresh handle and receipt using
+   `POST /api/v1/delegate` with its normal authentication and proof. If the
+   Permission requires approval, start a fresh request at `POST /bc-authorize`,
+   obtain approval, and redeem it at `POST /api/v1/token`.
+3. Recreate child delegations in order from the new parent receipts using
+   `POST /api/v1/subdelegate`. If the workflow uses exchange grants, request a
+   fresh grant and have the recipient redeem it at `POST /api/v1/token`.
+   Pending approvals and unredeemed exchange grants are process-local and
+   need to be recreated after a restart.
+4. Replace the affected handles and receipts in clients and queued jobs before
+   resuming those workflows.
+
+Deployments using ordinary compatibility mode and Cred Link clients continue
+to use their existing Permission policies.
 
 ### Starting a connection
 

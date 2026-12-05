@@ -109,39 +109,6 @@ Configure it only when you mean to: it is documented in `packages/server/README.
 10. With `webBotAuthMode: 'require'` and `externalIdentity`
     configured, an HTTP-signature workload is always refused (the server warns about the
     combination at startup).
-11. If the server uses or will enable strict subject-scoped Permissions, follow the
-    [delegation reissue steps](#reissue-strict-subject-scoped-delegations).
-
-### Reissue strict subject-scoped delegations
-
-With `requireSubjectScopedPermissions: true`, an ordinary handle or receipt
-requires the recorded IDs of every authorizing Permission at each hop. This
-applies to older unscoped delegations and earlier strict delegations that
-recorded a single Permission ID without the complete set. Even a recently
-issued child needs reissue if one of its ancestors lacks that record. The
-server refuses exercise with `403 scope_insufficient` and subdelegation with
-`403 permission_required`. Both responses instruct the caller to reissue.
-An in-flight exchange grant with incomplete lineage returns `400 invalid_grant`.
-
-1. Back up the SQLite vault. Check that the user-bound verifier supplies each
-   canonical subject, and provision the required subject-scoped Permission rows
-   for the intended root agents and recipients. See
-   [Subject-scoped Permissions](../../packages/server/README.md#subject-scoped-permissions).
-2. Restart with the upgraded server and the strict profile enabled. For each
-   affected root, have its agent request a fresh handle and receipt using
-   `POST /api/v1/delegate` with its normal authentication and proof. If the
-   Permission requires approval, start a fresh request at `POST /bc-authorize`,
-   obtain approval, and redeem it at `POST /api/v1/token`.
-3. Recreate child delegations in order from the new parent receipts using
-   `POST /api/v1/subdelegate`. If the workflow uses exchange grants, request a
-   fresh grant and have the recipient redeem it at `POST /api/v1/token`.
-   Pending approvals and unredeemed exchange grants are process-local and
-   need to be recreated after a restart.
-4. Replace the affected handles and receipts in clients and queued jobs before
-   resuming those workflows.
-
-Deployments using ordinary compatibility mode and Cred Link clients continue
-to use their existing Permission policies.
 
 ## Kept from 2.1.0
 
