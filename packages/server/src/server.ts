@@ -5779,7 +5779,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       if (!cached) {
         const record = await vault.getDelegation(delegationId);
         if (record?.grant && record.agentDid) {
-          if (!tokenBinding || tokenBinding.agentDid !== record.agentDid || tokenBinding.jkt !== record.grant.jkt
+          if (tokenBinding.agentDid !== record.agentDid || tokenBinding.jkt !== record.grant.jkt
             || (record.service === XAA_SERVICE && tokenBinding.credentialHandle !== record.grant.credentialHandle)) {
             refuseDelegationToken(res, 'The Delegation Token does not match its delegation');
             return;
