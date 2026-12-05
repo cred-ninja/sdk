@@ -21,7 +21,7 @@ import {
 import { createDpopProof } from '@credninja/sdk';
 import { createServer } from '../server.js';
 import type { ServerConfig } from '../config.js';
-import { newAgent, delegateAs, exerciseAs, type AgentIdentity } from './token-helpers.js';
+import { newAgent, newP256DpopAgent, delegateAs, exerciseAs, type AgentIdentity } from './token-helpers.js';
 
 const TEST_TOKEN = `cred_at_${crypto.randomBytes(32).toString('hex')}`;
 const TEST_ADMIN_TOKEN = `cred_admin_${crypto.randomBytes(32).toString('hex')}`;
@@ -98,7 +98,7 @@ const ROOT = await newAgent();
 const CHILD = await newAgent();
 const SIBLING = await newAgent();
 
-async function setup(overrides?: Partial<ServerConfig>) {
+async function setup(overrides?: Partial<ServerConfig>, recipients: Pick<Agent, 'did'>[] = [CHILD, SIBLING]) {
   const { app, vault } = createServer(makeTestConfig(overrides));
   await vault.init();
   await vault.store({
@@ -109,7 +109,7 @@ async function setup(overrides?: Partial<ServerConfig>) {
     scopes: ['openid', 'email', 'profile'],
   });
   await vault.clearAgentRevocations([ROOT.did], 'google');
-  for (const agent of [CHILD, SIBLING]) {
+  for (const agent of recipients) {
     await vault.createPermission!({
       agentId: agent.did,
       connectionId: 'google',
@@ -127,7 +127,7 @@ function delegateRoot(app: Parameters<typeof request>[0], body: Record<string, u
   return delegateAs(app, ROOT, { service: 'google', user_id: 'alice', scopes: ['openid', 'email'], ...body }, { bearer: TEST_TOKEN, base: BASE });
 }
 
-function subdelegate(app: Parameters<typeof request>[0], parentReceipt: string, agent: Agent, body: Record<string, unknown> = {}, delegator: Agent = ROOT) {
+function subdelegate(app: Parameters<typeof request>[0], parentReceipt: string, agent: Pick<Agent, 'did'>, body: Record<string, unknown> = {}, delegator: Agent = ROOT) {
   return request(app).post('/api/v1/subdelegate').set('Authorization', `Bearer ${TEST_TOKEN}`).send({
     parent_receipt: parentReceipt,
     actor_token: actorToken(delegator, { aud: `${BASE}/api/v1/subdelegate` }),
@@ -480,11 +480,12 @@ describe('child exercise ceilings', () => {
 });
 
 describe('Sub-Delegation Exchange', () => {
-  async function grantFor(agent: Agent, overrides?: Partial<ServerConfig>) {
-    const { app, vault } = await setup(overrides);
+  async function grantFor(agent: Pick<Agent, 'did'>, overrides?: Partial<ServerConfig>) {
+    const { app, vault } = await setup(overrides, [agent, SIBLING]);
     const root = await delegateRoot(app);
+    expect(root.status).toBe(200);
     const res = await subdelegate(app, root.body.receipt, agent, { exchange: 'grant' });
-    expect(res.status).toBe(200);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
     return { app, vault, res };
   }
 
@@ -524,6 +525,26 @@ describe('Sub-Delegation Exchange', () => {
     const wrongDid = await exchange(app, res.body.delegation_grant, actorToken(SIBLING));
     expect(wrongDid.status).toBe(401);
     expect((await exchange(app, res.body.delegation_grant, actorToken(CHILD))).status).toBe(200);
+  });
+
+  it('refuses a supplied proof from the excluded algorithm before redeeming the grant and still accepts an actor assertion using it', async () => {
+    const child = newP256DpopAgent();
+    const { app, res } = await grantFor(child, { dpopAcceptedAlgs: ['EdDSA'] });
+    const grant: string = res.body.delegation_grant;
+    const endpoint = `${BASE}/api/v1/token`;
+    const assertion = () => {
+      const now = Math.floor(Date.now() / 1000);
+      return signCompactJws({ iss: child.did, sub: child.did, aud: endpoint, iat: now, exp: now + 120, jti: crypto.randomUUID() }, {
+        alg: 'ES256',
+        kid: child.did,
+        sign: (input) => crypto.sign('sha256', input, { key: child.privateKey, dsaEncoding: 'ieee-p1363' }),
+      });
+    };
+    const refused = await exchange(app, grant, assertion(), child.proof('POST', endpoint));
+    expect(refused.status).toBe(401);
+    expect(refused.body.error).toBe('invalid_dpop_proof');
+    expect(refused.headers['www-authenticate']).toBe('DPoP error="invalid_dpop_proof", algs="EdDSA"');
+    expect((await exchange(app, grant, assertion(), null)).status).toBe(200);
   });
 
   it.each([

@@ -87,7 +87,7 @@ import { auditOriginAndRoute, createRefusalAggregator } from './audit-route.js';
 import { capabilitiesSubsumed, inheritCapabilityExpirations, matchedPageParam, matchingCapabilityDeadline, resolveOperationExercise, validateCapabilities } from './capabilities.js';
 import { ITEM_KEYS, REQUEST_METERS, RESPONSE_METERS, countItems, destinationWithinPrefix, meterSide } from './metering.js';
 import { ApprovalCapacityError, ApprovalStore, CIBA_GRANT_TYPE, createExternalCibaClient, type ApprovalRequest } from './ciba.js';
-import { DPOP_ACCEPTED_ALGS, dpopBindingFor, dpopRequestHash, readDpopHeader, verifyDpopProof } from './dpop.js';
+import { dpopBindingFor, dpopRequestHash, parseDpopAcceptedAlgs, readDpopHeader, verifyDpopProof } from './dpop.js';
 import { createUseDpopNonce } from './dpop-nonce.js';
 import { IdentityRefusal, mappedAgentDid, type ExternalIdentityKind, type IdentityRequest, type VerifiedExternalIdentity } from './identity/types.js';
 import { signWimseResponse, WIMSE_PROBLEM_TYPES, WIMSE_SIGNATURE_TAG } from './identity/http-signature.js';
@@ -379,6 +379,11 @@ export function createServer(config: ServerConfig) {
     if (config.allowAgentsWithoutPermission === true || config.allowRedelegationAfterRevocation === true) {
       throw new Error('requireSubjectScopedPermissions conflicts with the Permission and revocation opt-outs');
     }
+  }
+  const dpopAcceptedAlgs = parseDpopAcceptedAlgs(config.dpopAcceptedAlgs, 'dpopAcceptedAlgs');
+  const dpopAlgsChallenge = dpopAcceptedAlgs.join(' ');
+  function verifyRequestDpop(proof: unknown, options: Omit<Parameters<typeof verifyDpopProof>[1], 'acceptedAlgs'>) {
+    return verifyDpopProof(proof, { ...options, acceptedAlgs: dpopAcceptedAlgs });
   }
   assertLinkConfig(config);
   const externalIdentity = config.externalIdentity;
@@ -1304,7 +1309,7 @@ export function createServer(config: ServerConfig) {
       const proof = readDpopHeader(req.headers.dpop);
       const checked = proof === 'multiple'
         ? { ok: false as const, message: 'multiple DPoP headers' }
-        : verifyDpopProof(proof, { agentDid, htm: request.method, htu: targetUri, seenJti: externalDpopJtiSeen });
+        : verifyRequestDpop(proof, { agentDid, htm: request.method, htu: targetUri, seenJti: externalDpopJtiSeen });
       if (!checked.ok) return refuseExternalIdentity(req, res, identity.kind, 'dpop_required', checked.message, identity.subject, identity.proof);
     }
     const named = req.body?.agent_did;
@@ -3882,7 +3887,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     if (path === '/api/v1/delegate' && tokenFormatFromBody(req) === 'raw') return undefined;
     const header = readDpopHeader(req.headers.dpop);
     if (header === 'multiple') return undefined;
-    const result = verifyDpopProof(header, {
+    const result = verifyRequestDpop(header, {
       agentDid,
       htm: 'POST',
       htu: `${publicBaseUri()}${path}`,
@@ -4212,7 +4217,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     message: string,
   ): void {
     if (status === 401) {
-      res.set('WWW-Authenticate', `DPoP error="${error === 'agent_key_required' ? 'invalid_request' : error}", algs="${DPOP_ACCEPTED_ALGS.join(' ')}"`);
+      res.set('WWW-Authenticate', `DPoP error="${error === 'agent_key_required' ? 'invalid_request' : error}", algs="${dpopAlgsChallenge}"`);
     }
     res.status(status).json({ error, message });
   }
@@ -4239,7 +4244,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     const header = readDpopHeader(req.headers.dpop);
     const result = header === 'multiple'
       ? { ok: false as const, message: 'exactly one DPoP header is allowed' }
-      : verifyDpopProof(header, {
+      : verifyRequestDpop(header, {
         agentDid: input.agentDid,
         htm: 'POST',
         htu: `${publicBaseUri()}${input.path}`,
@@ -5494,8 +5499,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
 
   function refuseDelegationToken(res: Response, message: string, absent = false): void {
     res.set('WWW-Authenticate', absent
-      ? `DPoP algs="${DPOP_ACCEPTED_ALGS.join(' ')}"`
-      : `DPoP error="invalid_token", algs="${DPOP_ACCEPTED_ALGS.join(' ')}"`);
+      ? `DPoP algs="${dpopAlgsChallenge}"`
+      : `DPoP error="invalid_token", algs="${dpopAlgsChallenge}"`);
     res.status(401).json({ error: 'invalid_token', message });
   }
 

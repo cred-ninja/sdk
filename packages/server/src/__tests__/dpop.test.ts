@@ -18,6 +18,7 @@ import { createServer } from '../server.js';
 import { loadConfig } from '../config.js';
 import { dpopAth, normalizeHtu, verifyDpopProof } from '../dpop.js';
 import type { ServerConfig } from '../config.js';
+import { newP256DpopAgent } from './token-helpers.js';
 
 const TEST_TOKEN = `cred_at_${crypto.randomBytes(32).toString('hex')}`;
 const TEST_ADMIN_TOKEN = `cred_admin_${crypto.randomBytes(32).toString('hex')}`;
@@ -164,6 +165,61 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   for (const dir of tmpDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe('DPoP algorithm policy', () => {
+  it('validates the hosted setting and keeps absent configuration optional', () => {
+    vi.stubEnv('VAULT_PASSPHRASE', 'test-passphrase-not-for-production');
+    vi.stubEnv('AGENT_TOKEN', TEST_TOKEN);
+    vi.stubEnv('ADMIN_TOKEN', TEST_ADMIN_TOKEN);
+    vi.stubEnv('CRED_DPOP_ACCEPTED_ALGS', undefined);
+    expect(loadConfig().dpopAcceptedAlgs).toBeUndefined();
+    vi.stubEnv('CRED_DPOP_ACCEPTED_ALGS', 'ES256');
+    expect(loadConfig().dpopAcceptedAlgs).toEqual(['ES256']);
+    vi.stubEnv('CRED_DPOP_ACCEPTED_ALGS', ' ES256, EdDSA ');
+    expect(loadConfig().dpopAcceptedAlgs).toEqual(['EdDSA', 'ES256']);
+    for (const invalid of ['', ' ', 'EdDSA,', ',ES256', 'EdDSA,,ES256', 'eddsa', 'EdDSA,EdDSA', 'EdDSA,RS256']) {
+      vi.stubEnv('CRED_DPOP_ACCEPTED_ALGS', invalid);
+      expect(() => loadConfig()).toThrow('CRED_DPOP_ACCEPTED_ALGS');
+    }
+  });
+
+  it('rejects invalid programmatic settings at construction', () => {
+    for (const invalid of [[], ['EdDSA', 'EdDSA'], ['RS256'], ['EdDSA', 'RS256'], 'EdDSA', null, [undefined]]) {
+      const config = makeConfig();
+      Object.assign(config, { dpopAcceptedAlgs: invalid });
+      expect(() => createServer(config)).toThrow('dpopAcceptedAlgs');
+    }
+  });
+
+  it('uses a startup snapshot for each instance and preserves the default challenge order', async () => {
+    const ed = await generateAgentIdentity();
+    const ec = newP256DpopAgent();
+    const url = `${BASE}/api/v1/delegate`;
+    const requestEd = (app: App) => delegate(app, ed.did, createDpopProof(ed, 'POST', url));
+    const requestEc = (app: App) => delegate(app, ec.did, ec.proof('POST', url));
+    const configured: NonNullable<ServerConfig['dpopAcceptedAlgs']>[number][] = ['ES256'];
+    const edOnly = await setup({ dpopAcceptedAlgs: ['EdDSA'] });
+    const ecOnly = await setup({ dpopAcceptedAlgs: configured });
+    const defaults = await setup();
+    const both = await setup({ dpopAcceptedAlgs: ['ES256', 'EdDSA'] });
+    configured.splice(0, 1, 'EdDSA');
+
+    expect((await requestEd(edOnly.app)).status).toBe(200);
+    expect((await requestEc(ecOnly.app)).status).toBe(200);
+    expect((await requestEd(defaults.app)).status).toBe(200);
+    expect((await requestEc(defaults.app)).status).toBe(200);
+    for (const [res, algs] of [
+      [await requestEc(edOnly.app), 'EdDSA'],
+      [await requestEd(ecOnly.app), 'ES256'],
+      [await delegate(defaults.app, ed.did), 'EdDSA ES256'],
+      [await delegate(both.app, ed.did), 'EdDSA ES256'],
+    ] as const) {
+      expect(res.status).toBe(401);
+      expect(res.body.error).toBe('invalid_dpop_proof');
+      expect(res.headers['www-authenticate']).toBe(`DPoP error="invalid_dpop_proof", algs="${algs}"`);
+    }
+  });
 });
 
 describe('DPoP at handle issuance (/api/v1/delegate)', () => {
@@ -384,7 +440,7 @@ describe('opt-in resource-server DPoP nonce', () => {
   it('checks the proof before issuing a nonce and preserves both replay checks', async () => {
     const agent = await generateAgentIdentity();
     const publicBase = 'https://broker.example.test';
-    const { app } = await setup({ useDpopNonceMode: 'single-process', redirectBaseUri: publicBase }, [agent]);
+    const { app } = await setup({ useDpopNonceMode: 'single-process', dpopAcceptedAlgs: ['EdDSA'], redirectBaseUri: publicBase }, [agent]);
     const upstream = mockUpstream();
     const issued = await delegate(app, agent.did, createDpopProof(agent, 'POST', `${publicBase}/api/v1/delegate`));
     expect(issued.status).toBe(200);
@@ -401,7 +457,7 @@ describe('opt-in resource-server DPoP nonce', () => {
     const challenge = await use(app, token, initialProof);
     expect(challenge.status).toBe(401);
     expect(challenge.body.error).toBe('use_dpop_nonce');
-    expect(challenge.headers['www-authenticate']).toMatch(/^DPoP error="use_dpop_nonce"/);
+    expect(challenge.headers['www-authenticate']).toBe('DPoP error="use_dpop_nonce", algs="EdDSA"');
     expect(challenge.headers['cache-control']).toBe('no-store');
     const nonce: string = challenge.headers['dpop-nonce'];
     expect(nonce).toBeTruthy();
@@ -553,14 +609,6 @@ describe('CRED_REQUIRE_DPOP (removed)', () => {
 });
 
 describe('verifyDpopProof', () => {
-  const BASE58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
-  function base58(bytes: Uint8Array): string {
-    let n = BigInt(`0x${Buffer.from(bytes).toString('hex') || '0'}`);
-    let out = '';
-    while (n > 0n) { out = BASE58[Number(n % 58n)] + out; n /= 58n; }
-    for (const b of bytes) { if (b !== 0) break; out = `1${out}`; }
-    return out;
-  }
   const htu = `${BASE}/api/v1/use`;
   const handle = 'del_example';
   function check(agentDid: string, proof: string, seen = new Set<string>()) {
@@ -632,20 +680,14 @@ describe('verifyDpopProof', () => {
     expect(check(agent.did, craftProof(agent, useClaims(handle, { htu: 'HTTP://LOCALHOST:3456/api/v1/use' }))).ok).toBe(true);
   });
 
-  it('accepts an ES256 proof from a P-256 did:key agent', async () => {
-    const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-    const jwk = publicKey.export({ format: 'jwk' }) as Record<string, string>;
-    const x = Buffer.from(jwk.x!, 'base64url');
-    const y = Buffer.from(jwk.y!, 'base64url');
-    const compressed = Buffer.concat([Buffer.from([(y[y.length - 1]! & 1) === 1 ? 0x03 : 0x02]), x]);
-    const did = `did:key:z${base58(Buffer.concat([Buffer.from([0x80, 0x24]), compressed]))}`;
-    expect(didKeyConfirmation(did)).not.toBeNull();
-    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
-    const input = `${encode({ alg: 'ES256', typ: 'dpop+jwt', jwk: { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y } })}.${encode(useClaims(handle))}`;
-    const signature = crypto.sign('sha256', Buffer.from(input), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url');
-    expect(check(did, `${input}.${signature}`).ok).toBe(true);
-    const wrongAlg = `${encode({ alg: 'EdDSA', typ: 'dpop+jwt', jwk: { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y } })}.${encode(useClaims(handle))}`;
-    expect(check(did, `${wrongAlg}.${signature}`).ok).toBe(false);
+  it('accepts an ES256 proof from a P-256 did:key agent', () => {
+    const agent = newP256DpopAgent();
+    const proof = agent.proof('POST', htu, handle, useBody(handle));
+    expect(check(agent.did, proof).ok).toBe(true);
+    const [header, claims, signature] = proof.split('.');
+    const decoded = JSON.parse(Buffer.from(header!, 'base64url').toString('utf8'));
+    const wrongAlg = Buffer.from(JSON.stringify({ ...decoded, alg: 'EdDSA' })).toString('base64url');
+    expect(check(agent.did, `${wrongAlg}.${claims}.${signature}`).ok).toBe(false);
   });
 });
 

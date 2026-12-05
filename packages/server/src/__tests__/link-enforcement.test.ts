@@ -47,8 +47,18 @@ async function harness(overrides: Parameters<typeof makeHarness>[0] = {}): Promi
 }
 
 describe('Link delegation enforcement without a Guard', () => {
+  it('refuses a valid Link delegate proof when its algorithm is excluded', async () => {
+    const { app } = await harness({ dpopAcceptedAlgs: ['ES256'] });
+    const client = await registerClient(app);
+    const connectionId = await connectAndActivate(app, client);
+    const refused = await delegate(app, { connection_id: connectionId, scopes: ['calendar.readonly'] });
+    expect(refused.status).toBe(401);
+    expect(refused.body.error).toBe('invalid_dpop_proof');
+    expect(refused.headers['www-authenticate']).toBe('DPoP error="invalid_dpop_proof", algs="ES256"');
+  });
+
   it('challenges for a resource nonce before brokering a Link delegation', async () => {
-    const { app, fake } = await harness({ useDpopNonceMode: 'single-process' });
+    const { app, fake } = await harness({ useDpopNonceMode: 'single-process', dpopAcceptedAlgs: ['EdDSA'] });
     const client = await registerClient(app);
     const connectionId = await connectAndActivate(app, client);
     const issued = await delegate(app, { connection_id: connectionId, scopes: ['calendar.readonly'] });
