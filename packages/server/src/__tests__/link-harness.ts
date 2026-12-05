@@ -12,7 +12,7 @@ import request from 'supertest';
 import { vi, expect } from 'vitest';
 import type { MockInstance } from 'vitest';
 import { parseLinkRedirectResult } from '@credninja/protocol';
-import type { LinkResult } from '@credninja/protocol';
+import type { LinkProviderSlug, LinkResult } from '@credninja/protocol';
 import { createServer } from '../server.js';
 import type { ServerConfig } from '../config.js';
 import { newAgent, exerciseAs, type AgentIdentity } from './token-helpers.js';
@@ -122,7 +122,9 @@ export class FakeProviders {
   googleExchangeStatus = 200;
   salesforceInstance = 'https://acme.my.salesforce.com';
   githubScope = 'repo';
+  githubRevokeStatus = 204;
   slackScope = 'chat:write,channels:read';
+  slackRevokeResponse: unknown = { ok: true, revoked: true };
   /** When set, Google refresh responses report this `scope`. */
   googleRefreshScope: string | undefined = undefined;
   refreshMode: RefreshMode = 'ok';
@@ -220,7 +222,15 @@ export class FakeProviders {
     }
     if (url === 'https://slack.com/api/auth.revoke') {
       this.revocations.push({ provider: 'slack', token: headers.get('authorization') ?? '' });
-      return this.json(200, { ok: true });
+      return this.json(200, this.slackRevokeResponse);
+    }
+    if (url === 'https://api.notion.com/v1/oauth/token') {
+      this.exchanges.push({ provider: 'notion', params });
+      return this.json(200, {
+        access_token: 'notion-fixture-access',
+        workspace_id: 'notion-fixture-workspace',
+        bot_id: 'notion-fixture-bot',
+      });
     }
     if (url === 'https://login.salesforce.com/services/oauth2/token') {
       this.exchanges.push({ provider: 'salesforce', params });
@@ -263,6 +273,10 @@ export class FakeProviders {
     }
     if (url === 'https://api.github.com/user') {
       return this.json(200, { id: 4242, login: 'octo' });
+    }
+    if (url === 'https://api.github.com/applications/gh-client/token' && init?.method === 'DELETE') {
+      this.revocations.push({ provider: 'github', token: params.access_token });
+      return new Response(null, { status: this.githubRevokeStatus });
     }
     if (url.startsWith('https://www.googleapis.com/') || url.startsWith('https://api.linear.app/') || url.startsWith('https://api.hubapi.com/crm')) {
       this.upstream.push({ url, authorization: headers.get('authorization') });
@@ -436,12 +450,12 @@ export function resultOf(res: request.Response): LinkResult {
 export async function connectFlow(
   app: Server['app'],
   client: RegisteredClient,
-  input: { browser?: Browser; parOverrides?: Record<string, unknown>; scopes?: string[]; confirmScopes?: string[]; mode?: 'popup' | 'redirect' | 'embedded' } = {},
+  input: { browser?: Browser; parOverrides?: Record<string, unknown>; provider?: LinkProviderSlug; scopes?: string[]; confirmScopes?: string[]; mode?: 'popup' | 'redirect' | 'embedded' } = {},
 ): Promise<Extract<LinkResult, { outcome: 'success' }>> {
   const browser = input.browser ?? new Browser();
   const requestUri = await par(app, client, input.parOverrides);
-  const providerUrl = await toProvider(app, browser, requestUri, { mode: input.mode, scopes: input.scopes });
-  const confirmPage = await callback(app, browser, providerUrl);
+  const providerUrl = await toProvider(app, browser, requestUri, { mode: input.mode, provider: input.provider, scopes: input.scopes });
+  const confirmPage = await callback(app, browser, providerUrl, input.provider);
   expect(confirmPage.status).toBe(200);
   const res = await confirm(app, browser, confirmPage.text, input.confirmScopes ?? ['calendar.readonly', 'gmail.send']);
   const result = resultOf(res);

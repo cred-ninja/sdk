@@ -620,18 +620,17 @@ export async function handleRevokeConnection(ctx: LinkContext, req: Request, res
       const tokens = await ctx.secrets.get(connection.id).catch(() => null);
       const updated = await ctx.store.setConnectionStatus({ connection_id: connection.id, status: 'revoked', now: nowIso() });
       if (updated) ctx.quarantine.delete(connection.id);
-      let revoked = false;
-      if (tokens) {
-        revoked = await revokeAtProviderIfSafe(ctx, tokens, {
+      const providerOutcome = tokens
+        ? await revokeAtProviderIfSafe(ctx, tokens, {
           provider: connection.provider,
           provider_account_id: connection.provider_account_id,
           exclude_connection_ids: [connection.id],
-        });
-      }
+        })
+        : 'missing_token';
       await ctx.secrets.delete(connection.id).catch(() => undefined);
-      return { before, updated, revoked };
+      return { before, updated, providerOutcome };
     });
-    providerRevoked = outcome.revoked;
+    providerRevoked = outcome.providerOutcome === 'confirmed';
     try {
       for (const p of await ctx.permissions.listForConnection(connection.id)) await ctx.permissions.revoke(p.id);
     } catch {

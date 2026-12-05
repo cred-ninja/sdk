@@ -243,13 +243,13 @@ function revertFollowUp(tx: LinkTransaction, connectionId: string, staged: LinkT
     let outcome: LinkHealFollowUpOutcome = 'skipped_stale';
     if (connection && leftAt !== null && connection.updated_at === leftAt) {
       const stored = await ctx.secrets.get(connection.id);
-      const revoked = await revokeAtProviderIfSafe(ctx, staged, {
+      const providerOutcome = await revokeAtProviderIfSafe(ctx, staged, {
         provider: connection.provider,
         provider_account_id: tx.provider_account_id ?? connection.provider_account_id,
         exclude_connection_ids: stored ? [] : [connection.id],
         exclude_tid: tx.tid,
       });
-      outcome = revoked ? 'revoked' : 'not_revoked';
+      outcome = providerOutcome === 'confirmed' ? 'revoked' : 'not_revoked';
     }
     await ctx.secrets.deleteStaged(tx.tid);
     await ctx.store.settleActivation({ tid: tx.tid, now: nowIso() });

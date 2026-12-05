@@ -62,10 +62,12 @@ export class HubSpotAdapter extends BaseServiceAdapter {
 
     const response = await fetch(url, {
       method: 'DELETE',
+      redirect: params.onRevoked ? 'error' : 'follow',
     });
 
     if (!response.ok) {
       throw new Error(`HubSpot token revocation failed: ${response.status} ${response.statusText}`);
     }
+    if (response.status === 204) params.onRevoked?.();
   }
 }

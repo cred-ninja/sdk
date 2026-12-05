@@ -94,13 +94,15 @@ export class OAuthClient {
 
   /**
    * Revoke a token.
-   * No-op for providers that don't support revocation (e.g. Notion).
+   * No-op for adapters that do not implement revocation (e.g. Notion).
+   * The optional callback runs only when the adapter confirms revocation.
    */
-  async revokeToken(token: string): Promise<void> {
+  async revokeToken(token: string, onRevoked?: () => void): Promise<void> {
     return this.adapter.revokeToken({
       token,
       clientId: this.clientId,
       clientSecret: this.clientSecret,
+      ...(onRevoked ? { onRevoked } : {}),
     });
   }
 
