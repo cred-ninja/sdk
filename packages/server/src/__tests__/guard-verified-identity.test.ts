@@ -186,6 +186,18 @@ describe('the agent DID a Guard judges', () => {
     expect(seen).toEqual(Array(3).fill({ source: 'agent-token', did: undefined }));
   });
 
+  it('only presents a DID to Guard when the proof algorithm is enabled', async () => {
+    const seen: Seen[] = [];
+    const enabled = await setup({ guard: denyList(() => '', seen), dpopAcceptedAlgs: ['EdDSA'] });
+    const disabled = await setup({ guard: denyList(() => '', seen), dpopAcceptedAlgs: ['ES256'] });
+    expect((await ask(enabled.app, enabled.agent)).status).toBe(200);
+    const denied = await ask(disabled.app, disabled.agent);
+    expect(denied.status).toBe(401);
+    expect(denied.body.error).toBe('invalid_dpop_proof');
+    expect(denied.headers['www-authenticate']).toBe('DPoP error="invalid_dpop_proof", algs="ES256"');
+    expect(seen).toEqual([{ source: 'did', did: enabled.agent.did }, { source: 'agent-token', did: undefined }]);
+  });
+
   it('a policy that admits only DID identities admits a did:key agent that proves its key', async () => {
     const guard = () => new CredGuard({ policies: [webBotAuthPolicy({ allowedIdentitySources: ['did'] })] });
     const root = await setup({ guard: guard() });
@@ -216,8 +228,8 @@ describe('the agent DID a Guard judges', () => {
   });
 
   describe('with the raw-token opt-in', () => {
-    async function registered(guard?: CredGuard) {
-      const server = await setup({ allowRawTokens: true, ...(guard ? { guard } : {}) });
+    async function registered(overrides?: Partial<ServerConfig>) {
+      const server = await setup({ allowRawTokens: true, ...overrides });
       const holder = await newAgent();
       const now = new Date().toISOString();
       await server.vault.registerAgent({ id: 'agt_holder', did: holder.did, name: 'holder', fingerprint: 'fp_holder', scopeCeiling: [], status: 'active', createdBy: 'admin', createdAt: now, updatedAt: now });
@@ -231,7 +243,7 @@ describe('the agent DID a Guard judges', () => {
     }
 
     it('an agent named by its record id proves the key on its record before a raw token is issued', async () => {
-      const { raw, holder } = await registered();
+      const { raw, holder } = await registered({ dpopAcceptedAlgs: ['EdDSA'] });
       for (const proof of [undefined, createDpopProof(await newAgent(), 'POST', `${BASE}/api/v1/delegate`)]) {
         const refused = await raw(proof);
         expect(refused.status).toBe(401);
@@ -242,10 +254,20 @@ describe('the agent DID a Guard judges', () => {
       expect(issued.status).toBe(200);
     });
 
+    it('refuses the stored DID proof before Guard when its algorithm is excluded', async () => {
+      const seen: Seen[] = [];
+      const { raw, holder } = await registered({ guard: denyList(() => '', seen), dpopAcceptedAlgs: ['ES256'] });
+      const res = await raw(createDpopProof(holder, 'POST', `${BASE}/api/v1/delegate`));
+      expect(res.status).toBe(401);
+      expect(res.body.error).toBe('invalid_dpop_proof');
+      expect(res.headers['www-authenticate']).toBe('DPoP error="invalid_dpop_proof", algs="ES256"');
+      expect(seen).toEqual([]);
+    });
+
     it('shows Guard the DID the raw request proved, so a deny list holds for a record id too', async () => {
       const seen: Seen[] = [];
       let banned = '';
-      const { raw, holder } = await registered(denyList(() => banned, seen));
+      const { raw, holder } = await registered({ guard: denyList(() => banned, seen) });
       banned = holder.did;
       const res = await raw(createDpopProof(holder, 'POST', `${BASE}/api/v1/delegate`));
       expect(res.status).toBe(403);

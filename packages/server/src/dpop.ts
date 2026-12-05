@@ -21,8 +21,19 @@ import {
   publicKeyFromDidKey,
 } from '@credninja/attenuation';
 
-/** Algorithms a proof may use: the same list actor tokens accept. */
-export const DPOP_ACCEPTED_ALGS = ['EdDSA', 'ES256'] as const;
+/** Supported DPoP algorithms, in their advertised order. */
+export const DPOP_ACCEPTED_ALGS = Object.freeze(['EdDSA', 'ES256'] as const);
+export type DpopAlgorithm = (typeof DPOP_ACCEPTED_ALGS)[number];
+
+export function parseDpopAcceptedAlgs(value: unknown, setting: string): readonly DpopAlgorithm[] {
+  if (value === undefined) return DPOP_ACCEPTED_ALGS;
+  const requested: unknown[] = Array.isArray(value) ? value : [];
+  const accepted = DPOP_ACCEPTED_ALGS.filter((alg) => requested.includes(alg));
+  if (accepted.length === 0 || accepted.length !== requested.length) {
+    throw new Error(`${setting} must select EdDSA, ES256, or both, without duplicates`);
+  }
+  return accepted;
+}
 /** How old a proof's `iat` may be. Proofs are made per request. */
 export const DPOP_MAX_AGE_SECONDS = 120;
 /** How far in the future a proof's `iat` may be (clock skew). */
@@ -105,6 +116,7 @@ export function verifyDpopProof(
     ath?: string;
     /** When set, the proof's `cred_req` must equal it (binds one request). */
     req?: string;
+    acceptedAlgs?: readonly DpopAlgorithm[];
     seenJti: (key: string, exp: number) => boolean;
     nowSeconds?: number;
   },
@@ -140,7 +152,7 @@ export function verifyDpopProof(
     header,
     Buffer.from(`${parts[0]}.${parts[1]}`, 'utf8'),
     Buffer.from(parts[2]!, 'base64url'),
-    DPOP_ACCEPTED_ALGS,
+    opts.acceptedAlgs ?? DPOP_ACCEPTED_ALGS,
     () => verificationKey,
   );
   if (failure) return { ok: false, message: `DPoP proof signature did not verify (${failure})` };

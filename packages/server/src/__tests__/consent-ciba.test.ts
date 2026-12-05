@@ -95,6 +95,26 @@ async function approveViaLink(app: App, approveUrl: string, decision: 'approve' 
 const claimsOf = (jws: string) => JSON.parse(Buffer.from(jws.split('.')[1]!, 'base64url').toString('utf8'));
 
 describe('Cred CIBA poll profile', () => {
+  it('withholds the agent DID from Guard and refuses authorization before notifying the subject when the algorithm is excluded', async () => {
+    const agent = await newAgent();
+    const seen: Array<string | undefined> = [];
+    const guard = new CredGuard({ policies: [{
+      name: 'record-did',
+      evaluate: (ctx) => {
+        seen.push(ctx.agentDid);
+        return { decision: 'ALLOW', policy: 'record-did' };
+      },
+    }] });
+    const { app } = await setup(agent, 'subject', { guard, dpopAcceptedAlgs: ['ES256'] });
+    const hooks = mockNetwork();
+    const denied = await bcAuthorize(app, agent);
+    expect(denied.status).toBe(401);
+    expect(denied.body.error).toBe('invalid_dpop_proof');
+    expect(denied.headers['www-authenticate']).toBe('DPoP error="invalid_dpop_proof", algs="ES256"');
+    expect(seen).toEqual([undefined]);
+    expect(hooks).toHaveLength(0);
+  });
+
   it('advertises the Cred approval endpoints through agent discovery', async () => {
     const agent = await newAgent();
     const { app } = await setup(agent, 'admin');
@@ -267,7 +287,7 @@ describe('approval-required permissions', () => {
 describe('the subject approves through the built-in page', () => {
   it('issues the token on approval, records a CIBA consent, and reuses it until asked for more', async () => {
     const agent = await newAgent();
-    const { app, vault } = await setup(agent, 'subject');
+    const { app, vault } = await setup(agent, 'subject', { dpopAcceptedAlgs: ['EdDSA'] });
     const hooks = mockNetwork();
     const asked = await bcAuthorize(app, agent);
     expect(asked.status).toBe(200);

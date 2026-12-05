@@ -74,6 +74,38 @@ function issueResponse() {
 }
 
 describe('POST /exercise', () => {
+  it('enforces the proof algorithm on both broker routes for a token issued before the restriction', async () => {
+    const { app, config } = await setup();
+    const agent = await newAgent();
+    const { token } = await mint(app, agent);
+    const restricted = createServer({ ...config, dpopAcceptedAlgs: ['ES256'], useDpopNonceMode: 'single-process' });
+    await restricted.vault.init();
+    const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => issueResponse());
+    for (const [route, body] of [
+      ['/exercise', BODY],
+      ['/api/v1/use', { url: ISSUE_URL, method: 'GET' }],
+    ] as const) {
+      const submitProof = (target: App) => request(target).post(route)
+        .set('Authorization', `DPoP ${token}`)
+        .set('DPoP', createDpopProof(agent, 'POST', `${BASE}${route}`, token, body))
+        .send(body);
+      const refused = await submitProof(restricted.app);
+      expect(refused.status).toBe(401);
+      expect(refused.body.error).toBe('invalid_dpop_proof');
+      expect(refused.headers['www-authenticate']).toBe('DPoP error="invalid_dpop_proof", algs="ES256"');
+      expect(refused.headers).not.toHaveProperty('dpop-nonce');
+      expect(upstream).not.toHaveBeenCalled();
+      expect((await submitProof(app)).status).toBe(200);
+      upstream.mockClear();
+    }
+    const absent = await request(restricted.app).post('/exercise').set('Authorization', `Bearer ${TOKEN}`).send(BODY);
+    expect(absent.status).toBe(401);
+    expect(absent.headers['www-authenticate']).toBe('DPoP algs="ES256"');
+    const invalid = await request(restricted.app).post('/exercise').set('Authorization', 'DPoP invalid').send(BODY);
+    expect(invalid.status).toBe(401);
+    expect(invalid.headers['www-authenticate']).toBe('DPoP error="invalid_token", algs="ES256"');
+  });
+
   it('applies the broker nonce profile before dispatching a typed operation', async () => {
     const { app } = await setup({ useDpopNonceMode: 'single-process' });
     const agent = await newAgent();

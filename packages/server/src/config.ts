@@ -14,6 +14,7 @@ import type { JwsSigner, JwsVerificationKey } from '@credninja/attenuation';
 import type { ExternalIdentitySource, ExternalIdentityMapping } from './identity/types.js';
 import type { TxnTokenTrust } from './identity/txn-token.js';
 import { isCibaSigningAlgorithm, type ExternalCibaProvider } from './ciba.js';
+import { parseDpopAcceptedAlgs, type DpopAlgorithm } from './dpop.js';
 
 export interface ProviderConfig {
   slug: BuiltinAdapterSlug;
@@ -132,6 +133,8 @@ export interface ServerConfig {
 
   requireAgentIdentity?: boolean;
   requireExchangeDpop?: boolean;
+  /** Restrict DPoP proof verification to a nonempty subset of EdDSA and ES256. */
+  dpopAcceptedAlgs?: readonly DpopAlgorithm[];
   /** Require a DID assertion in addition to the existing proofs on root requests. */
   requireRootAssertion?: boolean;
 
@@ -299,6 +302,10 @@ export function loadConfig(): ServerConfig {
   else if (allowRawTokensRaw !== '') throw new Error('CRED_ALLOW_RAW_TOKENS must be true or false');
   const allowAgentsWithoutPermission = booleanEnv('CRED_ALLOW_AGENTS_WITHOUT_PERMISSION');
   const requireExchangeDpop = booleanEnv('CRED_REQUIRE_EXCHANGE_DPOP');
+  const dpopAlgsEnv = process.env.CRED_DPOP_ACCEPTED_ALGS;
+  const dpopAcceptedAlgs = dpopAlgsEnv === undefined
+    ? undefined
+    : parseDpopAcceptedAlgs(dpopAlgsEnv.split(',').map((alg) => alg.trim()), 'CRED_DPOP_ACCEPTED_ALGS');
   const requireRootAssertion = booleanEnv('CRED_REQUIRE_ROOT_ASSERTION');
   const allowRedelegationAfterRevocation = booleanEnv('CRED_ALLOW_REDELEGATION_AFTER_REVOCATION');
   const allowUnclassifiedBrokerCalls = booleanEnv('CRED_ALLOW_UNCLASSIFIED_BROKER_CALLS');
@@ -381,6 +388,7 @@ export function loadConfig(): ServerConfig {
     ...(cumulativeLedgerPath ? { cumulativeLedgerPath } : {}),
     ...(requireAgentIdentity !== undefined ? { requireAgentIdentity } : {}),
     ...(requireExchangeDpop !== undefined ? { requireExchangeDpop } : {}),
+    ...(dpopAcceptedAlgs !== undefined ? { dpopAcceptedAlgs } : {}),
     ...(requireRootAssertion !== undefined ? { requireRootAssertion } : {}),
     ...(consentRetentionDays !== undefined ? { consentRetentionDays } : {}),
     ...(cibaConsentTtlSeconds !== undefined ? { cibaConsentTtlSeconds } : {}),

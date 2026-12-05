@@ -187,7 +187,7 @@ describe('a channel identity (Tailscale) also needs the agent key', () => {
   const tailscale = () => [fakeSource('tailscale', () => identity({ kind: 'tailscale', subject: 'tailscale:node:nXYZ', trustDomain: 'ex.ts.net', proof: 'channel' }))];
 
   it('requires a DPoP proof by the mapped agent on every request', async () => {
-    const { app, agent } = await setup({ sources: tailscale, subject: 'tailscale:node:nXYZ' });
+    const { app, agent } = await setup({ sources: tailscale, subject: 'tailscale:node:nXYZ', config: { dpopAcceptedAlgs: ['EdDSA'] } });
     const url = `${BASE}/api/v1/connections`;
     const proof = createDpopProof(agent, 'GET', url);
     expect((await connections(app, { 'X-Fake-Id': '1', DPoP: proof })).status).toBe(200);
@@ -195,6 +195,18 @@ describe('a channel identity (Tailscale) also needs the agent key', () => {
     const bare = await connections(app, { 'X-Fake-Id': '1' });
     expect(bare.status).toBe(401);
     expect(bare.body).toEqual({ error: 'invalid_tailnet_identity' });
+  });
+
+  it('refuses the mapped agent when its proof algorithm is excluded, even with a Bearer credential', async () => {
+    const { app, agent } = await setup({ sources: tailscale, subject: 'tailscale:node:nXYZ', config: { dpopAcceptedAlgs: ['ES256'] } });
+    const res = await connections(app, {
+      'X-Fake-Id': '1',
+      Authorization: `Bearer ${BEARER}`,
+      DPoP: createDpopProof(agent, 'GET', `${BASE}/api/v1/connections`),
+    });
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({ error: 'invalid_tailnet_identity' });
+    expect(res.headers).not.toHaveProperty('www-authenticate');
   });
 
   it('refuses a verified node that no mapping names', async () => {
