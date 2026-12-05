@@ -2,16 +2,22 @@
 
 ## [Unreleased]
 
-- Require a bound Transaction Token for opted-in Cred Link agents. Issuance and
-  brokered use check the configured workload, user, and effective grant. (#199)
-- Require Node 22.13 or later on the Node 22 line for the private development
-  workspace to match ESLint 10. Node 24 and 26 support is unchanged. (#165)
-- Add the opt-in `requireBoundAgentUser` server setting. User-scoped agent
-  routes outside Cred Link require an authenticated user binding when enabled. (#201)
-- Add subject-scoped Permissions for ordinary server connections. With
-  `requireSubjectScopedPermissions` enabled, issuance and brokered exercise require an
-  exact Permission for the verified subject. Existing SQLite rows keep their IDs
-  and work in compatibility mode. Cred Link keeps its connection-based Permissions. (#104)
+## [2.3.0] - 2026-12-05
+
+npm and PyPI 2.3.0 align the SDK and integrations. Read the
+[release and upgrade notes](docs/releases/npm-2.3.0.md) before enabling the
+strict subject profile or changing a proof algorithm policy.
+
+- Add opt-in XAA requesting-client support for OAuth ID-JAG -06 through the existing server broker. (#218)
+- Require an authenticated user binding and exact subject-scoped Permissions when the corresponding server options are enabled. Reissue older ordinary handles and receipts before enabling strict Permissions. (#201, #208, #217)
+- Require a bound Transaction Token for opted-in Cred Link agents. Issuance and brokered use check the workload, user, and effective grant. (#199)
+- Add an opt-in server DPoP algorithm policy and explicit EdDSA settings for the TypeScript and Python receipt readers. (#215, #219)
+- Publish the Cred CIBA polling profile and verify external approval ID tokens and signed root assertions. (#191, #194, #198)
+- Support recipient DPoP on applicable grant exchanges, broker DPoP nonce challenges, and per-capability expiry. (#192, #193, #196)
+- Add typed GitHub issue reads through the broker and send integral provider page limits. (#195, #197)
+- Support Notion refresh-token rotation and distinguish confirmed provider revocation from local Cred Link disconnect cleanup. (#209, #210)
+- Deprecate both legacy token routes and document the generated app's raw-token opt-in. (#188, #189)
+- Refresh dependencies and CI. Building the private workspace on the Node 22 line requires Node 22.13 or later. (#165, #211, #212, #213)
 
 ## [2.2.0] - 2026-12-04
 
