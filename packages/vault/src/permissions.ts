@@ -1,10 +1,12 @@
 import crypto from 'crypto';
 import type { StorageBackend } from './storage/interface.js';
+import { AGENT_REVOCATION_ALL_USERS } from './delegation-revocation.js';
 import type { Permission, PermissionApprover, PermissionRateLimit, PermissionRow, PermissionRowUpdate, UpdatePermissionInput } from './types.js';
 
 export interface CreatePermissionInput {
   agentId: string;
   connectionId: string;
+  subject?: string;
   allowedScopes: string[];
   rateLimit?: PermissionRateLimit;
   ttlOverride?: number;
@@ -32,6 +34,12 @@ export class PermissionStore {
 
   async create(permission: CreatePermissionInput): Promise<Permission> {
     const storage = this.ensureBackend();
+    if (permission.subject !== undefined) {
+      if (!this.backend.getSubjectPermission) throw new Error('Subject Permission storage not supported by this backend');
+      if (!permission.subject || permission.subject !== permission.subject.trim() || permission.subject === AGENT_REVOCATION_ALL_USERS) {
+        throw new Error('Invalid Permission subject');
+      }
+    }
     const createdAt = new Date();
     const record: Permission = {
       id: `perm_${crypto.randomUUID().replace(/-/g, '')}`,
@@ -46,8 +54,7 @@ export class PermissionStore {
 
   /**
    * Atomically update a subset of an existing permission's fields.
-   * Cannot move the permission to a different (agentId, connectionId) —
-   * `UpdatePermissionInput` structurally excludes both. Throws a clear
+   * The agent, connection and subject are immutable. Throws a clear
    * not-found error (not a silent create) when `id` doesn't exist.
    */
   async update(id: string, input: UpdatePermissionInput): Promise<Permission> {
@@ -69,16 +76,23 @@ export class PermissionStore {
     return row ? this.rowToPermission(row) : null;
   }
 
-  async get(agentId: string, connectionId: string): Promise<Permission | null> {
-    const storage = this.ensureBackend();
-    const row = await storage.getPermission(agentId, connectionId);
+  async get(agentId: string, connectionId: string, subject?: string): Promise<Permission | null> {
+    if (subject !== undefined && !this.backend.getSubjectPermission) {
+      throw new Error('Subject Permission storage not supported by this backend');
+    }
+    const row = subject === undefined
+      ? await this.ensureBackend().getPermission(agentId, connectionId)
+      : await this.backend.getSubjectPermission?.(agentId, connectionId, subject);
     return row ? this.rowToPermission(row) : null;
   }
 
-  async list(agentId: string): Promise<Permission[]> {
+  async list(agentId: string, subject?: string): Promise<Permission[]> {
+    if (subject !== undefined && !this.backend.getSubjectPermission) {
+      throw new Error('Subject Permission storage not supported by this backend');
+    }
     const storage = this.ensureBackend();
     const rows = await storage.listPermissions(agentId);
-    return rows.map((row) => this.rowToPermission(row));
+    return rows.filter((row) => (row.subject ?? undefined) === subject).map((row) => this.rowToPermission(row));
   }
 
   /** Returns the Permission removed, or null when there was none. */
@@ -162,6 +176,7 @@ export class PermissionStore {
       id: permission.id,
       agent_id: permission.agentId,
       connection_id: permission.connectionId,
+      ...(permission.subject === undefined ? {} : { subject: permission.subject }),
       allowed_scopes: JSON.stringify(permission.allowedScopes),
       rate_limit_max: permission.rateLimit?.maxRequests ?? null,
       rate_limit_window_ms: permission.rateLimit?.windowMs ?? null,
@@ -218,6 +233,7 @@ export class PermissionStore {
       id: row.id,
       agentId: row.agent_id,
       connectionId: row.connection_id,
+      ...(row.subject == null ? {} : { subject: row.subject }),
       allowedScopes: JSON.parse(row.allowed_scopes) as string[],
       rateLimit: hasRateLimit
         ? {

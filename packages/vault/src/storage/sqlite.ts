@@ -23,12 +23,31 @@ import type { ConsentRecord, ConsentRevocation, ConsentRevocationFilter, RecordC
 
 const IN_PROGRESS_ROTATION_STATES: RotationState[] = ['pending', 'testing', 'promoting'];
 
-/** Column list for vault_permissions reads used by the Cred Link methods. */
-const PERMISSION_COLUMNS = `
+const LEGACY_PERMISSION_COLUMNS = `
   id, agent_id, connection_id, allowed_scopes,
   rate_limit_max, rate_limit_window_ms, ttl_override,
   requires_approval, delegatable, max_delegation_depth,
   expires_at, created_at, created_by, updated_at
+`;
+const PERMISSION_COLUMNS = `${LEGACY_PERMISSION_COLUMNS}, subject`;
+const CREATE_PERMISSIONS = `
+  CREATE TABLE IF NOT EXISTS vault_permissions (
+    id                   TEXT PRIMARY KEY,
+    agent_id             TEXT NOT NULL,
+    connection_id        TEXT NOT NULL,
+    allowed_scopes       TEXT NOT NULL,
+    rate_limit_max       INTEGER,
+    rate_limit_window_ms INTEGER,
+    ttl_override         INTEGER,
+    requires_approval    INTEGER NOT NULL DEFAULT 0,
+    delegatable          INTEGER NOT NULL DEFAULT 0,
+    max_delegation_depth INTEGER NOT NULL DEFAULT 1,
+    expires_at           TEXT,
+    created_at           TEXT NOT NULL,
+    created_by           TEXT NOT NULL,
+    updated_at           TEXT,
+    subject              TEXT CHECK (subject IS NULL OR (length(trim(subject)) > 0 AND subject <> '*'))
+  );
 `;
 
 /** Parse a stored allowed_scopes JSON array. null when it is not an array of strings. */
@@ -130,29 +149,7 @@ export class SQLiteBackend implements StorageBackend {
     this.ensureColumn('vault_agents', 'did', 'ALTER TABLE vault_agents ADD COLUMN did TEXT');
     this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_agents_did ON vault_agents(did) WHERE did IS NOT NULL');
 
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS vault_permissions (
-        id                   TEXT PRIMARY KEY,
-        agent_id             TEXT NOT NULL,
-        connection_id        TEXT NOT NULL,
-        allowed_scopes       TEXT NOT NULL,
-        rate_limit_max       INTEGER,
-        rate_limit_window_ms INTEGER,
-        ttl_override         INTEGER,
-        requires_approval    INTEGER NOT NULL DEFAULT 0,
-        delegatable          INTEGER NOT NULL DEFAULT 0,
-        max_delegation_depth INTEGER NOT NULL DEFAULT 1,
-        expires_at           TEXT,
-        created_at           TEXT NOT NULL,
-        created_by           TEXT NOT NULL,
-        updated_at           TEXT NOT NULL,
-        UNIQUE(agent_id, connection_id)
-      );
-      CREATE INDEX IF NOT EXISTS idx_permissions_agent ON vault_permissions(agent_id, created_at);
-      CREATE INDEX IF NOT EXISTS idx_permissions_connection ON vault_permissions(connection_id);
-    `);
-
-    this.ensureColumn('vault_permissions', 'updated_at', 'ALTER TABLE vault_permissions ADD COLUMN updated_at TEXT');
+    this.initPermissions();
 
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS vault_rate_limit_counters (
@@ -239,6 +236,31 @@ export class SQLiteBackend implements StorageBackend {
       CREATE TRIGGER IF NOT EXISTS vault_consent_revocations_immutable BEFORE UPDATE ON vault_consent_revocations
       BEGIN SELECT RAISE(ABORT, 'consent revocations are immutable'); END;
     `);
+  }
+
+  private initPermissions(): void {
+    const db = this.ensureDb();
+    db.transaction(() => {
+      db.exec(CREATE_PERMISSIONS);
+      const columns = db.prepare('PRAGMA table_info(vault_permissions)').all() as Array<{ name: string }>;
+      if (!columns.some(({ name }) => name === 'subject')) {
+        this.ensureColumn('vault_permissions', 'updated_at', 'ALTER TABLE vault_permissions ADD COLUMN updated_at TEXT');
+        // Rebuild to remove the old table-level uniqueness, which SQLite cannot drop in place.
+        db.exec(`
+          ALTER TABLE vault_permissions RENAME TO vault_permissions_legacy;
+          ${CREATE_PERMISSIONS}
+          INSERT INTO vault_permissions (${LEGACY_PERMISSION_COLUMNS})
+            SELECT ${LEGACY_PERMISSION_COLUMNS} FROM vault_permissions_legacy;
+          DROP TABLE vault_permissions_legacy;
+        `);
+      }
+      db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_permissions_identity
+          ON vault_permissions(agent_id, connection_id, coalesce(subject, ''));
+        CREATE INDEX IF NOT EXISTS idx_permissions_agent ON vault_permissions(agent_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_permissions_connection ON vault_permissions(connection_id);
+      `);
+    }).immediate();
   }
 
   /**
@@ -734,7 +756,7 @@ export class SQLiteBackend implements StorageBackend {
     const childrenStmt = db.prepare('SELECT id FROM vault_delegations WHERE parent_id = ?').pluck();
     const byAgentStmt = db.prepare('SELECT id FROM vault_delegations WHERE agent_did = ? ORDER BY created_at, id').pluck();
     const byConnectionStmt = db.prepare('SELECT id FROM vault_delegations WHERE service = ? AND user_id = ? ORDER BY created_at, id').pluck();
-    const byAgentOnServiceStmt = db.prepare('SELECT id FROM vault_delegations WHERE agent_did = ? AND service = ? ORDER BY created_at, id').pluck();
+    const byAgentOnServiceStmt = db.prepare('SELECT id FROM vault_delegations WHERE agent_did = ? AND service = ? AND (? IS NULL OR user_id = ?) ORDER BY created_at, id').pluck();
     const rowStmt = db.prepare('SELECT id, parent_id, agent_did, service, user_id, status, grant_json FROM vault_delegations WHERE id = ?');
     const holdStmt = db.prepare(`
       INSERT INTO vault_agent_revocations (agent_id, service, user_id, cause, revoked_at)
@@ -752,7 +774,8 @@ export class SQLiteBackend implements StorageBackend {
         ...(seed.delegationIds ?? []),
         ...(seed.agentDid ? byAgentStmt.all(seed.agentDid) as string[] : []),
         ...(seed.connection ? byConnectionStmt.all(seed.connection.service, seed.connection.userId) as string[] : []),
-        ...(seed.agentOnService ? byAgentOnServiceStmt.all(seed.agentOnService.agentDid, seed.agentOnService.service) as string[] : []),
+        ...(seed.agentOnService ? byAgentOnServiceStmt.all(seed.agentOnService.agentDid, seed.agentOnService.service,
+          seed.agentOnService.userId ?? null, seed.agentOnService.userId ?? null) as string[] : []),
       ];
       const { nodes, truncated } = collectDelegationSubtree(seeds, (id) => childrenStmt.all(id) as string[], options);
       const revoked: RevokedDelegation[] = [];
@@ -785,18 +808,13 @@ export class SQLiteBackend implements StorageBackend {
     const db = this.ensureDb();
 
     const insert = db.prepare(`
-      INSERT INTO vault_permissions (
-        id, agent_id, connection_id, allowed_scopes,
-        rate_limit_max, rate_limit_window_ms, ttl_override,
-        requires_approval, delegatable, max_delegation_depth,
-        expires_at, created_at, created_by, updated_at
-      ) VALUES (
+      INSERT INTO vault_permissions (${PERMISSION_COLUMNS}) VALUES (
         @id, @agent_id, @connection_id, @allowed_scopes,
         @rate_limit_max, @rate_limit_window_ms, @ttl_override,
         @requires_approval, @delegatable, @max_delegation_depth,
-        @expires_at, @created_at, @created_by, @updated_at
+        @expires_at, @created_at, @created_by, @updated_at, @subject
       )
-      ON CONFLICT(agent_id, connection_id) DO UPDATE SET
+      ON CONFLICT(agent_id, connection_id, coalesce(subject, '')) DO UPDATE SET
         id                   = excluded.id,
         allowed_scopes       = excluded.allowed_scopes,
         rate_limit_max       = excluded.rate_limit_max,
@@ -809,36 +827,29 @@ export class SQLiteBackend implements StorageBackend {
         created_by           = excluded.created_by,
         updated_at           = excluded.updated_at
     `);
-    const clear = db.prepare('DELETE FROM vault_agent_revocations WHERE agent_id = ? AND service = ?');
+    const subject = row.subject ?? null;
+    const clear = db.prepare(`DELETE FROM vault_agent_revocations WHERE agent_id = ? AND service = ?${subject === null ? '' : ' AND user_id = ?'}`);
     db.transaction(() => {
-      insert.run(row);
-      clear.run(row.agent_id, row.connection_id);
+      insert.run({ ...row, subject });
+      clear.run(row.agent_id, row.connection_id, ...(subject === null ? [] : [subject]));
     })();
   }
 
   getPermission(agentId: string, connectionId: string): PermissionRow | null {
+    return this.readPermission(agentId, connectionId, null);
+  }
+
+  getSubjectPermission(agentId: string, connectionId: string, subject: string): PermissionRow | null {
+    return this.readPermission(agentId, connectionId, subject);
+  }
+
+  private readPermission(agentId: string, connectionId: string, subject: string | null): PermissionRow | null {
     const db = this.ensureDb();
-
     const row = db.prepare(`
-      SELECT
-        id,
-        agent_id,
-        connection_id,
-        allowed_scopes,
-        rate_limit_max,
-        rate_limit_window_ms,
-        ttl_override,
-        requires_approval,
-        delegatable,
-        max_delegation_depth,
-        expires_at,
-        created_at,
-        created_by,
-        updated_at
+      SELECT ${PERMISSION_COLUMNS}
       FROM vault_permissions
-      WHERE agent_id = ? AND connection_id = ?
-    `).get(agentId, connectionId) as PermissionRow | undefined;
-
+      WHERE agent_id = ? AND connection_id = ? AND subject IS ?
+    `).get(agentId, connectionId, subject) as PermissionRow | undefined;
     return row ?? null;
   }
 
@@ -846,21 +857,7 @@ export class SQLiteBackend implements StorageBackend {
     const db = this.ensureDb();
 
     return db.prepare(`
-      SELECT
-        id,
-        agent_id,
-        connection_id,
-        allowed_scopes,
-        rate_limit_max,
-        rate_limit_window_ms,
-        ttl_override,
-        requires_approval,
-        delegatable,
-        max_delegation_depth,
-        expires_at,
-        created_at,
-        created_by,
-        updated_at
+      SELECT ${PERMISSION_COLUMNS}
       FROM vault_permissions
       WHERE agent_id = ?
       ORDER BY created_at DESC
@@ -900,21 +897,7 @@ export class SQLiteBackend implements StorageBackend {
     }
 
     const row = db.prepare(`
-      SELECT
-        id,
-        agent_id,
-        connection_id,
-        allowed_scopes,
-        rate_limit_max,
-        rate_limit_window_ms,
-        ttl_override,
-        requires_approval,
-        delegatable,
-        max_delegation_depth,
-        expires_at,
-        created_at,
-        created_by,
-        updated_at
+      SELECT ${PERMISSION_COLUMNS}
       FROM vault_permissions
       WHERE id = ?
     `).get(id) as PermissionRow | undefined;
@@ -938,7 +921,7 @@ export class SQLiteBackend implements StorageBackend {
         INSERT INTO vault_agent_revocations (agent_id, service, user_id, cause, revoked_at)
         VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(agent_id, service, user_id) DO UPDATE SET cause = excluded.cause, revoked_at = excluded.revoked_at
-      `).run(row.agent_id, row.connection_id, AGENT_REVOCATION_ALL_USERS, `permission:${id}`, new Date().toISOString());
+      `).run(row.agent_id, row.connection_id, row.subject ?? AGENT_REVOCATION_ALL_USERS, `permission:${id}`, new Date().toISOString());
       return row;
     });
 
@@ -1013,7 +996,7 @@ export class SQLiteBackend implements StorageBackend {
     return db.prepare(`
       SELECT ${PERMISSION_COLUMNS}
       FROM vault_permissions
-      WHERE connection_id = ?
+      WHERE connection_id = ? AND subject IS NULL
       ORDER BY created_at DESC, id ASC
     `).all(connectionId) as PermissionRow[];
   }
@@ -1034,7 +1017,7 @@ export class SQLiteBackend implements StorageBackend {
       const rows = db.prepare(`
         SELECT ${PERMISSION_COLUMNS}
         FROM vault_permissions
-        WHERE connection_id = ?
+        WHERE connection_id = ? AND subject IS NULL
         ORDER BY created_at DESC, id ASC
       `).all(connId) as PermissionRow[];
 

@@ -1999,10 +1999,10 @@ export class Cred {
   }
 
   /**
-   * Fetch a single Permission for an agent/connection pair.
+   * Fetch a single Permission for an agent and connection, optionally by exact subject.
    * Returns null if none exists (mirrors CredVault.getPermission's semantics).
    */
-  async getPermission(agentId: string, connectionId: string): Promise<PermissionRecord | null> {
+  async getPermission(agentId: string, connectionId: string, subject?: string): Promise<PermissionRecord | null> {
     if (this.isLocal) {
       throw new CredError(
         'getPermission() is only supported in cloud mode in this version',
@@ -2012,6 +2012,7 @@ export class Cred {
     }
 
     const query = new URLSearchParams({ agent_id: agentId, connection_id: connectionId });
+    if (subject !== undefined) query.set('subject', subject);
     try {
       const data = await this.get<{ permission: PermissionRecord }>(`/admin/permissions?${query.toString()}`);
       return data.permission;
@@ -2024,9 +2025,9 @@ export class Cred {
   }
 
   /**
-   * List all Permission records for an agent.
+   * List an agent's unscoped Permission records, or its records for one exact subject.
    */
-  async listPermissions(agentId: string): Promise<PermissionRecord[]> {
+  async listPermissions(agentId: string, subject?: string): Promise<PermissionRecord[]> {
     if (this.isLocal) {
       throw new CredError(
         'listPermissions() is only supported in cloud mode in this version',
@@ -2036,6 +2037,7 @@ export class Cred {
     }
 
     const query = new URLSearchParams({ agent_id: agentId });
+    if (subject !== undefined) query.set('subject', subject);
     const data = await this.get<{ permissions: PermissionRecord[] }>(`/admin/permissions?${query.toString()}`);
     return data.permissions;
   }
@@ -2043,11 +2045,7 @@ export class Cred {
   /**
    * Atomically update a subset of an existing permission's fields.
    *
-   * Prospective-only: narrowing `allowedScopes` constrains future
-   * delegate()/subdelegate() calls but has no effect on a delegation handle
-   * already brokered through `/api/v1/use`, which resolves scopes from an
-   * in-memory snapshot taken at delegation time and is never re-checked
-   * against the Permission row.
+   * The server rechecks current Permission scopes when a delegation is exercised.
    */
   async updatePermission(id: string, input: UpdatePermissionParams): Promise<PermissionRecord> {
     if (this.isLocal) {

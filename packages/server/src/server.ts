@@ -32,8 +32,8 @@ import { createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
-import { CredVault, validateSubDelegation, DelegationChainError, scopeCoveredBy, parseConstraints, constraintsSubsume, unresolvableRankLabels, cumulativeConstraints, producerConstraintViolations, CUMULATIVE_CONSTRAINT_UNENFORCEABLE, parseStrictJson, StrictJsonError, isReservedLinkVaultUserId, ReservedVaultUserIdError, DelegationRevokedError } from '@credninja/vault';
-import type { AgentRecord, Permission, UpdatePermissionInput, AuditEvent, AuditActor, DelegationConstraint, DelegationRevocationResult, RecordDelegationInput, CumulativeLedger, DelegationGrant, VaultEntry } from '@credninja/vault';
+import { CredVault, validateSubDelegation, DelegationChainError, scopeCoveredBy, parseConstraints, constraintsSubsume, unresolvableRankLabels, cumulativeConstraints, producerConstraintViolations, CUMULATIVE_CONSTRAINT_UNENFORCEABLE, parseStrictJson, StrictJsonError, isReservedLinkVaultUserId, ReservedVaultUserIdError, DelegationRevokedError, AGENT_REVOCATION_ALL_USERS } from '@credninja/vault';
+import type { AgentRecord, Permission, UpdatePermissionInput, AuditEvent, AuditActor, DelegationConstraint, DelegationRevocationResult, DelegationRecord, RecordDelegationInput, CumulativeLedger, DelegationGrant, VaultEntry } from '@credninja/vault';
 import { SqliteCumulativeLedger } from '@credninja/vault';
 import {
   receiptActorClaims,
@@ -367,6 +367,18 @@ export function createServer(config: ServerConfig) {
   const startedAtSeconds = Math.floor(Date.now() / 1000);
   if (!config.agentToken && !config.agentRequestVerifier) {
     throw new Error('Either agentToken or agentRequestVerifier is required');
+  }
+  const requireSubjectScopedPermissions = config.requireSubjectScopedPermissions === true;
+  if (requireSubjectScopedPermissions) {
+    if (config.requireBoundAgentUser !== true || !config.agentRequestVerifier) {
+      throw new Error('requireSubjectScopedPermissions requires requireBoundAgentUser and a user-bound agentRequestVerifier');
+    }
+    if (config.vaultStorage !== 'sqlite') {
+      throw new Error('requireSubjectScopedPermissions requires SQLite Permission storage');
+    }
+    if (config.allowAgentsWithoutPermission === true || config.allowRedelegationAfterRevocation === true) {
+      throw new Error('requireSubjectScopedPermissions conflicts with the Permission and revocation opt-outs');
+    }
   }
   assertLinkConfig(config);
   const externalIdentity = config.externalIdentity;
@@ -2712,6 +2724,23 @@ export function createServer(config: ServerConfig) {
     res.status(500).json({ error: fallbackMessage });
   }
 
+  function validPermissionSubject(value: unknown): value is string {
+    return typeof value === 'string' && value.length > 0 && value === value.trim()
+      && value !== AGENT_REVOCATION_ALL_USERS && !isReservedLinkVaultUserId(value);
+  }
+
+  function canWritePermission(res: Response, connectionId: string, subject?: string): boolean {
+    if (requireSubjectScopedPermissions && subject === undefined && !isConnectionId(connectionId)) {
+      res.status(409).json({ error: 'permission_subject_required', message: 'Grant or manage an exact subject Permission in this profile' });
+      return false;
+    }
+    return true;
+  }
+
+  function validScopedPermissionTtl(value: unknown): boolean {
+    return value == null || (typeof value === 'number' && Number.isSafeInteger(value) && value > 0);
+  }
+
   /**
    * POST /admin/permissions — create a Permission record (admin-authenticated).
    *
@@ -2727,6 +2756,7 @@ export function createServer(config: ServerConfig) {
       const body = (req.body ?? {}) as {
         agentId?: unknown;
         connectionId?: unknown;
+        subject?: unknown;
         allowedScopes?: unknown;
         rateLimit?: { maxRequests: number; windowMs: number } | null;
         ttlOverride?: number | null;
@@ -2746,6 +2776,17 @@ export function createServer(config: ServerConfig) {
         res.status(400).json({ error: 'connectionId is required' });
         return;
       }
+      const subject = body.subject;
+      if (subject !== undefined && (!validPermissionSubject(subject)
+        || isConnectionId(body.connectionId) || !getProviderConfig(body.connectionId))) {
+        res.status(400).json({ error: 'invalid_permission_subject', message: 'subject must name one user on a configured ordinary provider' });
+        return;
+      }
+      if (!canWritePermission(res, body.connectionId, subject)) return;
+      if (subject !== undefined && !validScopedPermissionTtl(body.ttlOverride)) {
+        res.status(400).json({ error: 'invalid_permission_ttl', message: 'ttlOverride must be a positive whole number of seconds' });
+        return;
+      }
       if (!Array.isArray(body.allowedScopes) || !body.allowedScopes.every((s) => typeof s === 'string')) {
         res.status(400).json({ error: 'allowedScopes must be an array of strings' });
         return;
@@ -2757,7 +2798,7 @@ export function createServer(config: ServerConfig) {
         return;
       }
 
-      const replaced = await getPermissionIfSupported(body.agentId, body.connectionId);
+      const replaced = await getPermissionIfSupported(body.agentId, body.connectionId, subject);
       const wouldDrop = !replaced ? [] : [
         ...(replaced.requiresApproval && body.requiresApproval === undefined ? ['requiresApproval'] : []),
         ...(replaced.rateLimit && !('rateLimit' in body) ? ['rateLimit'] : []),
@@ -2781,6 +2822,7 @@ export function createServer(config: ServerConfig) {
       const permission = await vault.createPermission({
         agentId: body.agentId,
         connectionId: body.connectionId,
+        ...(subject === undefined ? {} : { subject }),
         allowedScopes: body.allowedScopes,
         rateLimit: body.rateLimit ?? undefined,
         ttlOverride: body.ttlOverride ?? undefined,
@@ -2791,7 +2833,8 @@ export function createServer(config: ServerConfig) {
         expiresAt: parseOptionalExpiresAt(body.expiresAt),
         createdBy: typeof body.createdBy === 'string' && body.createdBy ? body.createdBy : 'admin',
       });
-      const regranted = await vault.clearAgentRevocations(await agentIdsOf(permission.agentId), permission.connectionId);
+      const regranted = await vault.clearAgentRevocations(await agentIdsOf(permission.agentId), permission.connectionId,
+        subject === undefined ? {} : { userId: subject });
 
       writeAuditEventIfSupported({
         id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
@@ -2801,7 +2844,7 @@ export function createServer(config: ServerConfig) {
         resource: { type: 'permission', id: permission.id },
         outcome: 'success',
         correlationId: crypto.randomUUID(),
-        metadata: { agentId: permission.agentId, connectionId: permission.connectionId, ...(regranted > 0 ? { revocationsEnded: regranted } : {}) },
+        metadata: { agentId: permission.agentId, connectionId: permission.connectionId, subject, ...(regranted > 0 ? { revocationsEnded: regranted } : {}) },
       });
 
       res.status(201).json({ permission });
@@ -2823,14 +2866,19 @@ export function createServer(config: ServerConfig) {
     try {
       const agentId = queryStringValue(req.query.agent_id);
       const connectionId = queryStringValue(req.query.connection_id);
+      const subject = req.query.subject;
 
       if (!agentId) {
         res.status(400).json({ error: 'agent_id query parameter is required' });
         return;
       }
+      if (subject !== undefined && !validPermissionSubject(subject)) {
+        res.status(400).json({ error: 'invalid_permission_subject', message: 'subject must name one user' });
+        return;
+      }
 
       if (connectionId) {
-        const permission = await vault.getPermission(agentId, connectionId);
+        const permission = await vault.getPermission(agentId, connectionId, subject);
         if (!permission) {
           res.status(404).json({ error: 'Permission not found' });
           return;
@@ -2839,7 +2887,7 @@ export function createServer(config: ServerConfig) {
         return;
       }
 
-      const permissions = await vault.listPermissions(agentId);
+      const permissions = await vault.listPermissions(agentId, subject);
       res.json({ permissions });
     } catch (err) {
       mapPermissionErrorResponse(res, err, 'Failed to list permissions');
@@ -2862,6 +2910,7 @@ export function createServer(config: ServerConfig) {
       }
 
       const body = (req.body ?? {}) as {
+        subject?: unknown;
         allowedScopes?: string[];
         rateLimit?: { maxRequests: number; windowMs: number } | null;
         ttlOverride?: number | null;
@@ -2871,14 +2920,23 @@ export function createServer(config: ServerConfig) {
         maxDelegationDepth?: number;
         expiresAt?: string | null;
       };
+      if ('subject' in body) {
+        res.status(400).json({ error: 'immutable_permission_subject', message: 'Create a new Permission to name a different subject' });
+        return;
+      }
+      const before = await vault.getPermissionById(id);
+      if (before && !canWritePermission(res, before.connectionId, before.subject)) return;
+      if (before?.subject !== undefined && !validScopedPermissionTtl(body.ttlOverride)) {
+        res.status(400).json({ error: 'invalid_permission_ttl', message: 'ttlOverride must be a positive whole number of seconds' });
+        return;
+      }
 
-      if ('allowedScopes' in body && linkService) {
+      if ('allowedScopes' in body && (linkService || before?.subject !== undefined)) {
         if (!Array.isArray(body.allowedScopes) || !body.allowedScopes.every((s) => typeof s === 'string')) {
           res.status(400).json({ error: 'allowedScopes must be an array of strings' });
           return;
         }
-        const current = await vault.updatePermission(id, {});
-        if (!(await linkPermissionScopesAllowed(res, current.connectionId, body.allowedScopes))) return;
+        if (before && !(await linkPermissionScopesAllowed(res, before.connectionId, body.allowedScopes))) return;
       }
 
       const input: UpdatePermissionInput = {};
@@ -2902,7 +2960,6 @@ export function createServer(config: ServerConfig) {
       if ('maxDelegationDepth' in body) input.maxDelegationDepth = body.maxDelegationDepth;
       if ('expiresAt' in body) input.expiresAt = parseOptionalExpiresAt(body.expiresAt);
 
-      const before = input.requiresApproval === true ? await vault.getPermissionById(id) : null;
       const permission = await vault.updatePermission(id, input);
 
       let delegationsRevoked = 0;
@@ -2911,7 +2968,7 @@ export function createServer(config: ServerConfig) {
         const cause = `permission-approval:${id}`;
         const agentDids = (await agentIdsOf(permission.agentId)).filter((agentId) => agentId.startsWith('did:'));
         for (const agentDid of agentDids) {
-          const cascade = await applyRevocation(await vault.revokeDelegations({ agentOnService: { agentDid, service: permission.connectionId } }), started, {
+          const cascade = await applyRevocation(await vault.revokeDelegations({ agentOnService: { agentDid, service: permission.connectionId, userId: permission.subject } }), started, {
             actor: { type: 'system', id: 'admin' },
             correlationId: crypto.randomUUID(),
             cause,
@@ -2957,12 +3014,14 @@ export function createServer(config: ServerConfig) {
       const existing = await vault.getPermissionById(id);
       let delegationsRevoked = 0;
       if (existing) {
+        if (!canWritePermission(res, existing.connectionId, existing.subject)) return;
         const cause = `permission:${id}`;
         const agentDids = (await agentIdsOf(existing.agentId)).filter((agentId) => agentId.startsWith('did:'));
         for (const agentDid of agentDids) {
-          await vault.revokeConsents({ agentDid, service: existing.connectionId }, cause);
-          approvals.cancel({ agentDid, service: existing.connectionId }, 'permission_revoked');
-          const cascade = await applyRevocation(await vault.revokeDelegations({ agentOnService: { agentDid, service: existing.connectionId } }, { hold: { cause } }), started, {
+          const filter = { agentDid, service: existing.connectionId, subject: existing.subject };
+          await vault.revokeConsents(filter, cause);
+          approvals.cancel(filter, 'permission_revoked');
+          const cascade = await applyRevocation(await vault.revokeDelegations({ agentOnService: { agentDid, service: existing.connectionId, userId: existing.subject } }, { hold: { cause } }), started, {
             actor: { type: 'system', id: 'admin' },
             correlationId,
             cause,
@@ -3003,12 +3062,18 @@ export function createServer(config: ServerConfig) {
         res.status(404).json({ error: 'permission_not_found', message: 'No such Permission. A revoked one is granted again at POST /admin/permissions.' });
         return;
       }
+      if (!canWritePermission(res, permission.connectionId, permission.subject)) return;
       const userId = (req.body as { user_id?: unknown } | undefined)?.user_id;
       if (userId !== undefined && (typeof userId !== 'string' || !userId)) {
         res.status(400).json({ error: 'invalid_request', message: 'user_id must be a non-empty string' });
         return;
       }
-      const ended = await vault.clearAgentRevocations(await agentIdsOf(permission.agentId), permission.connectionId, userId ? { userId } : {});
+      if (permission.subject !== undefined && userId !== undefined && userId !== permission.subject) {
+        res.status(400).json({ error: 'user_id_mismatch', message: 'user_id must match the Permission subject' });
+        return;
+      }
+      const restoreUserId = permission.subject ?? userId;
+      const ended = await vault.clearAgentRevocations(await agentIdsOf(permission.agentId), permission.connectionId, restoreUserId ? { userId: restoreUserId } : {});
       writeAuditEventIfSupported({
         id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
         timestamp: new Date(),
@@ -3017,7 +3082,7 @@ export function createServer(config: ServerConfig) {
         resource: { type: 'permission', id: permission.id },
         outcome: 'success',
         correlationId: crypto.randomUUID(),
-        metadata: { stage: 'holds_ended', count: ended, ...(userId ? { userId } : {}) },
+        metadata: { stage: 'holds_ended', count: ended, ...(restoreUserId ? { userId: restoreUserId } : {}) },
       });
       res.json({ holds_ended: ended, permission });
     } catch (err) {
@@ -3898,10 +3963,10 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
             if (stored) {
               const agentDid = req.body?.agent_did;
               const record = typeof agentDid === 'string' ? await vault.getAgentByDid?.(agentDid) ?? null : null;
-              const permission = typeof agentDid === 'string' ? await permissionForDidAgent(agentDid, record, service) : null;
+              const permission = typeof agentDid === 'string' ? await permissionForDidAgent(agentDid, record, service, resolved.userId) : null;
               storedScopesForGuard.set(req, permission
                 ? withoutRedundantDerivedScopes(service, scopesForDidAgent(service, stored.scopes ?? [], record, permission))
-                : stored.scopes ?? []);
+                : requireSubjectScopedPermissions ? [] : stored.scopes ?? []);
             }
           }
         }
@@ -4818,9 +4883,24 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
    * The Permission of a did:key agent on a service. Stored under its agent
    * record id or under the DID itself, on every path.
    */
-  async function permissionForDidAgent(agentDid: string, record: AgentRecord | null, service: string): Promise<Permission | null> {
-    const byRecord = record ? await getPermissionIfSupported(record.id, service) : null;
-    const byDid = await getPermissionIfSupported(agentDid, service);
+  type EffectivePermission = Permission & { alsoLimitedBy?: Permission };
+
+  function permissionRowIds(permission: EffectivePermission): string[] {
+    return permission.alsoLimitedBy ? [permission.id, permission.alsoLimitedBy.id].sort() : [permission.id];
+  }
+
+  /** Lifetime remaining under scoped rows, measured from a hop's issuance. */
+  function scopedPermissionDeadline(issuedAt: number, ...permissions: Array<Permission | null | undefined>): number {
+    return Math.min(...permissions.flatMap((permission) => permission?.subject === undefined ? [] : [
+      issuedAt + (permission.ttlOverride ?? Infinity),
+      permission.expiresAt ? Math.floor(permission.expiresAt.getTime() / 1000) : Infinity,
+    ]));
+  }
+
+  async function permissionForDidAgent(agentDid: string, record: AgentRecord | null, service: string, subject: string): Promise<EffectivePermission | null> {
+    const scope = requireSubjectScopedPermissions ? subject : undefined;
+    const byRecord = record ? await getPermissionIfSupported(record.id, service, scope) : null;
+    const byDid = await getPermissionIfSupported(agentDid, service, scope);
     if (!byRecord || !byDid || byRecord.id === byDid.id) return byRecord ?? byDid;
     return tightestOf(service, byRecord, byDid);
   }
@@ -4906,15 +4986,37 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     permissionId: string | undefined,
     agentDid: string | undefined,
     service: string,
+    subject: string,
   ): Promise<Permission[] | null> {
     const authorizing = permissionId ? await vault.getPermissionById(permissionId) : null;
     if (permissionId && !authorizing) return null;
     const current = agentDid
-      ? await permissionForDidAgent(agentDid, await vault.getAgentByDid?.(agentDid) ?? null, service)
+      ? await permissionForDidAgent(agentDid, await vault.getAgentByDid?.(agentDid) ?? null, service, subject)
       : null;
+    if (requireSubjectScopedPermissions && (!current || !authorizing
+      || authorizing.subject !== subject || authorizing.connectionId !== service)) return null;
     const limits = [authorizing, current].filter((limit): limit is Permission => limit !== null);
     if (limits.some((limit) => limit.expiresAt && limit.expiresAt.getTime() <= Date.now())) return null;
     return limits;
+  }
+
+  /** Check each persisted hop against its own subject policy, including after replacement. */
+  async function scopedDelegationLimits(record: DelegationRecord | null, service: string, subject: string): Promise<Permission[] | null> {
+    if (!record) return null;
+    const limits: Permission[] = [];
+    const seen = new Set<string>();
+    for (let hop: DelegationRecord | null = record; hop;) {
+      if (seen.has(hop.id) || hop.service !== service || hop.userId !== subject
+        || hop.status !== 'active' || !hop.agentDid || !hop.grant?.permissionId
+        || (hop.expiresAt && Date.parse(hop.expiresAt) <= Date.now())) return null;
+      seen.add(hop.id);
+      const current = await permissionLimitsNow(hop.grant.permissionId, hop.agentDid, service, subject);
+      if (current === null || scopedPermissionDeadline(Math.floor(Date.parse(hop.createdAt) / 1000), ...current) <= Math.floor(Date.now() / 1000)) return null;
+      limits.push(...current);
+      if (hop.parentId === null) return limits;
+      hop = await vault.getDelegation(hop.parentId);
+    }
+    return null;
   }
 
   async function scopesAllowedNow(
@@ -4923,8 +5025,10 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     connection?: ConnectionSnapshot,
   ): Promise<string[]> {
     const { service } = delegation;
-    const permissionId = (await vault.getDelegation(delegationId))?.grant?.permissionId;
-    const limits = await permissionLimitsNow(permissionId, delegation.agentDid, service);
+    const record = await vault.getDelegation(delegationId);
+    const limits = requireSubjectScopedPermissions
+      ? await scopedDelegationLimits(record, service, delegation.userId)
+      : await permissionLimitsNow(record?.grant?.permissionId, delegation.agentDid, service, delegation.userId);
     if (limits === null) return [];
     if (limits.length === 0) return allowAgentsWithoutPermission ? delegation.scopes : [];
     const row = connection ?? await connectionSnapshot(service, delegation.userId);
@@ -4973,7 +5077,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
   }
 
   /** Two Permissions for one agent: neither can widen the other, so it gets the limits of both. */
-  function tightestOf(service: string, a: Permission, b: Permission): Permission & { alsoLimitedBy?: Permission } {
+  function tightestOf(service: string, a: Permission, b: Permission): EffectivePermission {
     const covered = (list: string[], scope: string) => permissionCovers(service, list, scope, widestDerivedReadSources());
     const rate = (limit: Permission['rateLimit']) => (limit ? limit.maxRequests / limit.windowMs : Infinity);
     const tighterRate = rate(a.rateLimit) <= rate(b.rateLimit) ? a : b;
@@ -4998,6 +5102,9 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
 
   /** Why a did:key agent holds no Permission, and what fixes it. */
   function permissionRequiredMessage(agentDid: string, service: string): string {
+    if (requireSubjectScopedPermissions) {
+      return `Agent ${agentDid} needs a Permission for the verified user on ${service}. Grant it at POST /admin/permissions with subject.`;
+    }
     return config.vaultStorage === 'sqlite'
       ? `Agent ${agentDid} holds no Permission for ${service}. An operator grants one at POST /admin/permissions (agentId, connectionId, allowedScopes).`
       : `Agent ${agentDid} holds no Permission for ${service}, and this vault cannot store one. Run with VAULT_STORAGE=sqlite and grant it at POST /admin/permissions, or set the deprecated CRED_ALLOW_AGENTS_WITHOUT_PERMISSION=true.`;
@@ -5074,7 +5181,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     res.status(code === 'rate_limited' ? 429 : 403).json({ error: code, message: messages[code] ?? code });
   }
 
-  async function getPermissionIfSupported(principalId: string, service: string) {
+  async function getPermissionIfSupported(principalId: string, service: string, subject?: string) {
+    if (subject !== undefined) return vault.getPermission(principalId, service, subject);
     if (!vault.getPermission) {
       return null;
     }
@@ -5440,7 +5548,9 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       if ((await vault.getAgentByDid?.(record.agentDid))?.status === 'suspended') {
         return { refused: 'agent_suspended', ...refusedFor };
       }
-      const limits = await permissionLimitsNow(grant.permissionId, record.agentDid, record.service);
+      const limits = requireSubjectScopedPermissions
+        ? await scopedDelegationLimits(record, record.service, record.userId)
+        : await permissionLimitsNow(grant.permissionId, record.agentDid, record.service, record.userId);
       if (limits === null || (limits.length === 0 && !allowAgentsWithoutPermission)) {
         return { refused: 'permission_lapsed', ...refusedFor };
       }
@@ -6368,7 +6478,12 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
 
         principalId = resolved.principal.principalId;
         principalFingerprint = resolved.principal.fingerprint;
-        const permission = await getPermissionIfSupported(principalId, service);
+        const permission = await getPermissionIfSupported(principalId, service, requireSubjectScopedPermissions ? userId : undefined);
+        if (requireSubjectScopedPermissions && !permission) {
+          denyAgentStanding(principalId, service, userId, 'permission_required', correlationId);
+          res.status(403).json({ error: 'permission_required', message: permissionRequiredMessage(principalId, service) });
+          return;
+        }
         authorizingPermission = permission;
         const permissionDenied = permission ? await permissionRefusal(permission) : null;
         if (permissionDenied) {
@@ -6410,7 +6525,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           return;
         }
         if (standing.bypassed) enforcementOptOuts.push('redelegation_after_revocation');
-        const agentPermission = await permissionForDidAgent(agentDid, didAgentRecord, service);
+        const agentPermission = await permissionForDidAgent(agentDid, didAgentRecord, service, userId);
         if (agentPermission) {
           didPermission = agentPermission;
           authorizingPermission ??= agentPermission;
@@ -6474,7 +6589,17 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       }
 
       const delegationId = `del_${crypto.randomUUID().replace(/-/g, '')}`;
-      const expiresIn = handleLifetimeSeconds(entry.expiresAt);
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const deadline = scopedPermissionDeadline(nowSeconds, authorizingPermission, didPermission);
+      if (tokenFormat === 'raw' && deadline < (entry.expiresAt ? Math.ceil(entry.expiresAt.getTime() / 1000) : Infinity)) {
+        res.status(403).json({ error: 'raw_token_wider_than_grant', message: 'The provider token would outlive this Permission. Request token_format "handle".' });
+        return;
+      }
+      const expiresIn = Math.min(handleLifetimeSeconds(entry.expiresAt), deadline - nowSeconds);
+      if (expiresIn <= 0) {
+        refusePermission(res, 'permission_expired');
+        return;
+      }
 
       const receipt = agentDid
         ? createReceipt({
@@ -6485,6 +6610,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
             scopes: grantedScopes,
             delegationId,
             chainDepth: 0,
+            ...(Number.isFinite(deadline) ? { expiresAtSecondsCeiling: deadline } : {}),
             receiptClaims: extractTrustedReceiptClaims(req),
             constraints: rootConstraints.constraints,
             ...(chainProfile.wanted ? { chainProfile: { format: 'agent_delegation' as const, jti: delegationId, scopeMapping: 'identity' as const } } : {}),
@@ -6551,7 +6677,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         service,
         userId,
         chainDepth: 0,
-        expiresAt: new Date(Date.now() + expiresIn * 1000).toISOString(),
+        expiresAt: new Date(Math.min(Date.now() + expiresIn * 1000, deadline * 1000)).toISOString(),
         ...(grant ? { grant } : {}),
       }, correlationId);
       if (!recorded) return;
@@ -7464,10 +7590,16 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         if (standing.bypassed && subdelegationOptOuts.length === 0) subdelegationOptOuts.push('redelegation_after_revocation');
       }
 
-      const permission = await permissionForDidAgent(agentDid, agentRecord as AgentRecord | null, service);
+      const permission = await permissionForDidAgent(agentDid, agentRecord as AgentRecord | null, service, userId);
       const parentPermission = parent.sub.startsWith('did:')
-        ? await permissionForDidAgent(parent.sub, await vault.getAgentByDid?.(parent.sub) ?? null, service)
+        ? await permissionForDidAgent(parent.sub, await vault.getAgentByDid?.(parent.sub) ?? null, service, userId)
         : null;
+      const scopedParentLimits = requireSubjectScopedPermissions && parentRecord?.agentDid === parent.sub
+        ? await scopedDelegationLimits(parentRecord, service, userId) : null;
+      if (requireSubjectScopedPermissions && (!parentPermission || scopedParentLimits === null)) {
+        res.status(403).json({ error: 'permission_required', message: 'The parent needs an active subject-scoped delegation. Ask for a new parent delegation.' });
+        return;
+      }
       if (parentPermission && !parentPermission.delegatable) {
         res.status(403).json({ error: 'Permission is not delegatable', code: 'delegation_not_allowed' });
         return;
@@ -7516,7 +7648,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         const tokenScopes = await tokenScopesForHop();
         const uncoveredScopes = [...new Set(handoffScopes.filter((scope) =>
           scopeCoveredBy(receiptScopes, scope)
-          && !permissionCovers(service, parentPermission.allowedScopes, scope, tokenScopes),
+          && [parentPermission, ...(scopedParentLimits ?? [])].some((limit) => !permissionCovers(service, limit.allowedScopes, scope, tokenScopes)),
         ))];
         if (uncoveredScopes.length > 0) {
           writeAuditEventIfSupported({
@@ -7721,15 +7853,21 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       }
 
       const entryExpiresIn = handleLifetimeSeconds(entry.expiresAt);
-      const expiresIn = parentExpiryBound !== undefined
+      const parentBoundLifetime = parentExpiryBound !== undefined
         ? Math.max(1, Math.min(entryExpiresIn, parentExpiryBound - nowSecondsForChild))
         : entryExpiresIn;
+      const childDeadline = scopedPermissionDeadline(nowSecondsForChild, permission);
+      const expiresIn = Math.min(parentBoundLifetime, childDeadline - nowSecondsForChild);
+      if (expiresIn <= 0) {
+        refusePermission(res, 'permission_expired');
+        return;
+      }
 
       const delegationId = `del_${crypto.randomUUID().replace(/-/g, '')}`;
       const parentReceiptHash = crypto.createHash('sha256').update(parentReceipt).digest('hex');
 
       const receipt = createReceipt({
-        expiresAtSecondsCeiling: parentExpiryBound,
+        expiresAtSecondsCeiling: Number.isFinite(childDeadline) ? Math.min(parentExpiryBound ?? Infinity, childDeadline) : parentExpiryBound,
         agentDid,
         service,
         userId,
@@ -7835,7 +7973,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         service,
         userId,
         chainDepth: validation.chainDepth,
-        expiresAt: new Date(Date.now() + expiresIn * 1000).toISOString(),
+        expiresAt: new Date(Math.min(Date.now() + expiresIn * 1000, childDeadline * 1000)).toISOString(),
         grant: grantState,
       }, correlationId);
       if (!recorded) return;
@@ -8120,7 +8258,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         return;
       }
       const approvalOptOuts = standing.bypassed ? ['redelegation_after_revocation'] : [];
-      const permission = await permissionForDidAgent(agentDid, agentCheck.record, service);
+      const permission = await permissionForDidAgent(agentDid, agentCheck.record, service, subject);
       if (!permission && !allowAgentsWithoutPermission) {
         denyAgentStanding(agentDid, service, subject, 'permission_required', crypto.randomUUID());
         res.status(403).json({ error: 'permission_required', error_description: permissionRequiredMessage(agentDid, service) });
@@ -8174,6 +8312,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           agentDid,
           jkt,
           service,
+          ...(requireSubjectScopedPermissions ? { permissionIds: permissionRowIds(permission) } : {}),
           appClientId: typeof body.appClientId === 'string' ? body.appClientId : 'local',
           scopes: grantedScopes,
           ...(capabilities ? { capabilities } : {}),
@@ -8236,9 +8375,10 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       refuse('The agent\'s access to this service was revoked; it needs a new Permission');
       return;
     }
-    const permission = await permissionForDidAgent(request.agentDid, agentCheck.record, request.service);
+    const permission = await permissionForDidAgent(request.agentDid, agentCheck.record, request.service, request.subject);
     if (!permission?.requiresApproval
       || (permission.expiresAt && permission.expiresAt.getTime() <= Date.now())
+      || (requireSubjectScopedPermissions && permissionRowIds(permission).join(',') !== request.permissionIds?.join(','))
       || !approvalCovers(request.approver, permission.approver)) {
       refuse('The Permission behind this approval changed; ask again');
       return;
@@ -8254,7 +8394,13 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       return;
     }
     const delegationId = `del_${crypto.randomUUID().replace(/-/g, '')}`;
-    const expiresIn = handleLifetimeSeconds(vaultEntry.entry.expiresAt);
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const deadline = scopedPermissionDeadline(nowSeconds, permission);
+    const expiresIn = Math.min(handleLifetimeSeconds(vaultEntry.entry.expiresAt), deadline - nowSeconds);
+    if (expiresIn <= 0) {
+      refuse('The Permission behind this approval has expired');
+      return;
+    }
     const capabilities = (request.capabilities as CredDelegationDetail[] | undefined) ?? capabilitiesFor(request.service, request.scopes);
     const constraints = request.constraints as DelegationConstraint[];
     const receipt = createReceipt({
@@ -8265,6 +8411,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       scopes: request.scopes,
       delegationId,
       chainDepth: 0,
+      ...(Number.isFinite(deadline) ? { expiresAtSecondsCeiling: deadline } : {}),
       constraints,
     });
     const consentId = `consent_${crypto.randomBytes(16).toString('hex')}`;
@@ -8287,7 +8434,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       service: request.service,
       userId: request.subject,
       chainDepth: 0,
-      expiresAt: new Date(Date.now() + expiresIn * 1000).toISOString(),
+      expiresAt: new Date(Math.min(Date.now() + expiresIn * 1000, deadline * 1000)).toISOString(),
       grant,
     }, crypto.randomUUID());
     if (!recorded) return;
@@ -8511,6 +8658,16 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
         path: '/api/v1/token',
         resource: { type: 'token', id: `${pending.service}/${pending.userId}` },
       })) return;
+      if (requireSubjectScopedPermissions) {
+        const candidate = await vault.getDelegation(pending.delegationId);
+        const limits = await scopedDelegationLimits(candidate, pending.service, pending.userId);
+        const stored = await connectionSnapshot(pending.service, pending.userId);
+        if (!limits || !candidate?.grant || !stored.entry || !candidate.grant.scopes.every((scope) =>
+          limits.every((limit) => permissionCovers(pending.service, limit.allowedScopes, scope, stored.held)))) {
+          res.status(400).json({ error: 'invalid_grant', error_description: 'The subject Permission behind this grant changed. Ask for a new delegation.' });
+          return;
+        }
+      }
       const grant = delegationGrants.redeem(body.subject_token);
       if (!grant) {
         res.status(400).json({ error: 'invalid_grant', error_description: 'The delegation grant is unknown, expired, or already redeemed' });

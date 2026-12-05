@@ -47,6 +47,8 @@ export interface Permission {
   id: string;
   agentId: string;
   connectionId: string;
+  /** Exact ordinary connection subject. Omitted on legacy and Cred Link rows. */
+  readonly subject?: string;
   allowedScopes: string[];
   rateLimit?: PermissionRateLimit;
   ttlOverride?: number;
@@ -79,7 +81,7 @@ export interface Permission {
  * single-statement update — never a read-merge-write).
  */
 export type UpdatePermissionInput = Partial<
-  Omit<Permission, 'id' | 'agentId' | 'connectionId' | 'createdBy' | 'createdAt' | 'updatedAt'>
+  Omit<Permission, 'id' | 'agentId' | 'connectionId' | 'subject' | 'createdBy' | 'createdAt' | 'updatedAt'>
 >;
 
 export type {
@@ -174,6 +176,7 @@ export interface PermissionRow {
   id: string;
   agent_id: string;
   connection_id: string;
+  subject?: string | null;
   allowed_scopes: string;
   rate_limit_max: number | null;
   rate_limit_window_ms: number | null;
@@ -202,7 +205,7 @@ export interface PermissionRow {
  */
 export type PermissionRowUpdate = Omit<
   Partial<PermissionRow>,
-  'id' | 'agent_id' | 'connection_id' | 'created_at' | 'created_by'
+  'id' | 'agent_id' | 'connection_id' | 'subject' | 'created_at' | 'created_by'
 >;
 
 /**

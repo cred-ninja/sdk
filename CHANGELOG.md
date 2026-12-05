@@ -8,6 +8,10 @@
   workspace to match ESLint 10. Node 24 and 26 support is unchanged. (#165)
 - Add the opt-in `requireBoundAgentUser` server setting. User-scoped agent
   routes outside Cred Link require an authenticated user binding when enabled. (#201)
+- Add subject-scoped Permissions for ordinary server connections. With
+  `requireSubjectScopedPermissions` enabled, issuance and brokered exercise require an
+  exact Permission for the verified subject. Existing SQLite rows keep their IDs
+  and work in compatibility mode. Cred Link keeps its connection-based Permissions. (#104)
 
 ## [2.2.0] - 2026-12-04
 

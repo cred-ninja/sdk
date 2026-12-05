@@ -74,6 +74,7 @@ export interface StorageBackend {
 
   storePermission?(row: PermissionRow): void | Promise<void>;
   getPermission?(agentId: string, connectionId: string): PermissionRow | null | Promise<PermissionRow | null>;
+  getSubjectPermission?(agentId: string, connectionId: string, subject: string): PermissionRow | null | Promise<PermissionRow | null>;
   getPermissionById?(id: string): PermissionRow | null | Promise<PermissionRow | null>;
   listPermissions?(agentId: string): PermissionRow[] | Promise<PermissionRow[]>;
   /**

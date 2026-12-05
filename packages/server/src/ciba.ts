@@ -47,6 +47,8 @@ export interface ApprovalRequest {
   /** RFC 7638 thumbprint of the agent key the request is bound to. */
   jkt: string;
   service: string;
+  /** The subject Permission rows that authorized this request. */
+  permissionIds?: string[];
   appClientId: string;
   scopes: string[];
   /** Validated `authorization_details`, when the agent asked for them. */

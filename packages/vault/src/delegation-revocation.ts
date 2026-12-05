@@ -92,7 +92,7 @@ export interface DelegationRevocationSeed {
    * Revokes every delegation issued to one agent on one service: used when
    * the Permission that authorized them is revoked.
    */
-  agentOnService?: { agentDid: string; service: string };
+  agentOnService?: { agentDid: string; service: string; userId?: string };
 }
 
 /** Which holds to read. Absent fields match any; a user also matches holds for every user. */
@@ -309,7 +309,8 @@ export class MemoryDelegationStore {
       : [];
     const byAgentOnService = seed.agentOnService
       ? [...this.records.values()]
-          .filter((r) => r.agentDid === seed.agentOnService!.agentDid && r.service === seed.agentOnService!.service)
+          .filter((r) => r.agentDid === seed.agentOnService!.agentDid && r.service === seed.agentOnService!.service
+            && (seed.agentOnService!.userId === undefined || r.userId === seed.agentOnService!.userId))
           .map((r) => r.id)
       : [];
     const seeds = [...(seed.delegationIds ?? []), ...(seed.agentDid ? this.byAgent.get(seed.agentDid) ?? [] : []), ...byConnection, ...byAgentOnService];

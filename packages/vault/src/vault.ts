@@ -652,14 +652,14 @@ export class CredVault {
     return this.getPermissionStore().create(permission);
   }
 
-  async getPermission(agentId: string, connectionId: string): Promise<Permission | null> {
+  async getPermission(agentId: string, connectionId: string, subject?: string): Promise<Permission | null> {
     await this.ensureInit();
-    return this.getPermissionStore().get(agentId, connectionId);
+    return this.getPermissionStore().get(agentId, connectionId, subject);
   }
 
-  async listPermissions(agentId: string): Promise<Permission[]> {
+  async listPermissions(agentId: string, subject?: string): Promise<Permission[]> {
     await this.ensureInit();
-    return this.getPermissionStore().list(agentId);
+    return this.getPermissionStore().list(agentId, subject);
   }
 
   /**
@@ -724,8 +724,8 @@ export class CredVault {
 
   /**
    * Atomically update a subset of an existing permission's fields (scope
-   * ceiling, rate limit, TTL override, etc). Cannot move the permission to a
-   * different (agentId, connectionId) pair. Narrowing `allowedScopes` constrains
+   * ceiling, rate limit, TTL override, etc). The agent, connection and subject
+   * are immutable. Narrowing `allowedScopes` constrains
    * future delegations, and `POST /api/v1/use` re-reads the Permission on each
    * exercise, so it reaches live ones too.
    */

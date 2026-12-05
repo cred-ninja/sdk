@@ -113,9 +113,11 @@ ADMIN_TOKEN=${adminToken}
 # Agent token (agents use this to request credentials)
 # user_id is NOT an authorization boundary for this token. Whoever holds it can
 # name any user_id and act on that user's connections, within what the named
-# agent's Permission allows, and a Permission is per agent and service, not per
-# user. Give it only to agents you trust with every user of this server. To bind
-# callers to one user each, configure a custom agentRequestVerifier.
+# agent's Permission allows. The generated server grants by agent and service.
+# Give this token only to agents you trust with every user of this server.
+# For exact subject Permissions, use a custom createServer() entry point with
+# a user-bound agentRequestVerifier, requireBoundAgentUser and
+# requireSubjectScopedPermissions. See the generated README for setup.
 AGENT_TOKEN=${agentToken}
 
 # Every request names the user it acts for (user_id). This stops a request

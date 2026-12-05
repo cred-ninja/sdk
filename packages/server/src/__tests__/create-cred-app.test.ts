@@ -237,10 +237,14 @@ describe('create-cred-app', () => {
     expect(target.seen).toEqual([]);
   });
 
-  it('says plainly that user_id is not an authorization boundary for the agent token', async () => {
+  it('preserves the shared agent token warning and documents the subject-scoped profile', async () => {
     const { dir } = await generate();
-    expect(fs.readFileSync(path.join(dir, '.env'), 'utf8')).toContain('user_id is NOT an authorization boundary');
-    expect(fs.readFileSync(path.join(dir, 'README.md'), 'utf8')).toContain('is not an authorization boundary');
+    const env = fs.readFileSync(path.join(dir, '.env'), 'utf8');
+    const readme = fs.readFileSync(path.join(dir, 'README.md'), 'utf8');
+    expect(env).toContain('user_id is NOT an authorization boundary');
+    expect(readme).toContain('is not an authorization boundary');
+    expect(env).toContain('requireSubjectScopedPermissions');
+    expect(readme).toContain('requireSubjectScopedPermissions: true');
   });
 
   it('demonstrates that boundary: one agent token and Permission reach every user', async () => {
