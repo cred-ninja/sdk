@@ -18,6 +18,7 @@ export const CRED_PUBLIC_KEY_HEX = 'ed50f12caeed3e3054be071c2884fda47752a02b5d98
 
 const DEFAULT_RECEIPT_MAX_AGE_SECONDS = 3600;
 const RECEIPT_CLOCK_SKEW_SECONDS = 60;
+const RECEIPT_ALG = 'EdDSA';
 
 export type AgentStatus = 'active' | 'suspended' | 'revoked';
 
@@ -60,6 +61,8 @@ export interface VerifyReceiptOptions {
   expectedDid: string;
   /** Cred's public key in hex format (defaults to CRED_PUBLIC_KEY_HEX) */
   credPublicKey?: string;
+  /** Local receipt algorithm allowlist. Defaults to ['EdDSA'], the only supported list. */
+  acceptedAlgs?: readonly [typeof RECEIPT_ALG];
   /**
    * Max age (seconds) allowed for legacy receipts that predate the `exp`
    * claim (falls back to `iat` + this value). Defaults to 3600 (1 hour) to
@@ -226,6 +229,15 @@ export async function verifyDelegationReceipt(
   }
 
   try {
+    const { acceptedAlgs = [RECEIPT_ALG] } = opts;
+    if (!Array.isArray(acceptedAlgs) || acceptedAlgs.length !== 1) {
+      return false;
+    }
+    const acceptedAlg = acceptedAlgs[0];
+    if (acceptedAlg !== RECEIPT_ALG) {
+      return false;
+    }
+
     const parts = receipt.split('.');
     if (parts.length !== 3) {
       return false;
@@ -234,7 +246,7 @@ export async function verifyDelegationReceipt(
     const [headerB64, payloadB64, signatureB64] = parts;
 
     const header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8'));
-    if (header.alg !== 'EdDSA' || header.typ !== 'JWT') {
+    if (header.alg !== acceptedAlg || header.typ !== 'JWT') {
       return false;
     }
 

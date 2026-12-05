@@ -294,8 +294,14 @@ const { receipt } = await cred.delegateHandle({
 // Verify the receipt
 const valid = await verifyDelegationReceipt(receipt!, {
   expectedDid: identity.did,
+  acceptedAlgs: ['EdDSA'],
 });
 ```
+
+`acceptedAlgs` sets the local signature algorithm allowlist for this receipt
+verification. It defaults to `['EdDSA']`, which verifies the existing `EdDSA`
+wire label with an Ed25519 key. The reader returns `false` for any other
+allowlist, including an empty list.
 
 ## Supported services
 

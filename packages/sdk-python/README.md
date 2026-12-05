@@ -56,6 +56,23 @@ events = cred.use(
 
 ## API
 
+### Verify a delegation receipt
+
+```python
+from cred import verify_delegation_receipt
+
+valid = verify_delegation_receipt(
+    handle.receipt,
+    expected_did=identity.did,
+    accepted_algs=["EdDSA"],
+)
+```
+
+`accepted_algs` sets the local signature algorithm allowlist for this receipt
+verification. It defaults to `("EdDSA",)`, which verifies the existing `EdDSA`
+wire label with an Ed25519 key. The reader returns `False` for any other
+allowlist, including an empty list.
+
 ### Integration support (since 2.2.0)
 
 `cred.integration_support` is a supported public module for independently

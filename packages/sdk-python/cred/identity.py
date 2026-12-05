@@ -11,8 +11,9 @@ import hashlib
 import json
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Optional, Protocol
+from typing import Any, Final, Literal, Optional, Protocol
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
@@ -39,6 +40,7 @@ def _encode_base58(data: bytes) -> str:
 
 
 _ED25519_MULTICODEC_PREFIX = bytes([0xED, 0x01])
+_RECEIPT_ALG: Final = "EdDSA"
 
 
 @dataclass
@@ -292,6 +294,8 @@ def verify_delegation_receipt(
     receipt: Optional[str],
     expected_did: str,
     cred_public_key: Optional[str] = None,
+    *,
+    accepted_algs: Sequence[Literal["EdDSA"]] = (_RECEIPT_ALG,),
 ) -> bool:
     """Verify a delegation receipt from the Cred API.
 
@@ -302,6 +306,8 @@ def verify_delegation_receipt(
         receipt: JWS compact serialization string (or None).
         expected_did: Expected agent DID (sub claim in receipt payload).
         cred_public_key: Cred's public key in hex format (defaults to CRED_PUBLIC_KEY_HEX).
+        accepted_algs: Local receipt algorithm allowlist. Defaults to ("EdDSA",),
+            the only supported selection.
 
     Returns:
         True if receipt is valid and matches expected DID, False otherwise.
@@ -318,6 +324,12 @@ def verify_delegation_receipt(
         raise ValueError("CRED_PUBLIC_KEY_HEX is placeholder — cannot verify receipts")
 
     try:
+        if not isinstance(accepted_algs, Sequence) or len(accepted_algs) != 1:
+            return False
+        accepted_alg = accepted_algs[0]
+        if type(accepted_alg) is not str or accepted_alg != _RECEIPT_ALG:
+            return False
+
         parts = receipt.split(".")
         if len(parts) != 3:
             return False
@@ -325,7 +337,7 @@ def verify_delegation_receipt(
         header_b64, payload_b64, signature_b64 = parts
 
         header = json.loads(_base64url_decode(header_b64).decode("utf-8"))
-        if header.get("alg") != "EdDSA" or header.get("typ") != "JWT":
+        if header.get("alg") != accepted_alg or header.get("typ") != "JWT":
             return False
 
         payload = json.loads(_base64url_decode(payload_b64).decode("utf-8"))
