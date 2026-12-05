@@ -37,7 +37,7 @@
     "node": "^22.0.0 || ^24.0.0 || >=26.0.0"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@credninja/sdk": "^2.2.0",
     "@credninja/guard": "^2.2.0"
   },
@@ -58,7 +58,7 @@
     "@types/node": "^26.6.11",
     "fast-check": "^4.11.0",
     "tsx": "^4.7.0",
-    "vitest": "^5.1.1"
+    "vitest": "^5.1.2"
   },
   "repository": {
     "type": "git",
