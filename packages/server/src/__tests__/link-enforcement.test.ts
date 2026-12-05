@@ -381,13 +381,14 @@ describe('Link Delegation Tokens', () => {
     expect(minted.body.expires_in).toBe(60);
   });
 
-  it('are restored from the vault after a restart with their Link binding, so the grant still decides', async () => {
-    const hx = await harness();
+  async function checkLinkGrantAfterRestart(strict: boolean) {
+    const hx = await harness({ requireBoundAgentUser: strict, requireSubjectScopedPermissions: strict });
     const client = await registerClient(hx.app);
     const connectionId = await connectAndActivate(hx.app, client);
     const minted = await delegate(hx.app, { connection_id: connectionId, scopes: ['calendar.readonly'] });
     expect(minted.status).toBe(200);
     const call = { delegation_id: minted.body.delegation_id, url: CALENDAR_URL, method: 'GET' };
+    expect((await use(hx.app, call)).status).toBe(200);
 
     const next = await hx.restart();
     expect((await use(next.app, call)).status).toBe(200);
@@ -395,6 +396,14 @@ describe('Link Delegation Tokens', () => {
     const refused = await use(next.app, call);
     expect(refused.status).toBe(403);
     expect(refused.body.error).toBe('grant_revoked');
+  }
+
+  it('are restored from the vault after a restart with their Link binding, so the grant still decides', async () => {
+    await checkLinkGrantAfterRestart(false);
+  });
+
+  it('restores the Link grant when strict ordinary Permissions are enabled', async () => {
+    await checkLinkGrantAfterRestart(true);
   });
 });
 
@@ -657,7 +666,7 @@ describe('TOFU identity for Link checks', () => {
 });
 
 describe('Guard integration for Link calls', () => {
-  it('passes the Link context from verified state and includes code in guard denials', async () => {
+  it.each([false, true])('passes verified Link context to Guard with subject binding set to %s', async (strict) => {
     const seen: GuardContext[] = [];
     let hooksRef: Harness | null = null;
     const recorder: CredPolicy = {
@@ -673,7 +682,7 @@ describe('Guard integration for Link calls', () => {
         recorder,
       ],
     });
-    const { app, server } = await harness({ guard });
+    const { app, server } = await harness({ guard, requireBoundAgentUser: strict, requireSubjectScopedPermissions: strict });
     hooksRef = h;
     const client = await registerClient(app);
     const connectionId = await connectAndActivate(app, client);

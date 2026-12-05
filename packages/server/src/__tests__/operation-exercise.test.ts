@@ -74,6 +74,34 @@ function issueResponse() {
 }
 
 describe('POST /exercise', () => {
+  it('requires reissue of an ordinary compatibility handle when strict Permissions are enabled', async () => {
+    const { app, config } = await setup({
+      allowAgentsWithoutPermission: undefined,
+      requireBoundAgentUser: true,
+      agentRequestVerifier: (req) => req.headers.authorization === `Bearer ${TOKEN}`
+        ? { ok: true, principal: { type: 'custom', principalId: 'fixture', userId: 'alice' } }
+        : { ok: false, status: 401, error: 'fixture authentication required' },
+    });
+    const agent = await newAgent();
+    const permission = { agentId: agent.did, connectionId: 'github', allowedScopes: SCOPES };
+    const grant = (target: App, subject?: string) => request(target).post('/admin/permissions')
+      .set('Authorization', `Bearer ${ADMIN}`).send({ ...permission, subject }).expect(201);
+    await grant(app);
+    const old = await mint(app, agent);
+
+    const strict = createServer({ ...config, requireSubjectScopedPermissions: true });
+    await strict.vault.init();
+    await grant(strict.app, 'alice');
+    const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => issueResponse());
+    expect((await operate(strict.app, agent, old.token).expect(403)).body).toMatchObject({
+      error: 'scope_insufficient', message: expect.stringMatching(/Reissue it from current authorization/),
+    });
+    expect(upstream).not.toHaveBeenCalled();
+    const fresh = await mint(strict.app, agent);
+    await operate(strict.app, agent, fresh.token).expect(200);
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
+
   it('enforces the proof algorithm on both broker routes for a token issued before the restriction', async () => {
     const { app, config } = await setup();
     const agent = await newAgent();

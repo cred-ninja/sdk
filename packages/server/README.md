@@ -280,13 +280,23 @@ Configure that provider separately with the `CRED_CIBA_*` settings.
 ### Single-process deployment for approvals and grants
 
 Run CIBA approvals and delegation-grant exchange on one Cred server process.
-Send approval initiation, decisions, and polls to that process. Send grant
-creation and redemption to the same process. Cred keeps pending approvals,
-approval link signing keys, outstanding delegation grants, and actor-token
-replay records in that process.
+Send approval initiation, decisions, polls and cancellation to that process.
+For cancellation, this includes `POST /admin/consents/revoke` with `subject`
+or `agent_did`, and Permission or agent revocations through
+`DELETE /admin/permissions/:id` and `DELETE /admin/agents/:agentId`. Route
+other operations that cancel affected approvals there too, including
+delegation revocations and Permission updates that require approval and
+revoke existing delegations.
+
+Send all `POST /api/v1/subdelegate` requests and grant redemptions to the
+same process. Cred keeps pending approvals, approval link signing keys,
+outstanding delegation grants and the actor-token replay history for direct
+subdelegation and grant exchange in that process.
 
 After a restart, request approval again for pending requests that did not
 produce a token, and obtain fresh grants for exchanges still in progress.
+The process starts with an empty local replay history. Send a fresh proof or
+assertion for each request.
 Consents already recorded in the vault follow their configured retention and
 revocation rules.
 
@@ -708,8 +718,15 @@ in force and can be managed in compatibility mode.
 
 Root and child issuance, approval, grant redemption and brokered exercise
 require the exact subject's Permission. When the same agent has a matching
-row under both its record ID and DID, both limit its authority. A missing,
-expired or denied row never triggers an unscoped retry in the subject profile.
+row under both its record ID and DID, both limit its authority. Newly issued
+ordinary handles and pending delegation grants record every authorizing
+Permission at each hop. An in-place scope reduction applies to existing
+authority. Replacing any recorded row requires a fresh delegation. The server
+refuses an ordinary handle or parent receipt if any hop lacks a complete
+record of its issuing Permission IDs. Follow the
+[upgrade checklist](#reissue-strict-subject-scoped-delegations)
+to reissue the affected root and child delegations. A missing, expired or
+denied row never triggers an unscoped retry in the subject profile.
 Subject `ttlOverride` is a positive whole number of seconds. A raw provider
 token must already satisfy any subject Permission deadline. The legacy raw GET
 continues to require the legacy compatibility gates. Connection revocation
@@ -718,10 +735,39 @@ its existing Permissions keyed by Link connection ID.
 
 Provision the exact rows before enabling the profile. The migration preserves
 existing unscoped row IDs and limits, and the server still uses them in
-compatibility mode. In the subject profile unscoped ordinary rows are
-read-only. Request new delegations for handles issued under unscoped rows.
+compatibility mode. In the subject profile unscoped ordinary rows are read-only.
 Back up the SQLite vault before upgrading. For a binary rollback, restore the
 pre-migration backup because older binaries expect the previous unique key.
+
+#### Reissue strict subject-scoped delegations
+
+With `requireSubjectScopedPermissions: true`, an ordinary handle or receipt
+requires the recorded IDs of every authorizing Permission at each hop. This
+applies to older unscoped delegations and earlier strict delegations that
+recorded a single Permission ID without the complete set. Even a recently
+issued child needs reissue if one of its ancestors lacks that record. The
+server refuses exercise with `403 scope_insufficient` and subdelegation with
+`403 permission_required`. Both responses instruct the caller to reissue.
+An in-flight exchange grant with incomplete lineage returns `400 invalid_grant`.
+
+1. Back up the SQLite vault. Check that the user-bound verifier supplies each
+   canonical subject, and provision the required subject-scoped Permission rows
+   for the intended root agents and recipients.
+2. Restart with the upgraded server and the strict profile enabled. For each
+   affected root, have its agent request a fresh handle and receipt using
+   `POST /api/v1/delegate` with its normal authentication and proof. If the
+   Permission requires approval, start a fresh request at `POST /bc-authorize`,
+   obtain approval, and redeem it at `POST /api/v1/token`.
+3. Recreate child delegations in order from the new parent receipts using
+   `POST /api/v1/subdelegate`. If the workflow uses exchange grants, request a
+   fresh grant and have the recipient redeem it at `POST /api/v1/token`.
+   Pending approvals and unredeemed exchange grants are process-local and
+   need to be recreated after a restart.
+4. Replace the affected handles and receipts in clients and queued jobs before
+   resuming those workflows.
+
+Deployments using ordinary compatibility mode and Cred Link clients continue
+to use their existing Permission policies.
 
 ### Starting a connection
 
