@@ -45,6 +45,8 @@ export interface RevokeTokenParams {
   token: string;
   clientId: string;
   clientSecret: string;
+  /** Called only for a response that confirms revocation at the provider endpoint. */
+  onRevoked?: () => void;
 }
 
 export interface OAuthClientOptions {

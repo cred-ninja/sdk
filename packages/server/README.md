@@ -1027,14 +1027,16 @@ HubSpot to its data API paths, Slack `auth.revoke` and `apps.uninstall` are
 refused).
 
 **Provider revocation.** Every Link client on this server shares the
-server's provider OAuth app, and at Google, Salesforce and Slack one
-revocation ends the whole authorization for that account. Link therefore
-revokes at the provider (after cancel, back, failure, expiry, a superseded
+server's provider OAuth app. A provider revocation can affect other
+connections for the same account. Link attempts provider revocation
+(after cancel, back, failure, expiry, a superseded
 activation, or `DELETE /link/v1/connections/:id`) only when no other
 non-revoked Link connection on this server, for any client or subject, uses
-the same provider account and no other open flow holds staged tokens for it;
-otherwise it deletes only its local tokens, and `DELETE` answers
-`"provider_revoked": false`. **Limitation:** connections made through the
+the same provider account and no other open flow holds staged tokens for it.
+`DELETE` reports the local disconnect in `status`. `provider_revoked` is
+true only if the provider confirms revocation for that request. Skipped,
+unsupported, failed and unconfirmed attempts return false. Notion
+disconnect currently ends the local Link connection. Connections made through the
 legacy admin `/connect` UI carry no provider account id, so Link cannot see
 them; revoking a Link connection can still end a legacy connection on the
 same account. Do not mix legacy and Link connections for one account if

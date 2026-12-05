@@ -128,6 +128,7 @@ export abstract class BaseServiceAdapter implements ServiceAdapter {
 
     const response = await fetch(this.revocationUrl, {
       method: 'POST',
+      redirect: params.onRevoked ? 'error' : 'follow',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
         token: params.token,
@@ -139,6 +140,7 @@ export abstract class BaseServiceAdapter implements ServiceAdapter {
     if (!response.ok) {
       throw new Error(`Token revocation failed: ${response.status} ${response.statusText}`);
     }
+    if (response.status === 200) params.onRevoked?.();
   }
 
   /**

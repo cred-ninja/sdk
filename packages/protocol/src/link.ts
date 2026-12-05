@@ -1401,12 +1401,9 @@ export interface RevokeConnectionResponse {
   connection_id: ConnectionId;
   status: 'revoked';
   /**
-   * Whether the tokens were also revoked at the provider. false when the
-   * provider has no revocation endpoint, or when another live connection on
-   * this server uses the same provider account: every client shares the
-   * server's provider OAuth app, and at Google, Salesforce and Slack one
-   * revocation ends the whole authorization for that account, which would
-   * break the other connection. The local tokens are deleted either way.
+   * Whether the provider confirmed revocation in this request. False if
+   * the provider call was skipped, unsupported, failed or unconfirmed.
+   * The status field reports the local Link revocation.
    */
   provider_revoked: boolean;
 }

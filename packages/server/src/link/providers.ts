@@ -115,6 +115,15 @@ export interface LinkExchangeResult {
 /** How a refresh failed. */
 export type LinkRefreshFailure = 'reauth' | 'transient';
 
+export type LinkProviderRevocationOutcome =
+  | 'confirmed'
+  | 'unconfirmed'
+  | 'unsupported'
+  | 'unconfigured'
+  | 'missing_token'
+  | 'timed_out'
+  | 'failed';
+
 /** Classify a refresh error: 'reauth' only for an OAuth invalid_grant style answer. */
 export function classifyRefreshError(error: unknown): LinkRefreshFailure {
   if (isOAuthTokenError(error) && typeof error.error === 'string' && REAUTH_OAUTH_ERRORS.has(error.error)) {
@@ -401,21 +410,27 @@ export class LinkProviderRuntime {
    * is revoked where that ends the whole authorization (Google, Salesforce,
    * HubSpot needs it); otherwise the access token.
    */
-  async revoke(provider: LinkProviderSlug, tokens: LinkTokenSet): Promise<boolean> {
-    if (!this.configs.has(provider)) return false;
+  async revoke(provider: LinkProviderSlug, tokens: LinkTokenSet): Promise<LinkProviderRevocationOutcome> {
+    if (!this.configs.has(provider)) return 'unconfigured';
+    // The current Notion adapter does not send a revocation request.
+    if (provider === 'notion') return 'unsupported';
     const token = provider === 'hubspot'
       ? tokens.refresh_token
       : (provider === 'google' || provider === 'salesforce')
         ? tokens.refresh_token ?? tokens.access_token
         : tokens.access_token;
-    if (!token) return false;
+    if (!token) return 'missing_token';
+    let confirmed = false;
     try {
-      await withTimeout(this.client(provider).revokeToken(token), this.callTimeoutMs);
-      return true;
+      await withTimeout(this.client(provider).revokeToken(token, () => { confirmed = true; }), this.callTimeoutMs);
     } catch (error) {
-      console.warn('[link] provider revocation failed', { provider, kind: error instanceof Error ? error.name : 'unknown' });
-      return false;
+      const outcome = error instanceof LinkProviderTimeoutError ? 'timed_out' : 'failed';
+      console.warn('[link] provider revocation failed', { provider, outcome });
+      return outcome;
     }
+    if (confirmed) return 'confirmed';
+    console.warn('[link] provider revocation unconfirmed', { provider });
+    return 'unconfirmed';
   }
 }
 

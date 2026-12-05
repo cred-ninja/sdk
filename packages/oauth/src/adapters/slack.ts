@@ -56,6 +56,7 @@ export class SlackAdapter extends BaseServiceAdapter {
   async revokeToken(params: RevokeTokenParams): Promise<void> {
     const response = await fetch(this.revocationUrl, {
       method: 'POST',
+      redirect: params.onRevoked ? 'error' : 'follow',
       headers: {
         'Authorization': `Bearer ${params.token}`,
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -72,6 +73,9 @@ export class SlackAdapter extends BaseServiceAdapter {
       if (data.error !== 'token_revoked') {
         throw new Error(`Slack revocation failed: ${String(data.error ?? 'unknown')}`);
       }
+    }
+    if (response.status === 200 && data.ok === true && data.revoked === true && !('error' in data)) {
+      params.onRevoked?.();
     }
   }
 }

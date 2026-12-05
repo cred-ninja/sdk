@@ -229,6 +229,76 @@ describe('provider revocation never breaks another connection (review item 2)', 
   });
 });
 
+describe('provider revocation reporting', () => {
+  it('disconnects Notion locally without reporting an upstream revocation', async () => {
+    const hx = await harness();
+    const client = await registerClient(hx.app);
+    const scopes = ['content'];
+    const conn = await connectAndActivate(hx.app, client, {
+      provider: 'notion', scopes, confirmScopes: scopes,
+      parOverrides: { providers: ['notion'], scopes: { notion: scopes }, required_scopes: {} },
+    });
+    const ctx = hx.server.link!.context;
+    const connection = await ctx.store.getConnection(conn);
+    if (!connection) throw new Error('fixture connection missing');
+    expect(await ctx.secrets.get(connection.id)).toMatchObject({ access_token: 'notion-fixture-access' });
+    const providerCalls = hx.fake.spy?.mock.calls.length;
+
+    const res = await request(hx.app).delete(`/link/v1/connections/${conn}`).set('Authorization', client.auth);
+
+    expect(res.status).toBe(200);
+    expect(await ctx.secrets.get(connection.id)).toBeNull();
+    expect(await ctx.store.getConnection(conn)).toMatchObject({ status: 'revoked' });
+    expect(await ctx.store.getGrantForConnection(conn)).toMatchObject({ status: 'revoked' });
+    expect(hx.fake.spy?.mock.calls.length).toBe(providerCalls);
+    expect(res.body).toEqual({ connection_id: conn, status: 'revoked', provider_revoked: false });
+  });
+
+  it.each([
+    { label: 'confirmed revocation', body: { ok: true, revoked: true }, providerRevoked: true },
+    { label: 'provider refusal', body: { ok: false, error: 'invalid_auth' }, providerRevoked: false },
+    { label: 'token_revoked error', body: { ok: false, error: 'token_revoked' }, providerRevoked: false },
+    { label: 'no revocation', body: { ok: true, revoked: false }, providerRevoked: false },
+    { label: 'missing revocation confirmation', body: { ok: true }, providerRevoked: false },
+  ])('reports a Slack $label from the response body', async ({ body, providerRevoked }) => {
+    const hx = await harness();
+    const client = await registerClient(hx.app);
+    const scopes = ['channels:read'];
+    const conn = await connectAndActivate(hx.app, client, {
+      provider: 'slack', scopes, confirmScopes: scopes,
+      parOverrides: { providers: ['slack'], scopes: { slack: scopes }, required_scopes: {} },
+    });
+    hx.fake.slackRevokeResponse = body;
+
+    const res = await request(hx.app).delete(`/link/v1/connections/${conn}`).set('Authorization', client.auth);
+
+    expect(res.status).toBe(200);
+    expect(hx.fake.revocations).toEqual([{ provider: 'slack', token: 'Bearer xoxb-bot-token' }]);
+    expect(await hx.server.link!.context.store.getGrantForConnection(conn)).toMatchObject({ status: 'revoked' });
+    expect(res.body).toEqual({ connection_id: conn, status: 'revoked', provider_revoked: providerRevoked });
+  });
+
+  it.each([{ status: 204, providerRevoked: true }, { status: 404, providerRevoked: false }])(
+    'reports GitHub HTTP $status according to the token deletion contract', async ({ status, providerRevoked }) => {
+      const hx = await harness();
+      const client = await registerClient(hx.app);
+      const scopes = ['repo'];
+      const conn = await connectAndActivate(hx.app, client, {
+        provider: 'github', scopes, confirmScopes: scopes,
+        parOverrides: { providers: ['github'], scopes: { github: scopes }, required_scopes: {} },
+      });
+      hx.fake.githubRevokeStatus = status;
+
+      const res = await request(hx.app).delete(`/link/v1/connections/${conn}`).set('Authorization', client.auth);
+
+      expect(res.status).toBe(200);
+      expect(hx.fake.revocations).toEqual([{ provider: 'github', token: 'gho_token' }]);
+      expect(await hx.server.link!.context.store.getGrantForConnection(conn)).toMatchObject({ status: 'revoked' });
+      expect(res.body).toEqual({ connection_id: conn, status: 'revoked', provider_revoked: providerRevoked });
+    },
+  );
+});
+
 describe('confirmation cannot widen the pushed request (review item 3)', () => {
   it('offers and accepts only requested scopes the provider granted', async () => {
     const hx = await harness();

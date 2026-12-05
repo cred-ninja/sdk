@@ -90,6 +90,7 @@ export class GitHubAdapter extends BaseServiceAdapter {
 
     const response = await fetch(`${this.revocationUrl}/${params.clientId}/token`, {
       method: 'DELETE',
+      redirect: params.onRevoked ? 'error' : 'follow',
       headers: {
         'Authorization': `Basic ${basicAuth}`,
         'Accept': 'application/vnd.github+json',
@@ -99,6 +100,7 @@ export class GitHubAdapter extends BaseServiceAdapter {
     });
 
     if (response.status === 404 || response.status === 204) {
+      if (response.status === 204) params.onRevoked?.();
       return;
     }
 

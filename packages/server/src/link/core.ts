@@ -208,9 +208,9 @@ export async function mintAgentReauthUrl(ctx: LinkContext, connection: Connectio
 /**
  * The provider revocation rule (every place Link revokes at a provider).
  *
- * Every client on this server shares the server's provider OAuth app, and
- * at Google, Salesforce and Slack one revocation ends the whole
- * authorization for that account. So tokens are revoked at the provider
+ * Every client on this server shares the server's provider OAuth app. A
+ * revocation can disrupt another connection to the same account, so Link
+ * attempts provider revocation
  * only when nothing else on this server still depends on that account: no
  * other non-revoked connection for (provider, provider_account_id), on any
  * client or subject (pending rows of other flows included), and no other
@@ -242,13 +242,13 @@ export async function mayRevokeAccountAtProvider(
   }
 }
 
-/** Revoke at the provider when the rule allows it. Returns whether it revoked. */
+/** Revoke at the provider when the rule allows it. */
 export async function revokeAtProviderIfSafe(
   ctx: LinkContext,
   tokens: LinkTokenSet,
   input: Parameters<typeof mayRevokeAccountAtProvider>[1],
-): Promise<boolean> {
-  if (!(await mayRevokeAccountAtProvider(ctx, input))) return false;
+) {
+  if (!(await mayRevokeAccountAtProvider(ctx, input))) return 'skipped_unsafe_account';
   return ctx.providers.revoke(input.provider, tokens);
 }
 
