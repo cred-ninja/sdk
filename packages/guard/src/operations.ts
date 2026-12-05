@@ -264,6 +264,11 @@ function withTrailingSlashes(rules: readonly Rule[]): Rule[] {
 }
 
 const TABLES: Readonly<Record<string, ProviderTable>> = {
+  xaa: {
+    origins: (origin) => /^https:\/\/(?:127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(origin),
+    otherScopes: ['documents.list', 'documents.search'],
+    rules: [read('/documents', ['documents.read'])],
+  },
   github: {
     origins: new Set(['https://api.github.com']),
     otherScopes: ['workflow', 'user:email', 'read:packages', 'write:packages'],

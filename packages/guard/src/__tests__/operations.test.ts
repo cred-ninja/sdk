@@ -100,7 +100,7 @@ describe('Google scopes that name less than a URL shows', () => {
 describe('listOperationRows', () => {
   it('lists every provider, and every row classifies as listed under a scope it names', () => {
     const rows = listOperationRows();
-    expect(new Set(rows.map((row) => row.service))).toEqual(new Set(['google', 'github', 'slack', 'notion', 'salesforce', 'linear', 'hubspot']));
+    expect(new Set(rows.map((row) => row.service))).toEqual(new Set(['google', 'github', 'slack', 'notion', 'salesforce', 'linear', 'hubspot', 'xaa']));
     for (const row of rows) {
       if (row.origin === null || row.needs === 'any' || row.pattern.includes('*:')) continue;
       const path = row.pattern.replace(/\/\*\*$/, '/a/b').replace(/\*/g, 'x');
@@ -113,6 +113,14 @@ describe('listOperationRows', () => {
 });
 
 describe('evaluateOperation', () => {
+  it('classifies the configured shape of the XAA read against its exact scope', () => {
+    const url = 'https://127.0.0.1:1234/documents';
+    expect(outcome('xaa', 'GET', url, ['documents.read'])).toBe('allowed');
+    expect(outcome('xaa', 'GET', url, ['documents.list'])).toBe('insufficient');
+    expect(outcome('xaa', 'POST', url, ['documents.read'])).toBe('not_mapped');
+    expect(outcome('xaa', 'GET', 'https://example.com/documents', ['documents.read'])).toBe('not_mapped');
+  });
+
   describe('GitHub user and org routes follow the scopes GitHub documents', () => {
     const api = 'https://api.github.com';
     it('a profile scope adds no SSH, GPG or signing key, and starts no migration', () => {
