@@ -595,6 +595,7 @@ describe('small hardening items (review item 8)', () => {
     const [parentAgent, childAgent] = [await newAgent(), await newAgent()];
     await vault.registerAgent!({ id: 'agt_child', did: childAgent.did, name: 'child', fingerprint: 'fp_child', scopeCeiling: [], status: 'active', createdBy: 'admin', createdAt: nowIso, updatedAt: nowIso });
     await vault.createPermission!({ agentId: 'agt_child', connectionId: 'google', allowedScopes: ['calendar.readonly'], delegatable: true, maxDelegationDepth: 3, requiresApproval: false, createdBy: 'admin' });
+    await vault.createPermission!({ agentId: parentAgent.did, connectionId: 'google', allowedScopes: ['calendar.readonly'], delegatable: true, maxDelegationDepth: 3, requiresApproval: false, createdBy: 'admin' });
     const seed = crypto.scryptSync('link-test-passphrase', 'cred:local-receipt:v1', 32);
     const key = crypto.createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]), format: 'der', type: 'pkcs8' });
     const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'JWT' })).toString('base64url');

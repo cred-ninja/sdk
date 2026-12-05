@@ -165,6 +165,24 @@ describe('POST /api/v1/subdelegate', () => {
         requiresApproval: false,
         createdBy: 'admin',
       });
+      await vault.createPermission({
+        agentId: 'agt_parent',
+        connectionId: 'google',
+        allowedScopes: ['openid', 'email', 'profile', 'calendar.readonly'],
+        delegatable: true,
+        maxDelegationDepth: 3,
+        requiresApproval: false,
+        createdBy: 'admin',
+      });
+      await vault.createPermission({
+        agentId: UNKNOWN_PARENT.did,
+        connectionId: 'google',
+        allowedScopes: ['openid', 'email'],
+        delegatable: true,
+        maxDelegationDepth: 3,
+        requiresApproval: false,
+        createdBy: 'admin',
+      });
     }
 
     return { app, vault };
@@ -340,6 +358,15 @@ describe('POST /api/v1/subdelegate', () => {
         agentId: CHILD.did,
         connectionId: 'google',
         allowedScopes: ['openid', 'email'],
+        delegatable: true,
+        maxDelegationDepth: 3,
+        requiresApproval: false,
+        createdBy: 'admin',
+      });
+      await vault.createPermission({
+        agentId: PARENT.did,
+        connectionId: 'google',
+        allowedScopes: ['openid', 'email', 'profile', 'calendar.readonly'],
         delegatable: true,
         maxDelegationDepth: 3,
         requiresApproval: false,
@@ -749,6 +776,15 @@ describe('POST /api/v1/subdelegate', () => {
       createdBy: 'admin',
       createdAt: now,
       updatedAt: now,
+    });
+    await vault.createPermission({
+      agentId: 'agt_grandparent',
+      connectionId: 'google',
+      allowedScopes: ['openid', 'email'],
+      delegatable: true,
+      maxDelegationDepth: 5,
+      requiresApproval: false,
+      createdBy: 'admin',
     });
     await vault.createPermission({
       agentId: 'agt_parent',

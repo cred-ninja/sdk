@@ -111,6 +111,15 @@ describe('wildcard scope ceilings over HTTP', () => {
     }
     if (vault.createPermission) {
       await vault.createPermission({
+        agentId: 'agt_wild',
+        connectionId: 'google',
+        allowedScopes: ['calendar.readonly', 'calendar.events.read', 'mail.send'],
+        delegatable: true,
+        maxDelegationDepth: 3,
+        requiresApproval: false,
+        createdBy: 'admin',
+      });
+      await vault.createPermission({
         agentId: 'agt_wildchild',
         connectionId: 'google',
         allowedScopes: ['calendar.readonly', 'calendar.events.read'],

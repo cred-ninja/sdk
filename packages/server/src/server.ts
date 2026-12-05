@@ -7600,6 +7600,23 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         res.status(403).json({ error: 'permission_required', message: 'The parent needs an active subject-scoped delegation. Ask for a new parent delegation.' });
         return;
       }
+      if (parent.sub.startsWith('did:') && !parentPermission) {
+        // Fail closed: a grantor with no Permission row has nothing to gate
+        // on, and Permissions elsewhere default to deny.
+        writeAuditEventIfSupported({
+          id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
+          timestamp: new Date(),
+          actor: { type: 'agent', id: agentDid },
+          action: 'deny',
+          resource: { type: 'token', id: `${service}/${userId}` },
+          outcome: 'denied',
+          scopesRequested: requestedScopes,
+          errorMessage: 'grantor_permission_missing',
+          correlationId,
+        });
+        res.status(403).json({ error: 'The delegating agent holds no Permission for this service', code: 'delegation_not_allowed' });
+        return;
+      }
       if (parentPermission && !parentPermission.delegatable) {
         res.status(403).json({ error: 'Permission is not delegatable', code: 'delegation_not_allowed' });
         return;

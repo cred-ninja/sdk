@@ -39,6 +39,7 @@ it.each(['/api/v1/delegate', '/api/v1/subdelegate'])('rejects unsafe raw constra
   let body: Record<string, unknown> = { ...rootBody, agent_did: identity.did };
   if (route.endsWith('/subdelegate')) {
     const child = await generateAgentIdentity();
+    await vault.createPermission({ agentId: identity.did, connectionId: 'github', allowedScopes: ['repo'], requiresApproval: false, delegatable: true, maxDelegationDepth: 3, createdBy: 'fixture' });
     await vault.createPermission({ agentId: child.did, connectionId: 'github', allowedScopes: ['repo'], requiresApproval: false, delegatable: true, maxDelegationDepth: 3, createdBy: 'fixture' });
     const root = await delegateAs(app, identity, { ...rootBody, agent_did: identity.did }, { bearer: token });
     expect(root.status).toBe(200);

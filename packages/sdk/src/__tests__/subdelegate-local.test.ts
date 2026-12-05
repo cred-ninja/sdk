@@ -129,19 +129,13 @@ describe('Cred.subDelegate() local mode', () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(started);
     onTestFinished(() => { clock.mockRestore(); });
 
-    mockVault.getAgentByDid = vi.fn()
-      .mockResolvedValueOnce({
-        id: 'agt_parent',
-        status: 'active',
-        scopeCeiling: ['repo', 'read:user'],
-      })
-      .mockResolvedValueOnce({
-        id: 'agt_child',
-        status: 'active',
-        scopeCeiling: ['repo'],
-      });
-    mockVault.getPermission = vi.fn()
-      .mockResolvedValueOnce({
+    mockVault.getAgentByDid = vi.fn().mockImplementation(async (did: string) => {
+      if (did === 'did:key:z6MkParent') return { id: 'agt_parent', status: 'active', scopeCeiling: ['repo', 'read:user'] };
+      if (did === 'did:key:z6MkChild') return { id: 'agt_child', status: 'active', scopeCeiling: ['repo'] };
+      return null;
+    });
+    mockVault.getPermission = vi.fn().mockImplementation(async (agentId: string) => {
+      if (agentId === 'agt_parent' || agentId === 'did:key:z6MkParent') return {
         id: 'perm_parent',
         allowedScopes: ['repo', 'read:user'],
         requiresApproval: false,
@@ -149,8 +143,8 @@ describe('Cred.subDelegate() local mode', () => {
         maxDelegationDepth: 2,
         createdAt: new Date(),
         createdBy: 'admin',
-      })
-      .mockResolvedValueOnce({
+      };
+      if (agentId === 'agt_child' || agentId === 'did:key:z6MkChild') return {
         id: 'perm_child',
         allowedScopes: ['repo'],
         requiresApproval: false,
@@ -158,7 +152,9 @@ describe('Cred.subDelegate() local mode', () => {
         maxDelegationDepth: 2,
         createdAt: new Date(),
         createdBy: 'admin',
-      });
+      };
+      return null;
+    });
     mockVault.get.mockResolvedValue({
       provider: 'github',
       userId: 'user-1',
@@ -202,19 +198,13 @@ describe('Cred.subDelegate() local mode', () => {
   it('rejects scope widening beyond the parent receipt', async () => {
     const cred = makeLocalCred();
 
-    mockVault.getAgentByDid = vi.fn()
-      .mockResolvedValueOnce({
-        id: 'agt_parent',
-        status: 'active',
-        scopeCeiling: ['repo'],
-      })
-      .mockResolvedValueOnce({
-        id: 'agt_child',
-        status: 'active',
-        scopeCeiling: ['repo', 'delete_repo'],
-      });
-    mockVault.getPermission = vi.fn()
-      .mockResolvedValueOnce({
+    mockVault.getAgentByDid = vi.fn().mockImplementation(async (did: string) => {
+      if (did === 'did:key:z6MkParent') return { id: 'agt_parent', status: 'active', scopeCeiling: ['repo'] };
+      if (did === 'did:key:z6MkChild') return { id: 'agt_child', status: 'active', scopeCeiling: ['repo', 'delete_repo'] };
+      return null;
+    });
+    mockVault.getPermission = vi.fn().mockImplementation(async (agentId: string) => {
+      if (agentId === 'agt_parent' || agentId === 'did:key:z6MkParent') return {
         id: 'perm_parent',
         allowedScopes: ['repo'],
         requiresApproval: false,
@@ -222,8 +212,8 @@ describe('Cred.subDelegate() local mode', () => {
         maxDelegationDepth: 2,
         createdAt: new Date(),
         createdBy: 'admin',
-      })
-      .mockResolvedValueOnce({
+      };
+      if (agentId === 'agt_child' || agentId === 'did:key:z6MkChild') return {
         id: 'perm_child',
         allowedScopes: ['repo', 'delete_repo'],
         requiresApproval: false,
@@ -231,7 +221,9 @@ describe('Cred.subDelegate() local mode', () => {
         maxDelegationDepth: 2,
         createdAt: new Date(),
         createdBy: 'admin',
-      });
+      };
+      return null;
+    });
     mockVault.get.mockResolvedValue({
       provider: 'github',
       userId: 'user-1',

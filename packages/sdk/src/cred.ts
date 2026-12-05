@@ -1224,6 +1224,15 @@ export class Cred {
     }
 
     const grantorPermission = await this.grantorPermissionFor(vault, parent.sub, params.service);
+    if (vault.getPermission && !grantorPermission) {
+      // Fail closed: with the grantor's Permission missing there is nothing to
+      // gate on, and every other Permission in the system defaults to deny.
+      throw new CredError(
+        `Agent ${parent.sub} may not sub-delegate ${params.service}: it holds no Permission for it`,
+        'delegation_not_allowed',
+        403,
+      );
+    }
     if (grantorPermission && !grantorPermission.delegatable) {
       throw new CredError(
         `Agent ${parent.sub} may not sub-delegate ${params.service}: its Permission is not delegatable`,
