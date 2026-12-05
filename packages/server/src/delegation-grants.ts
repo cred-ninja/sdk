@@ -17,7 +17,10 @@
  *
  * Grants are 256-bit random strings; the store keeps only their SHA-256.
  * Redemption is check-and-delete in one synchronous step, so two concurrent
- * redemptions in one process cannot both succeed.
+ * redemptions in one process cannot both succeed. An expired grant is never
+ * redeemable; it is kept for LAPSED_GRANT_RETENTION_MS, so that a refusal to
+ * the agent it names can say why it ended (a finite consent's deadline, say),
+ * then dropped.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import {
@@ -36,6 +39,8 @@ export const JWT_BEARER_ASSERTION_TYPE = 'urn:ietf:params:oauth:client-assertion
 /** Longest lifetime an RFC 7523 assertion may claim (draft "Agent Authentication": exp at most iat + 300). */
 const MAX_ASSERTION_LIFETIME_SECONDS = 300;
 const CLOCK_SKEW_SECONDS = 60;
+/** How long an expired grant is kept, unredeemable, so its refusal can say why it ended. */
+export const LAPSED_GRANT_RETENTION_MS = 60_000;
 
 export interface PendingDelegationGrant {
   agentDid: string;
@@ -53,6 +58,8 @@ export interface PendingDelegationGrant {
   lineage: string[];
   /** Chain-Verifiable Profile token minted at authorization, if one was requested. */
   agentDelegationToken?: string;
+  /** Unix seconds the parent receipt expires, which bounds the token redeemed for this grant. */
+  parentExpiresAt?: number;
   /** Unix milliseconds. */
   expiresAt: number;
 }
@@ -63,6 +70,14 @@ export interface DelegationGrantStore {
   peek(grant: string): PendingDelegationGrant | undefined;
   /** Consume the grant. Undefined when it is unknown, expired, or already redeemed. */
   redeem(grant: string): PendingDelegationGrant | undefined;
+  /**
+   * A grant that has expired, while it is still kept, without consuming it,
+   * so that a refusal to the agent it names can say why it ended. Undefined
+   * when it is live, unknown, or gone.
+   */
+  lapsed(grant: string): PendingDelegationGrant | undefined;
+  /** Drop an expired grant once its refusal has been given. A live grant is left as it is. */
+  discard(grant: string): void;
 }
 
 function grantKey(grant: string): string {
@@ -73,7 +88,7 @@ export function createDelegationGrantStore(now: () => number = Date.now): Delega
   const grants = new Map<string, PendingDelegationGrant>();
   const prune = () => {
     const t = now();
-    for (const [key, g] of grants) if (g.expiresAt <= t) grants.delete(key);
+    for (const [key, g] of grants) if (g.expiresAt + LAPSED_GRANT_RETENTION_MS <= t) grants.delete(key);
   };
   return {
     issue(grant) {
@@ -91,8 +106,22 @@ export function createDelegationGrantStore(now: () => number = Date.now): Delega
       if (typeof grant !== 'string') return undefined;
       const key = grantKey(grant);
       const g = grants.get(key);
+      if (!g || g.expiresAt <= now()) return undefined;
       grants.delete(key);
-      return g && g.expiresAt > now() ? g : undefined;
+      return g;
+    },
+    lapsed(grant) {
+      if (typeof grant !== 'string') return undefined;
+      const g = grants.get(grantKey(grant));
+      const t = now();
+      if (!g || g.expiresAt > t) return undefined;
+      return g.expiresAt + LAPSED_GRANT_RETENTION_MS > t ? g : undefined;
+    },
+    discard(grant) {
+      if (typeof grant !== 'string') return;
+      const key = grantKey(grant);
+      const g = grants.get(key);
+      if (g && g.expiresAt <= now()) grants.delete(key);
     },
   };
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createDelegationGrantStore, type PendingDelegationGrant } from '../delegation-grants.js';
+import { createDelegationGrantStore, LAPSED_GRANT_RETENTION_MS, type PendingDelegationGrant } from '../delegation-grants.js';
 
 const fixture = {
   agentDid: 'did:example:recipient',
@@ -40,5 +40,30 @@ describe('delegation grant store', () => {
     expect(store.redeem(grant)).toEqual(fixture);
     expect(store.peek(grant)).toBeUndefined();
     expect(store.redeem(grant)).toBeUndefined();
+  });
+
+  it('keeps an expired grant unredeemable, for one refusal that can say why it ended', () => {
+    let now = 1_000;
+    const store = createDelegationGrantStore(() => now);
+    const grant = store.issue(fixture);
+    const dropped = store.issue({ ...fixture, delegationId: 'dropped' });
+    const live = store.issue({ ...fixture, delegationId: 'live', expiresAt: 1_000_000 });
+
+    expect(store.lapsed(grant)).toBeUndefined();
+    store.discard(live);
+    now = 2_000;
+    expect(store.redeem(grant)).toBeUndefined();
+    expect(store.peek(grant)).toBeUndefined();
+    // Reading it does not consume it; only discard does, and only once it expired.
+    expect(store.lapsed(grant)).toEqual(fixture);
+    expect(store.lapsed(grant)).toEqual(fixture);
+    store.discard(grant);
+    expect(store.lapsed(grant)).toBeUndefined();
+    expect(store.lapsed(live)).toBeUndefined();
+
+    now = 2_000 + LAPSED_GRANT_RETENTION_MS;
+    expect(store.lapsed(dropped)).toBeUndefined();
+    store.issue({ ...fixture, delegationId: 'pruning', expiresAt: now + 1_000 });
+    expect(store.redeem(live)?.delegationId).toBe('live');
   });
 });

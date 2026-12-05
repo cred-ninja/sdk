@@ -1,8 +1,10 @@
 /**
  * Consent records (draft-sweeney-wimse-credential-delegation-02 Section
  * 8.2): an immutable record of each consent event, which every root
- * Delegation Token names in `consent_id`. A record is written once and
- * never updated.
+ * Delegation Token names in `consent_id`. A sub-delegated token names its
+ * parent's consent, or, under a consent with an expiry, a record of its own
+ * that carries that expiry and names the parent's consent. A record is
+ * written once and never updated.
  */
 
 /** How the consent was given. */
@@ -13,7 +15,11 @@ export type ConsentSource =
   | 'connection'
   /** An approver approved a CIBA request for it. */
   | 'ciba'
-  /** A delegating agent's hop from a parent with no recorded consent. */
+  /**
+   * A delegating agent's hop: from a parent with no recorded consent, or
+   * under a consent with an expiry, which the record carries, naming the
+   * parent's consent in `chainContext.parentConsentId`.
+   */
   | 'delegation';
 
 export interface ConsentRecord {
