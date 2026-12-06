@@ -1,7 +1,7 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import type { Server } from 'node:http';
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -12,58 +12,20 @@ import { CredVault, type Permission } from '@credninja/vault';
 import {
   createAnthropicRevocationAdapter, createSessionWithCred, reconcileAnthropicVaultRevocations,
   revokeFromAnthropicVault, syncToAnthropicVault,
-  type CredentialBinding, type CredentialBindingStore, type CredentialLocation, type RevocationOptions, type SyncOptions,
+  type CredentialBindingStore, type RevocationOptions, type SyncOptions,
 } from './index.js';
 import { approvedScope, barrier, provider, refreshSecret, resource, startHttpFixture, subject, vaultId, workspaceId } from './__tests__/http-fixture.js';
+import { bindings } from './__tests__/binding-store.js';
 
 const agentId = 'did:key:fixtureagent';
 const parentAgent = 'did:key:fixtureparent';
 const adminToken = `cred_admin_${randomUUID().replaceAll('-', '')}`;
 const agentToken = `cred_at_${randomUUID().replaceAll('-', '')}`;
 const stops: Array<() => Promise<void>> = [];
-const tails = new Map<string, Promise<void>>();
 
 afterEach(async () => {
   for (const close of stops.splice(0).reverse()) await close();
 });
-
-/** File-backed fixture with immediate commits and a shared lock across its in-process clients. */
-function bindings(dir: string): CredentialBindingStore {
-  function key(location: CredentialLocation) {
-    return createHash('sha256').update(JSON.stringify([location.workspaceId, location.vaultId, location.mcpServerUrl])).digest('hex');
-  }
-  return {
-    async withLock(location, run) {
-      const file = join(dir, key(location));
-      const result = (tails.get(file) ?? Promise.resolve()).then(async () => {
-        const content = await readFile(file, 'utf8').catch((error: unknown) => {
-          if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined;
-          throw error;
-        });
-        const current: CredentialBinding | undefined = content === undefined ? undefined : JSON.parse(content);
-        return run(current, async (record) => {
-          const pending = `${file}.pending`;
-          await writeFile(pending, JSON.stringify(record), { mode: 0o600 });
-          await rename(pending, file);
-        });
-      });
-      const settled = result.then(() => {}, () => {});
-      tails.set(file, settled);
-      try {
-        return await result;
-      } finally {
-        if (tails.get(file) === settled) tails.delete(file);
-      }
-    },
-    async *list(workspace) {
-      for (const name of await readdir(dir)) {
-        if (!/^[\da-f]{64}$/.test(name)) continue;
-        const record: CredentialBinding = JSON.parse(await readFile(join(dir, name), 'utf8'));
-        if (record.location.workspaceId === workspace) yield record;
-      }
-    },
-  };
-}
 
 async function grant(vault: CredVault, holder = agentId) {
   return vault.createPermission({

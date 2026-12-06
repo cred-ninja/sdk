@@ -19,6 +19,7 @@ import type { ApprovalBrowserOidcConfig } from './browser-approval.js';
 import { parseDpopAcceptedAlgs, type DpopAlgorithm } from './dpop.js';
 import type { XaaBrokerConfig } from './xaa.js';
 import type { GitHubIssueGatewayConfig, NotionBotGatewayConfig } from './egress-gateway.js';
+import type { ManagedAgentsCloudConfig } from './managed-agents-cloud.js';
 
 export interface ProviderConfig {
   slug: BuiltinAdapterSlug;
@@ -110,6 +111,8 @@ export interface ServerConfig {
   githubIssueGateway?: GitHubIssueGatewayConfig;
   /** Programmatic opt-in for POST /exercise with operation notion.bot.get and an admission_id. */
   notionBotGateway?: NotionBotGatewayConfig;
+  /** Enable the dedicated bearer ingress for the enrolled Notion bot operation. */
+  managedAgentsCloud?: ManagedAgentsCloudConfig;
   /**
    * Opt-in external identity (off when absent). Each source verifies a
    * credential Cred did not issue (a WIMSE WIT with its WPT, a Tailscale node

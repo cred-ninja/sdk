@@ -11,6 +11,19 @@ import type {
   GuardDecision,
   PolicyResult,
 } from './types.js';
+import { MaxTtlPolicy } from './policies/max-ttl.js';
+import { RateLimitPolicy } from './policies/rate-limit.js';
+import { ScopeFilterPolicy } from './policies/scope-filter.js';
+import { TimeWindowPolicy } from './policies/time-window.js';
+import { UrlAllowlistPolicy } from './policies/url-allowlist.js';
+
+const credentialLifecyclePolicies = new Map<object, CredPolicy['evaluate']>([
+  [MaxTtlPolicy.prototype, MaxTtlPolicy.prototype.evaluate],
+  [RateLimitPolicy.prototype, RateLimitPolicy.prototype.evaluate],
+  [ScopeFilterPolicy.prototype, ScopeFilterPolicy.prototype.evaluate],
+  [TimeWindowPolicy.prototype, TimeWindowPolicy.prototype.evaluate],
+  [UrlAllowlistPolicy.prototype, UrlAllowlistPolicy.prototype.evaluate],
+]);
 
 export class CredGuard {
   private readonly policies: CredPolicy[];
@@ -27,11 +40,18 @@ export class CredGuard {
    * Evaluate all policies against a request context.
    * Returns final decision with all policy results.
    */
-  async evaluate(ctx: GuardContext): Promise<GuardDecision> {
+  async evaluate(ctx: GuardContext, options?: { credentialLifecycle?: boolean }): Promise<GuardDecision> {
     const startTime = performance.now();
     const results: PolicyResult[] = [];
     let effectiveScopes = [...ctx.requestedScopes];
     let deniedBy: PolicyResult | undefined;
+
+    if (options?.credentialLifecycle && !this.supportsCredentialLifecycle()) {
+      deniedBy = { decision: 'DENY', policy: 'credential-lifecycle', reason: 'Unsupported credential lifecycle policy' };
+      results.push(deniedBy);
+      this.onDecision?.(ctx, results);
+      return { allowed: false, results, deniedBy, effectiveScopes, evaluationMs: performance.now() - startTime };
+    }
 
     if (this.policies.length === 0) {
       const decision: GuardDecision = {
@@ -44,7 +64,9 @@ export class CredGuard {
       return decision;
     }
 
-    for (const policy of this.policies) {
+    const policies = options?.credentialLifecycle ? [...this.policies] : this.policies;
+    for (const policy of policies) {
+      if (options?.credentialLifecycle && Object.getPrototypeOf(policy) === RateLimitPolicy.prototype) continue;
       const policyStart = performance.now();
       let result: PolicyResult;
 
@@ -137,6 +159,14 @@ export class CredGuard {
    */
   getPolicyNames(): string[] {
     return this.policies.map((p) => p.name);
+  }
+
+  /** Credential lifecycle checks support the built-in authority policies and skip request accounting. */
+  supportsCredentialLifecycle(): boolean {
+    return this.policies.every((policy) => {
+      const evaluate = credentialLifecyclePolicies.get(Object.getPrototypeOf(policy));
+      return evaluate !== undefined && evaluate === policy.evaluate;
+    });
   }
 
   private isValidResult(result: PolicyResult): boolean {

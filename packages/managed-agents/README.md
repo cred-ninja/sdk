@@ -1,6 +1,6 @@
 # Cred and Claude Managed Agents
 
-`@credninja/managed-agents` is a private workspace for syncing short-lived MCP OAuth credentials from Cred into an existing Claude Managed Agents vault. It uses the Claude Managed Agents `managed-agents-2026-04-01` beta through the pinned Anthropic TypeScript SDK.
+`@credninja/managed-agents` is a private workspace for syncing short-lived MCP OAuth credentials or Cred proxy bearers into an existing Claude Managed Agents vault. It uses the Claude Managed Agents `managed-agents-2026-04-01` beta through the pinned Anthropic TypeScript SDK 1.17.0.
 
 ## Configure Cred
 
@@ -19,3 +19,13 @@ Pass the same store and Anthropic workspace to the sync functions and to `create
 Run `reconcileAnthropicVaultRevocations` on startup and periodically. It recovers failed archives and revocations committed before a process stopped. It also archives credentials whose uploaded lifetime exceeds a current Permission or Guard ceiling. Each successful upload records the time its authority was checked and its upstream expiry. Unresolved writes retain those bounds until the remote state is resolved. Use `onArchiveFailure` to observe retryable failures. The verified upstream expiry bounds the lifetime of any token that was already copied before archive. The Anthropic workspace is a trust boundary because workspace API keys can attach its vaults to sessions.
 
 Use `createSessionWithCred` with the required syncs, a Managed Agents agent and an environment ID. It runs the required syncs before creating the session and merges the synced vaults with any vault IDs supplied by the deployment. Use `syncToAnthropicVault` directly from a separate scheduler when existing sessions need renewed credentials.
+
+## Cloud sessions through the Cred proxy
+
+Enable `ServerConfig.managedAgentsCloud` with the proxy's canonical HTTPS origin and a dedicated random signing key of at least 32 bytes, shared by its replicas. This requires subject-scoped Permissions and a dispatching `notionBotGateway`. The trusted server application exposes `server.managedAgentsCloud` for issuance. Supply it as the `issuer` of a `kind: 'b-cloud'` target, along with `provider: 'notion'`, a `secretName` for the sandbox environment variable, and the actual `expectedSessionId`. Pass the exact subject, agent, scopes, Permission ID and delegation ID to `syncToAnthropicVault`. The backing delegation and Consent must cover the named `notion.bot.get` capability. Sender proof and unsupported collateral grant constraints cause refusal.
+
+The sandbox uses an opaque Anthropic placeholder with `createManagedAgentsCloudClient`. Its request goes to the configured proxy HTTPS URL and carries the placeholder in its Authorization header. Anthropic substitutes the Cred bearer at egress. Both credential create and renewal set the same single-host networking scope and enable only header substitution. Configure the environment's egress policy separately to allow the proxy. This workflow requires a cloud environment that supports environment-variable credentials.
+
+Create the cloud session with its existing vault attached and leave it idle until synchronization succeeds for the returned session ID. On renewal, use the same target and binding. Use `credentialLocationKey` when indexing a binding store. The cloud key is the environment variable name within the workspace and vault. Resolve the B-cloud target in the same revocation adapter and run the same reconciliation job.
+
+Cred accepts these bearers at `POST /exercise/managed-agents-cloud`. Each is limited to the approved Notion bot lookup and expires within 120 seconds or at the earliest backing authority deadline. Cred checks a supplied `Cred-Managed-Session-Id` against the expected value. This is correlation. The proxy authenticates possession of the substituted bearer, so anyone with the value can exercise that bounded authority until expiry or revocation. The Anthropic workspace is trusted with the proxy bearer. Upstream access and refresh credentials stay in Cred, and the existing self-hosted use of `Cred.getNotionBot()` continues to require DPoP.

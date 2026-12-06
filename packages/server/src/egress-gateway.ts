@@ -146,6 +146,8 @@ function createProviderGateway(
     credentialHandle: string;
     consentId: string;
     tokenExpiresAt: number;
+    /** Renewed cloud bearers share the admission identity and its backing deadline. */
+    cloud?: { audience: string; backingExpiresAt: number; bearer: string };
     constraints: readonly DelegationConstraint[];
     // Supplied by the DS and re-run after credential resolution. A refusal has already answered the requester.
     authorize: () => Promise<{ version: string; expired: () => boolean } | null>;
@@ -157,7 +159,7 @@ function createProviderGateway(
 
     const context: BudgetAuthenticatedContext = {
       issuer, tenant: subject, subject, provider: operation.provider, holder, policyVersion,
-      tokenId: digest([input.delegationId, input.credentialHandle, input.consentId]),
+      tokenId: digest([input.delegationId, input.credentialHandle, input.consentId, ...(input.cloud ? [input.cloud.audience] : [])]),
       grantId: profile.policy, connectionId: operation.provider, grantEpoch: 0, connectionEpoch: 0,
     };
     const key = digest([subject, holder, operation.admissionId]);
@@ -189,7 +191,7 @@ function createProviderGateway(
     store.registerGrant({ ...connection, grantId: profile.policy, policyVersion, connectionEpoch: 0, maxCalls: maxCallsPerSubject });
     // The DS verifies delegation lineage and its live scopes. This account owns
     // the gateway subject's call allowance, including across token reissuance.
-    store.registerToken({ ...context, parentId: null, expiresAt: input.tokenExpiresAt, constraints: [] });
+    store.registerToken({ ...context, parentId: null, expiresAt: input.cloud?.backingExpiresAt ?? input.tokenExpiresAt, constraints: [] });
     const reserved = store.reserve(context, key, prepared);
     if (reserved.state !== 'reserved') return outcome(operation.admissionId, reserved);
     audit('admission_ready', policyVersion);
@@ -210,7 +212,8 @@ function createProviderGateway(
         const response = new Response(Readable.toWeb(upstream) as ReadableStream<Uint8Array>, {
           status, headers: { 'content-type': upstream.headers['content-type'] ?? '' },
         });
-        const observed = await readBoundedBrokerResponse(response, [credential.accessToken, credential.refreshToken ?? ''], maxResponseBytes);
+        const observed = await readBoundedBrokerResponse(response,
+          [credential.accessToken, credential.refreshToken ?? '', input.cloud?.bearer ?? ''], maxResponseBytes);
         if (!observed) throw new Error('Unreadable provider result');
         const projected = profile.project(observed.payload.body, target);
         if (!projected) throw new Error('Invalid provider result');
