@@ -12,6 +12,7 @@ import path from 'path';
 import crypto, { generateKeyPairSync, sign } from 'crypto';
 import { createServer as createHttpServer } from 'node:http';
 import { once } from 'node:events';
+import Database from 'better-sqlite3';
 import { exportJWK, SignJWT } from 'jose';
 import { createDpopProof } from '@credninja/sdk';
 import { CredGuard, scopeFilterPolicy } from '@credninja/guard';
@@ -40,9 +41,10 @@ async function setup(
 ) {
   const dir = extra.vaultPath ? path.dirname(extra.vaultPath) : fs.mkdtempSync(path.join(os.tmpdir(), 'cred-ciba-'));
   if (!extra.vaultPath) dirs.push(dir);
+  const vaultPath = extra.vaultPath ?? path.join(dir, 'vault.sqlite');
   const server = createServer({
     port: 0, host: '127.0.0.1', vaultPassphrase: 'test-passphrase-not-for-production', vaultStorage: 'sqlite',
-    vaultPath: path.join(dir, 'vault.sqlite'), tofuStorage: 'file', tofuPath: path.join(dir, 'tofu.json'),
+    vaultPath, tofuStorage: 'file', tofuPath: path.join(dir, 'tofu.json'),
     adminToken: ADMIN, agentToken: TOKEN,
     providers: [{ slug: 'google', clientId: 'cid', clientSecret: 'secret', defaultScopes: ['openid', 'email'] }],
     redirectBaseUri: BASE, approvalWebhookUrl: WEBHOOK, ...extra,
@@ -55,7 +57,7 @@ async function setup(
       delegatable: false, maxDelegationDepth: 0, requiresApproval: true, approver, createdBy: 'admin',
     });
   }
-  return server;
+  return { ...server, vaultPath };
 }
 
 /** Capture webhook posts; answer upstream API calls with a small JSON body. */
@@ -601,6 +603,35 @@ describe('strict built-in browser approval', () => {
     expect((await adminDecision().set('Authorization', `Bearer ${ADMIN}`)).status).toBe(200);
     expect((await poll(app, agent, first.id, base)).body.token_type).toBe('DPoP');
     expect((await poll(app, agent, second.id, base)).body.error).toBe('authorization_pending');
+  });
+
+  it.each(['subject', 'admin'] as const)('commits the strict %s decision only after its audit write', async (role) => {
+    const { app, agent, vault, vaultPath, ask } = await strictFixture({ approver: role === 'admin' ? 'both' : 'subject' });
+    const { id, link } = await ask();
+    const session = await openApproval(app, link);
+    const decideSubject = () => request(app).post(link.pathname).set('Cookie', session.cookie).type('form')
+      .send({ decision: 'approve', csrf: session.csrf });
+    const decideAdmin = () => request(app).post(`/admin/approvals/${id}`).set('Authorization', `Bearer ${ADMIN}`)
+      .send({ decision: 'approve' });
+    if (role === 'admin') await decideSubject().expect(200);
+    const decide = role === 'subject' ? decideSubject : decideAdmin;
+    const db = new Database(vaultPath, { fileMustExist: true });
+    try {
+      db.exec(`CREATE TRIGGER reject_approval_audit BEFORE INSERT ON vault_audit_events
+        WHEN json_extract(NEW.metadata_json, '$.stage') = 'approval_decided'
+        BEGIN SELECT RAISE(ABORT, 'fixture decision audit unavailable'); END;`);
+      const failed = await decide().expect(500);
+      expect(failed.headers['set-cookie']).toBeUndefined();
+      db.exec('DROP TRIGGER reject_approval_audit');
+      expect((await poll(app, agent, id, base)).body.error).toBe('authorization_pending');
+      await decide().expect(200);
+      const decisions = vault.queryAuditEvents({ limit: 20 }).filter((event) =>
+        event.metadata?.stage === 'approval_decided' && event.metadata.authReqId === id);
+      expect(decisions.filter((event) => event.metadata?.role === role)).toHaveLength(1);
+      expect((await poll(app, agent, id, base)).body.token_type).toBe('DPoP');
+    } finally {
+      db.close();
+    }
   });
 
   it('drops browser sessions and pending requests on restart with the same vault', async () => {

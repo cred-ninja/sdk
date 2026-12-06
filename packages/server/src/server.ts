@@ -4564,6 +4564,30 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     return [{ type: CRED_DELEGATION_TYPE, provider: service, operations: scopes }];
   }
 
+  type GitHubIssueReach = NonNullable<DelegationGrant['githubIssueReach']>;
+
+  function githubIssueReach(service: string, scopes: string[] | undefined): GitHubIssueReach | undefined {
+    if (service !== 'github' || scopes === undefined) return undefined;
+    if (scopes.includes('repo')) return 'private';
+    return scopes.includes('public_repo') ? 'public' : undefined;
+  }
+
+  function boundedGitHubIssueReach(bound: unknown, current: GitHubIssueReach | undefined): GitHubIssueReach | undefined {
+    if (bound === 'private') return current;
+    if (bound === 'public' && current !== undefined) return 'public';
+    return undefined;
+  }
+
+  function githubIssueReachCovers(bound: unknown, scopes: string[] | undefined): boolean {
+    const current = githubIssueReach('github', scopes);
+    return current !== undefined && boundedGitHubIssueReach(bound, current) === current;
+  }
+
+  function requiresGatewayReach(capabilities: readonly CredDelegationDetail[]): boolean {
+    return githubIssueGateway?.dispatchEnabled === true
+      && capabilities.some((detail) => detail.operations.includes('github.issues.list'));
+  }
+
   /**
    * The server-side state behind a Delegation Token for one delegation, or
    * null when the agent has no did:key to bind the token to.
@@ -4587,7 +4611,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     additionalPermission?: EffectivePermission | null;
     /** The version of the XAA connection held in encrypted storage. */
     credentialHandle?: string;
-    credentialScopes?: string[];
+    githubIssueReach?: GitHubIssueReach;
   }): DelegationGrant | null {
     const jkt = dpopBindingFor(input.agentDid);
     if (!jkt) return null;
@@ -4602,8 +4626,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       prf: input.prf,
       ...(input.link ? { link: { ...input.link } } : {}),
       ...(input.service === 'salesforce' && input.instanceUrl ? { instanceOrigin: new URL(input.instanceUrl).origin } : {}),
-      ...(input.service === 'github' && input.capabilities?.some((detail) => detail.operations.includes('github.issues.list'))
-        ? { githubIssueCredentialScopes: input.credentialScopes ?? [] } : {}),
+      ...(input.githubIssueReach !== undefined ? { githubIssueReach: input.githubIssueReach } : {}),
       ...(input.permission ? {
         permissionId: input.permission.id,
         ...(requireSubjectScopedPermissions ? {
@@ -4625,6 +4648,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     permission: Permission | null;
     delegationId: string;
     capabilities?: CredDelegationDetail[];
+    githubIssueReach?: GitHubIssueReach;
   }): Promise<string> {
     const record = await vault.recordConsent({
       id: `consent_${crypto.randomBytes(16).toString('hex')}`,
@@ -4635,7 +4659,10 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       source: input.permission ? 'permission' : 'connection',
       approvedBy: input.permission?.createdBy ?? input.userId,
       expiresAt: input.permission?.expiresAt ? input.permission.expiresAt.toISOString() : null,
-      chainContext: { delegationId: input.delegationId, chainDepth: 0 },
+      chainContext: {
+        delegationId: input.delegationId, chainDepth: 0,
+        ...(input.githubIssueReach !== undefined ? { githubIssueReach: input.githubIssueReach } : {}),
+      },
     });
     return record.id;
   }
@@ -5232,6 +5259,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     'This delegation is missing complete subject-scoped Permission lineage. Reissue it from current authorization, starting with a new root delegation and recreating each child.';
 
   type PermissionLimits = Permission[] | null | typeof PERMISSION_LINEAGE_INCOMPLETE;
+  type PermissionTiming = { deadline: number };
   type ScopedDelegationAuthority = {
     limits: Permission[];
     deadline: number;
@@ -5267,8 +5295,9 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     let deadline = Infinity;
     let depth = record.chainDepth;
     for (let hop: DelegationRecord | null = record; hop;) {
+      const recordDeadline = hop.expiresAt ? Date.parse(hop.expiresAt) : Infinity;
       if (hop.service !== service || hop.userId !== subject || hop.status !== 'active' || !hop.agentDid
-        || (hop.expiresAt && Date.parse(hop.expiresAt) <= Date.now())) return null;
+        || recordDeadline <= Date.now()) return null;
       const { permissionId, permissionIds } = hop.grant ?? {};
       if (seen.has(hop.id) || hop.chainDepth !== depth || (hop.parentId === null ? depth !== 0 : depth <= 0)
         || !permissionId || !Array.isArray(permissionIds) || !permissionIds.includes(permissionId)
@@ -5292,10 +5321,13 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     agentDid: string | undefined,
     service: string,
     subject: string,
+    timing?: PermissionTiming,
   ): Promise<PermissionLimits> {
     if (requireSubjectScopedPermissions) {
       const authority = await scopedDelegationAuthority(record, service, subject);
-      return typeof authority === 'object' && authority !== null ? authority.limits : authority;
+      if (authority === null || authority === PERMISSION_LINEAGE_INCOMPLETE) return authority;
+      if (timing) timing.deadline = Math.min(timing.deadline, authority.deadline * 1000);
+      return authority.limits;
     }
     const id = record?.grant?.permissionId;
     return permissionLimitsNow(id ? [id] : [], agentDid, service, subject);
@@ -5305,13 +5337,17 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     delegationId: string,
     delegation: BrokeredDelegation,
     connection?: ScopeConnectionSnapshot,
+    timing?: PermissionTiming,
   ): Promise<string[] | typeof PERMISSION_LINEAGE_INCOMPLETE> {
     const { service } = delegation;
     const record = await vault.getDelegation(delegationId);
-    const limits = await delegationPermissionLimits(record, delegation.agentDid, service, delegation.userId);
+    const limits = await delegationPermissionLimits(record, delegation.agentDid, service, delegation.userId, timing);
     if (limits === PERMISSION_LINEAGE_INCOMPLETE) return limits;
     if (limits === null) return [];
     if (limits.length === 0) return allowAgentsWithoutPermission ? delegation.scopes : [];
+    if (timing) {
+      timing.deadline = Math.min(timing.deadline, ...limits.map((limit) => limit.expiresAt?.getTime() ?? Infinity));
+    }
     const metadata = connection ?? await connectionSnapshot(service, delegation.userId);
     const credentialScopes = connection ? (connection.storedScopes ?? []) : delegation.credentialScopes;
     if (!credentialScopes) return [];
@@ -5846,8 +5882,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       }
       if (metadataOnly) {
         const metadata = await vault.getStoredMetadata({ provider: record.service, userId: record.userId });
-        if (!metadata || !getProviderConfig(record.service) || !grant.githubIssueCredentialScopes
-          || (metadata.scopes.includes('repo') && !grant.githubIssueCredentialScopes.includes('repo'))) return null;
+        if (!metadata || !getProviderConfig(record.service) || !githubIssueReachCovers(grant.githubIssueReach, metadata.scopes)) return null;
         credentialScopes = metadata.scopes;
       } else {
         const xaaCredential = record.service === XAA_SERVICE ? await xaa?.load(record.userId) : undefined;
@@ -6019,7 +6054,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         return false;
       };
 
-      const cached = issuePage || legacyIssuePage ? null : getBrokeredDelegation(delegationId);
+      const brokered = issuePage ? null : getBrokeredDelegation(delegationId);
+      const cached = legacyIssuePage && !brokered?.link ? null : brokered;
       let proofChecked = false;
       if (!cached) {
         const record = await vault.getDelegation(delegationId);
@@ -6037,7 +6073,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
             res.status(404).json({ error: 'gateway_not_enrolled' });
             return;
           }
-          if (legacyIssuePage) {
+          if (legacyIssuePage && record.service === 'github' && !record.grant.link) {
             res.status(403).json({ error: 'typed_exercise_required' });
             return;
           }
@@ -6363,7 +6399,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
             return null;
           }
           const snapshot = scopeSnapshot(issuePage.provider, connection.scopes);
-          const allowed = await scopesAllowedNow(delegationId, delegation, snapshot);
+          const timing = { deadline: Infinity };
+          const allowed = await scopesAllowedNow(delegationId, delegation, snapshot, timing);
           const agent = await vault.getAgentByDid?.(agentDid);
           const effective = allowed === PERMISSION_LINEAGE_INCOMPLETE ? [] : gatewayConnectionScopes(allowed, snapshot);
           if (allowed === PERMISSION_LINEAGE_INCOMPLETE || (agent ? agent.status !== 'active' : agentAtAuthorization)
@@ -6377,18 +6414,20 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
             refuseRevokedDelegation(res, delegationId, record.revokedAncestorId ?? delegationId, delegation);
             return null;
           }
-          const deadline = Math.min(tokenDeadline, capabilityExpiry,
+          const deadline = Math.min(tokenDeadline, capabilityExpiry, timing.deadline,
             record?.expiresAt ? Date.parse(record.expiresAt) : tokenDeadline,
-            consentNow.expiresAt ? Date.parse(consentNow.expiresAt) : tokenDeadline);
-          if (consentNow.revocation || !(deadline > Date.now()) || (txn && txnTokenExpired(txn.token.exp, txn.trust))
+            authorityDeadline({ consentExpiresAt: consentNow.expiresAt }).deadline * 1000);
+          const expired = () => !(deadline > Date.now()) || (txn !== undefined && txnTokenExpired(txn.token.exp, txn.trust));
+          if (consentNow.revocation || expired()
             || record?.status !== 'active' || record.userId !== delegation.userId || record.service !== issuePage.provider
             || record.agentDid !== agentDid || record.grant?.jkt !== jkt || record.grant.credentialHandle !== credentialHandle
-            || record.grant.consentId !== gatewayConsentId || record.grant.link || !record.grant.githubIssueCredentialScopes
-            || (connection.scopes.includes('repo') && !record.grant.githubIssueCredentialScopes.includes('repo'))) {
+            || record.grant.consentId !== gatewayConsentId || record.grant.link
+            || !githubIssueReachCovers(record.grant.githubIssueReach, connection.scopes)
+            || !githubIssueReachCovers(consent.chainContext.githubIssueReach, connection.scopes)) {
             res.status(403).json({ error: 'gateway_authority_changed' });
             return null;
           }
-          return { version: connection.version, deadline };
+          return { version: connection.version, expired };
         };
         try {
           const correlationId = crypto.createHash('sha256').update(JSON.stringify([delegation.userId, agentDid, issuePage.admissionId])).digest('hex');
@@ -6585,7 +6624,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       }
       let upstream: globalThis.Response;
       try {
-        const target = githubIssueGateway && !githubIssueGateway.dispatchEnabled && delegation.service === 'github'
+        const target = githubIssueGateway && !githubIssueGateway.dispatchEnabled && delegation.service === 'github' && !delegation.link
           && normalizedMethod === 'GET' && isUntypedGitHubIssueList(meteredUrl)
           ? githubIssueGateway.providerDestination(meteredUrl) : meteredUrl;
         upstream = await fetch(target, {
@@ -7109,7 +7148,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       }
 
       let capabilities: CredDelegationDetail[] | undefined;
-      let reusedConsent: { id: string; expiresAt: string | null } | null = null;
+      let reusedConsent: Awaited<ReturnType<typeof reusableConsent>> = null;
       if (tokenFormat === 'handle') {
         if (grantedScopes.length === 0) {
           res.status(400).json({ error: 'invalid_scope', message: 'A Delegation Token needs at least one granted scope' });
@@ -7132,6 +7171,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
             constraints: rootConstraints.constraints,
             appClientId,
             approver: didPermission?.approver,
+            credentialScopes: entry.scopes,
           });
           if (!reusedConsent) {
             res.status(403).json({
@@ -7170,13 +7210,16 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
 
       let grant: DelegationGrant | undefined;
       if (tokenFormat === 'handle') {
+        const currentReach = githubIssueReach(service, entry.scopes);
+        const reach = reusedConsent ? boundedGitHubIssueReach(reusedConsent.githubIssueReach, currentReach) : currentReach;
         const consentId = reusedConsent?.id ?? await recordRootConsent({
           userId, agentDid: agentDid!, service, scopes: grantedScopes, permission: authorizingPermission, delegationId,
           ...(capabilities ? { capabilities } : {}),
+          ...(reach !== undefined ? { githubIssueReach: reach } : {}),
         });
         grant = newDelegationGrant({
           ...(xaaCredential ? { credentialHandle: xaaCredential.handle } : {}),
-          credentialScopes: entry.scopes,
+          ...(reach !== undefined ? { githubIssueReach: reach } : {}),
           ...(entry.instanceUrl ? { instanceUrl: entry.instanceUrl } : {}),
           permission: authorizingPermission,
           additionalPermission: didPermission,
@@ -8537,6 +8580,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       // generation keeps both (and a revocation of any ancestor reaches it).
       // Under a consent with no expiry the child keeps its parent's, as before.
       const inheritsFiniteConsent = parentConsentId !== undefined && parentConsent.expiresAt !== null;
+      const reach = boundedGitHubIssueReach(parentGrant?.githubIssueReach, githubIssueReach(service, entry.scopes));
       const consentId = (!inheritsFiniteConsent ? parentGrant?.consentId : undefined) ?? (await vault.recordConsent({
         id: `consent_${crypto.randomBytes(16).toString('hex')}`,
         subject: userId,
@@ -8551,11 +8595,12 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           parentDelegationId: parent.delegationId,
           chainDepth: validation.chainDepth,
           ...(inheritsFiniteConsent ? { parentConsentId } : {}),
+          ...(reach !== undefined ? { githubIssueReach: reach } : {}),
         },
       })).id;
       const grantState = newDelegationGrant({
         ...(entry.instanceUrl ? { instanceUrl: entry.instanceUrl } : {}),
-        credentialScopes: parentGrant?.githubIssueCredentialScopes ?? entry.scopes,
+        ...(reach !== undefined ? { githubIssueReach: reach } : {}),
         permission,
         agentDid,
         service,
@@ -8746,7 +8791,9 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     constraints: DelegationConstraint[];
     appClientId: string;
     approver: Permission['approver'];
-  }): Promise<{ id: string; expiresAt: string | null } | null> {
+    credentialScopes: string[] | undefined;
+  }): Promise<{ id: string; expiresAt: string | null; githubIssueReach: GitHubIssueReach | undefined } | null> {
+    const needsReach = requiresGatewayReach(input.capabilities);
     for (const consent of await vault.findConsents({ subject: input.subject, agentDid: input.agentDid, service: input.service })) {
       if (consent.source !== 'ciba') continue;
       let expiresAt: string | null;
@@ -8763,8 +8810,10 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       const approvedConstraints = parseConstraints(approved.constraints ?? []);
       if (!approvedConstraints.ok || !constraintsSubsume(approvedConstraints.constraints, input.constraints).ok) continue;
       if (!capabilitiesSubsumed(consent.capabilities as CredDelegationDetail[], input.capabilities)) continue;
+      const reach = consent.chainContext.githubIssueReach;
+      if (needsReach && !githubIssueReachCovers(reach, input.credentialScopes)) continue;
       if (await vault.getConsentRevocation(consent.id)) continue;
-      return { id: consent.id, expiresAt };
+      return { id: consent.id, expiresAt, githubIssueReach: reach === 'private' || reach === 'public' ? reach : undefined };
     }
     return null;
   }
@@ -8932,6 +8981,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         }
         capabilities = checked.details;
       }
+      const reach = githubIssueReach(service, vaultEntry.entry.scopes);
       let request: ApprovalRequest;
       try {
         request = approvals.create({
@@ -8943,6 +8993,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           appClientId: typeof body.appClientId === 'string' ? body.appClientId : 'local',
           scopes: grantedScopes,
           ...(capabilities ? { capabilities } : {}),
+          ...(reach !== undefined ? { githubIssueReach: reach } : {}),
           constraints: constraints.constraints,
           ...(typeof body.binding_message === 'string' ? { bindingMessage: body.binding_message } : {}),
           approver,
@@ -9020,6 +9071,12 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       refuse('The approved scopes are no longer all allowed; ask again');
       return;
     }
+    const capabilities = (request.capabilities as CredDelegationDetail[] | undefined) ?? capabilitiesFor(request.service, request.scopes);
+    if (requiresGatewayReach(capabilities) && !githubIssueReachCovers(request.githubIssueReach, vaultEntry.entry.scopes)) {
+      refuse('The connection behind this approval changed; ask again');
+      return;
+    }
+    const reach = boundedGitHubIssueReach(request.githubIssueReach, githubIssueReach(request.service, vaultEntry.entry.scopes));
     const delegationId = `del_${crypto.randomUUID().replace(/-/g, '')}`;
     const nowSeconds = Math.floor(Date.now() / 1000);
     // The consent this approval records ends cibaConsentTtlSeconds from now;
@@ -9032,7 +9089,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       refuse('The Permission behind this approval has expired');
       return;
     }
-    const capabilities = (request.capabilities as CredDelegationDetail[] | undefined) ?? capabilitiesFor(request.service, request.scopes);
     const constraints = request.constraints as DelegationConstraint[];
     const receipt = createReceipt({
       agentDid: request.agentDid,
@@ -9048,7 +9104,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     const consentId = `consent_${crypto.randomBytes(16).toString('hex')}`;
     const grant = newDelegationGrant({
       ...(vaultEntry.entry.instanceUrl ? { instanceUrl: vaultEntry.entry.instanceUrl } : {}),
-      credentialScopes: vaultEntry.entry.scopes,
+      ...(reach !== undefined ? { githubIssueReach: reach } : {}),
       permission,
       agentDid: request.agentDid,
       service: request.service,
@@ -9086,6 +9142,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         appClientId: request.appClientId,
         constraints,
         approver: request.approver,
+        ...(request.githubIssueReach !== undefined ? { githubIssueReach: request.githubIssueReach } : {}),
       },
     });
     writeAuditEventIfSupported({
@@ -9160,6 +9217,23 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
       res.status(503).json({ error: 'approval_identity_unavailable' });
     }
     return false;
+  }
+
+  function auditApprovalDecision(
+    request: ApprovalRequest, role: 'subject' | 'admin', decision: 'approve' | 'deny', required: boolean,
+  ): void {
+    const event: AuditEventInput = {
+      id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
+      timestamp: new Date(),
+      actor: role === 'subject' ? { type: 'user', id: request.subject } : { type: 'system', id: 'admin' },
+      action: decision === 'approve' ? 'update' : 'deny',
+      resource: { type: 'token', id: `${request.service}/${request.subject}` },
+      outcome: decision === 'approve' ? 'success' : 'denied',
+      correlationId: crypto.randomUUID(),
+      metadata: { stage: 'approval_decided', authReqId: request.authReqId, role },
+    };
+    if (required) vault.writeAuditEvent(withAuditContext(event));
+    else writeAuditEventIfSupported(event);
   }
 
   if (browserApproval) app.get(BROWSER_APPROVAL_CALLBACK, connectUiRateLimiter, async (req: Request, res: Response) => {
@@ -9243,7 +9317,8 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
     }
     if (browserApproval) {
       const cookieName = browserApprovalCookie(authReqId);
-      const session = browserApproval.session(pending, parseCookies(req)[cookieName] ?? '');
+      const cookie = parseCookies(req)[cookieName] ?? '';
+      const session = browserApproval.session(pending, cookie);
       if (!session) {
         res.status(401).json({ error: 'approval_authentication_required' });
         return;
@@ -9253,27 +9328,27 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
         return;
       }
       if (!await matchesBrowserAccount(pending, session.identity, res)) return;
-      if (!browserApproval.consume(pending, session)) {
+      const now = Date.now();
+      if (browserApproval.session(pending, cookie, now) !== session) {
         res.status(401).json({ error: 'approval_authentication_required' });
         return;
       }
+      const request = approvals.decide(authReqId, 'subject', decision, `oidc:${pending.subject}`, now,
+        (current) => auditApprovalDecision(current, 'subject', decision, true));
+      if (!request) {
+        approvalLinkNotFound(res);
+        return;
+      }
+      browserApproval.consume(pending, session, now);
       res.clearCookie(cookieName, browserCookieOptions);
+    } else {
+      const request = approvals.decide(authReqId, 'subject', decision, `link:${pending.subject}`);
+      if (!request) {
+        approvalLinkNotFound(res);
+        return;
+      }
+      auditApprovalDecision(request, 'subject', decision, false);
     }
-    const request = approvals.decide(authReqId, 'subject', decision, `${browserApproval ? 'oidc' : 'link'}:${pending.subject}`);
-    if (!request) {
-      approvalLinkNotFound(res);
-      return;
-    }
-    writeAuditEventIfSupported({
-      id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
-      timestamp: new Date(),
-      actor: { type: 'user', id: request.subject },
-      action: decision === 'approve' ? 'update' : 'deny',
-      resource: { type: 'token', id: `${request.service}/${request.subject}` },
-      outcome: decision === 'approve' ? 'success' : 'denied',
-      correlationId: crypto.randomUUID(),
-      metadata: { stage: 'approval_decided', authReqId, role: 'subject' },
-    });
     res.send(decision === 'approve' ? 'Approved. You can close this page.' : 'Denied. You can close this page.');
   });
 
@@ -9293,7 +9368,10 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
       res.status(400).json({ error: 'invalid_request', message: "decision must be 'approve' or 'deny'" });
       return;
     }
-    const request = approvals.decide(routeParam(req.params.authReqId) ?? '', 'admin', decision, 'admin');
+    const request = approvals.decide(routeParam(req.params.authReqId) ?? '', 'admin', decision, 'admin', Date.now(),
+      (current) => {
+        if (browserApproval && current.approver === 'both') auditApprovalDecision(current, 'admin', decision, true);
+      });
     if (!request) {
       res.status(404).json({ error: 'not_found', message: 'No pending approval with this id needs an admin' });
       return;

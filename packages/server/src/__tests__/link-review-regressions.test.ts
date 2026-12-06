@@ -7,8 +7,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import crypto, { generateKeyPairSync } from 'node:crypto';
+import path from 'node:path';
 import util from 'node:util';
 import { LINK_OPAQUE_FAILURE_BODY } from '@credninja/protocol';
+import { createDpopProof } from '@credninja/sdk';
 import { ReservedVaultUserIdError, SqliteLinkStore, VaultLinkSecretStore } from '@credninja/vault';
 import { createServer } from '../server.js';
 import { googleRemovalIsBrokerEnforced } from '../google-scopes.js';
@@ -21,6 +23,7 @@ import {
   Browser,
   CALENDAR_URL,
   activate,
+  agentFor,
   authorizePath,
   basic,
   callback,
@@ -54,6 +57,32 @@ async function harness(overrides: Parameters<typeof makeHarness>[0] = {}): Promi
 }
 
 const now = () => new Date().toISOString();
+
+it('keeps authorized Link issue listings on the ordinary broker during gateway dispatch and observation', async () => {
+  const hx = await harness();
+  const client = await registerClient(hx.app);
+  const connectionId = await connectAndActivate(hx.app, client, {
+    provider: 'github', scopes: ['repo'], confirmScopes: ['repo'],
+    parOverrides: { providers: ['github'], scopes: { github: ['repo'] }, required_scopes: {} },
+  });
+  const agent = await agentFor(hx.app);
+  const delegated = await delegate(hx.app, { connection_id: connectionId });
+  expect(delegated.status).toBe(200);
+  const url = 'https://api.github.com/repos/acme/app/issues?page=1&per_page=2';
+  const body = { operation: 'github.issues.list', resource: { owner: 'acme', repo: 'app' }, parameters: { page: 1, per_page: 2 },
+    admission_id: crypto.randomUUID() };
+  const config = { path: path.join(hx.dir, 'gateway.sqlite'), deploymentEpoch: 'fixture', maxCallsPerSubject: 1 };
+  for (const mode of ['dispatch', 'observe'] as const) {
+    const { app } = await hx.restart({ githubIssueGateway: { ...config, mode, ...(mode === 'dispatch' ? { initialize: 'new' } : {}) } });
+    const used = await use(app, { delegation_id: delegated.body.delegation_id, url, method: 'GET' });
+    expect(used.status).toBe(200);
+    const typed = await request(app).post('/exercise').set('Authorization', `DPoP ${delegated.body.access_token}`)
+      .set('DPoP', createDpopProof(agent, 'POST', `${BASE}/exercise`, delegated.body.access_token, body)).send(body);
+    expect(typed.status).toBe(403);
+    expect(typed.body.error).toBe('exercise_not_supported');
+  }
+  expect(hx.fake.upstream.map((call) => call.url)).toEqual([url, url]);
+});
 
 async function expireTokens(hx: Harness, connectionId: string): Promise<void> {
   const secrets = hx.server.link!.context.secrets;

@@ -317,6 +317,8 @@ token when it approves or denies the request.
 This option applies to the built-in subject channel. A configured external
 CIBA provider takes precedence. When a Permission requires both roles, the
 admin still decides separately on `/admin/approvals` using admin authentication.
+The subject's decision and the admin leg of a dual approval each take effect
+after their decision audit is written. Use SQLite for these audited decisions.
 
 ### Single-process deployment for approvals and grants
 
@@ -1564,7 +1566,7 @@ In the SDK, set `authenticateRequest` instead of `agentToken` to send these head
 
 ## GitHub issue page gateway
 
-The optional single-host gateway enables `github.issues.list` through `POST /exercise` on SQLite deployments. Issue a Delegation Token with the named operation and an explicit `repo:owner/name` resource in `authorization_details`. Reissue older list delegations so the gateway can check the credential scope recorded at issuance. The ordinary `github.issues.get` operation remains available. While dispatch is enabled, use the typed route for repository issue listings.
+The optional single-host gateway enables `github.issues.list` through `POST /exercise` on SQLite deployments. Issue a Delegation Token with the named operation and an explicit `repo:owner/name` resource in `authorization_details`. The gateway checks the GitHub repository reach recorded at the original authorization. Reissue a root delegation and its children if that reach was never recorded. Obtain fresh approval for a listing if the original approval did not cover the current credential's reach. The ordinary `github.issues.get` operation remains available. While dispatch is enabled, use the typed route for repository issue listings with ordinary GitHub delegations. Authorized Link issue listings continue through `/api/v1/use`.
 
 Set `CRED_GITHUB_ISSUE_GATEWAY_MODE=dispatch`, an absolute local SQLite `CRED_GITHUB_ISSUE_GATEWAY_PATH`, a deployment identifier in `CRED_GITHUB_ISSUE_GATEWAY_EPOCH`, and a positive `CRED_GITHUB_ISSUE_GATEWAY_MAX_CALLS` per subject. Use `CRED_GITHUB_ISSUE_GATEWAY_INITIALIZE=true` once to create a new journal. Reopen that same journal with the same deployment identifier and call limit on restart. Keep its database and WAL together. A claim consumes capacity, including when the outcome is unresolved. The limit applies across agents and token reissuance for the subject. Existing delegation-wide cumulative constraints require their existing accounting path, so the typed gateway refuses them.
 

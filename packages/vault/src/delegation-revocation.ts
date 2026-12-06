@@ -65,8 +65,10 @@ export interface DelegationGrant {
   permissionIds?: string[];
   /** Salesforce: the instance this delegation was issued for. Its token is good nowhere else. */
   instanceOrigin?: string;
-  /** Provider reach at the issuance of a typed GitHub issue-list grant. */
+  /** @deprecated An issuance snapshot does not establish original gateway authority. */
   githubIssueCredentialScopes?: string[];
+  /** GitHub provider reach established at authorization and attenuated on reissue. */
+  githubIssueReach?: 'public' | 'private';
 }
 
 /** Input for recording a new delegation. Status is always 'active' at issue. */
