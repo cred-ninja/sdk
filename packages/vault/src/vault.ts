@@ -426,6 +426,9 @@ export class CredVault {
     this.assertUserIdAllowed('delete', input.userId, access);
     await this.ensureInit();
     await this.backend.delete(input.provider, input.userId);
+    notifyCommittedRevocation(this.onCommittedRevocation, this, {
+      kind: 'connection', provider: input.provider, userId: input.userId,
+    });
   }
 
   /**
@@ -676,7 +679,9 @@ export class CredVault {
 
   async createPermission(permission: CreatePermissionInput): Promise<Permission> {
     await this.ensureInit();
-    return this.getPermissionStore().create(permission);
+    const committed = await this.getPermissionStore().create(permission);
+    notifyCommittedRevocation(this.onCommittedRevocation, this, { kind: 'permission_changed', permissionId: committed.id });
+    return committed;
   }
 
   async getPermission(agentId: string, connectionId: string, subject?: string): Promise<Permission | null> {
@@ -762,7 +767,9 @@ export class CredVault {
    */
   async updatePermission(id: string, input: UpdatePermissionInput): Promise<Permission> {
     await this.ensureInit();
-    return this.getPermissionStore().update(id, input);
+    const committed = await this.getPermissionStore().update(id, input);
+    notifyCommittedRevocation(this.onCommittedRevocation, this, { kind: 'permission_changed', permissionId: committed.id });
+    return committed;
   }
 
   async checkPermissionRateLimit(

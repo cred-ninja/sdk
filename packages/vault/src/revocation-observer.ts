@@ -4,6 +4,8 @@ export type CommittedRevocation =
   | { kind: 'agent'; agentId: string }
   | { kind: 'consents'; consentIds: readonly string[] }
   | { kind: 'permission'; permissionId: string }
+  | { kind: 'permission_changed'; permissionId: string }
+  | { kind: 'connection'; provider: string; userId: string }
   | { kind: 'delegations'; delegationIds: readonly string[] };
 
 export type RevocationObserver = (vault: CredVault, event: CommittedRevocation) => void | Promise<void>;

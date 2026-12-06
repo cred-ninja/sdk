@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import type { SessionCreateParams, BetaManagedAgentsSession } from '@anthropic-ai/sdk/resources/beta/sessions';
 import type { BetaManagedAgentsCredential } from '@anthropic-ai/sdk/resources/beta/vaults/credentials';
-import type { CredVault, RevocationObserver } from '@credninja/vault';
+import type { AuditEvent, CredVault, RevocationObserver } from '@credninja/vault';
 import { authorityDeadline, authorize, exactScopes, mintToken, validateTarget } from './authority.js';
 import { cloudContext, cloudCredentialAuth, mintCloudToken } from './cloud.js';
 import { credentialLocationKey, ManagedAgentsError } from './types.js';
@@ -80,19 +80,25 @@ async function retrieveBinding(client: Anthropic, binding: CredentialBinding, id
   }
 }
 
-function recordAudit(vault: CredVault, binding: CredentialBinding, outcome: 'pending' | 'success'): string {
+function recordAudit(
+  vault: CredVault,
+  binding: CredentialBinding,
+  outcome: AuditEvent['outcome'],
+  action: 'delegate' | 'revoke' = 'delegate',
+): string {
   const id = `evt_${randomUUID().replaceAll('-', '')}`;
   try {
     vault.writeAuditEvent({
       id,
       timestamp: new Date(),
       actor: { type: 'system', id: 'managed-agents' },
-      action: 'delegate',
+      action,
       resource: { type: 'permission', id: binding.authority.permissionId },
       outcome,
       correlationId: binding.id,
       metadata: { integration: binding.location.kind === 'b-cloud' ? 'managed-agents-b-cloud' : 'managed-agents-a1',
-        ...(binding.cloud ? { delegationId: binding.authority.delegationId } : {}) },
+        ...(binding.cloud ? { delegationId: binding.authority.delegationId } : {}),
+        ...(action === 'revoke' ? { stage: 'archive' } : {}) },
     });
   } catch {
     throw new ManagedAgentsError('audit_unavailable');
@@ -119,6 +125,7 @@ function sameAuthority(first: CredentialAuthority, second: CredentialAuthority):
 
 /** Archive under the same deployment lock used for upload. */
 async function archive(
+  vault: CredVault,
   client: Anthropic,
   binding: CredentialBinding,
   save: SaveBinding,
@@ -153,8 +160,10 @@ async function archive(
     }
   } else if (!pending.credentialId && pending.possibleUploads.some(({ expiresAt }) => expiresAt > Date.now())) {
     // A lost create response can precede visibility of the credential.
+    recordAudit(vault, pending, 'pending', 'revoke');
     return 'archive_pending';
   }
+  recordAudit(vault, pending, 'success', 'revoke');
   await save({ ...pending, state: 'archived' });
   return 'archived';
 }
@@ -172,16 +181,21 @@ async function reportFailure(
 }
 
 async function archiveSafely(
-  options: VaultOptions,
+  options: VaultOptions & { vault: CredVault },
   client: Anthropic,
   binding: CredentialBinding,
   save: SaveBinding,
 ): Promise<'archived' | 'archive_pending' | 'archive_failed'> {
   try {
-    const status = await archive(client, binding, save);
+    const status = await archive(options.vault, client, binding, save);
     if (status === 'archive_pending') await reportFailure(options, { code: status, bindingId: binding.id });
     return status;
   } catch {
+    try {
+      recordAudit(options.vault, binding, 'error', 'revoke');
+    } catch {
+      console.error('[managed-agents] Archive audit unavailable');
+    }
     await reportFailure(options, { code: 'archive_failed', bindingId: binding.id });
     return 'archive_failed';
   }

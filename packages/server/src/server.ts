@@ -2894,21 +2894,26 @@ export function createServer(config: ServerConfig) {
         expiresAt: parseOptionalExpiresAt(body.expiresAt),
         createdBy: typeof body.createdBy === 'string' && body.createdBy ? body.createdBy : 'admin',
       });
-      const regranted = await vault.clearAgentRevocations(await agentIdsOf(permission.agentId), permission.connectionId,
-        subject === undefined ? {} : { userId: subject });
 
-      writeAuditEventIfSupported({
-        id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
-        timestamp: new Date(),
-        actor: { type: 'system', id: 'admin' },
-        action: 'create',
-        resource: { type: 'permission', id: permission.id },
-        outcome: 'success',
-        correlationId: crypto.randomUUID(),
-        metadata: { agentId: permission.agentId, connectionId: permission.connectionId, subject, ...(regranted > 0 ? { revocationsEnded: regranted } : {}) },
-      });
+      try {
+        const regranted = await vault.clearAgentRevocations(await agentIdsOf(permission.agentId), permission.connectionId,
+          subject === undefined ? {} : { userId: subject });
 
-      res.status(201).json({ permission });
+        writeAuditEventIfSupported({
+          id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
+          timestamp: new Date(),
+          actor: { type: 'system', id: 'admin' },
+          action: 'create',
+          resource: { type: 'permission', id: permission.id },
+          outcome: 'success',
+          correlationId: crypto.randomUUID(),
+          metadata: { agentId: permission.agentId, connectionId: permission.connectionId, subject, ...(regranted > 0 ? { revocationsEnded: regranted } : {}) },
+        });
+
+        res.status(201).json({ permission });
+      } finally {
+        notifyCommittedRevocation(config.onCommittedRevocation, vault, { kind: 'permission_changed', permissionId: permission.id });
+      }
     } catch (err) {
       mapPermissionErrorResponse(res, err, 'Failed to create permission');
     }
@@ -3023,33 +3028,37 @@ export function createServer(config: ServerConfig) {
 
       const permission = await vault.updatePermission(id, input);
 
-      let delegationsRevoked = 0;
-      if (before && !before.requiresApproval && permission.requiresApproval) {
-        const started = performance.now();
-        const cause = `permission-approval:${id}`;
-        const agentDids = (await agentIdsOf(permission.agentId)).filter((agentId) => agentId.startsWith('did:'));
-        for (const agentDid of agentDids) {
-          const cascade = await applyRevocation(await vault.revokeDelegations({ agentOnService: { agentDid, service: permission.connectionId, userId: permission.subject } }), started, {
-            actor: { type: 'system', id: 'admin' },
-            correlationId: crypto.randomUUID(),
-            cause,
-          });
-          delegationsRevoked += cascade.count;
+      try {
+        let delegationsRevoked = 0;
+        if (before && !before.requiresApproval && permission.requiresApproval) {
+          const started = performance.now();
+          const cause = `permission-approval:${id}`;
+          const agentDids = (await agentIdsOf(permission.agentId)).filter((agentId) => agentId.startsWith('did:'));
+          for (const agentDid of agentDids) {
+            const cascade = await applyRevocation(await vault.revokeDelegations({ agentOnService: { agentDid, service: permission.connectionId, userId: permission.subject } }), started, {
+              actor: { type: 'system', id: 'admin' },
+              correlationId: crypto.randomUUID(),
+              cause,
+            });
+            delegationsRevoked += cascade.count;
+          }
         }
+
+        writeAuditEventIfSupported({
+          id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
+          timestamp: new Date(),
+          actor: { type: 'system', id: 'admin' },
+          action: 'update',
+          resource: { type: 'permission', id },
+          outcome: 'success',
+          correlationId: crypto.randomUUID(),
+          metadata: { changed: Object.keys(input), ...(delegationsRevoked > 0 ? { delegationsRevoked } : {}) },
+        });
+
+        res.json({ permission });
+      } finally {
+        notifyCommittedRevocation(config.onCommittedRevocation, vault, { kind: 'permission_changed', permissionId: permission.id });
       }
-
-      writeAuditEventIfSupported({
-        id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
-        timestamp: new Date(),
-        actor: { type: 'system', id: 'admin' },
-        action: 'update',
-        resource: { type: 'permission', id },
-        outcome: 'success',
-        correlationId: crypto.randomUUID(),
-        metadata: { changed: Object.keys(input), ...(delegationsRevoked > 0 ? { delegationsRevoked } : {}) },
-      });
-
-      res.json({ permission });
     } catch (err) {
       mapPermissionErrorResponse(res, err, 'Failed to update permission');
     }
@@ -4164,34 +4173,38 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     const stored = await vault.getStored({ provider: slug, userId });
     await vault.delete({ provider: slug, userId });
 
-    const cascade = await vault.revokeDelegations({ connection: { service: slug, userId } });
-    await applyRevocation(cascade, performance.now(), {
-      actor: { type: 'agent', id: 'server-agent' },
-      correlationId: crypto.randomUUID(),
-      cause: `connection:${slug}/${userId}`,
-      agentsMayAskAgain: true,
-    });
-    let handlesRevoked = 0;
-    for (const [id, delegation] of brokeredDelegations) {
-      if (delegation.link || delegation.service !== slug || delegation.userId !== userId) continue;
-      delegation.revoked = { at: Date.now(), revokedAncestorId: id };
-      brokeredDelegations.delete(id);
-      handlesRevoked += 1;
+    try {
+      const cascade = await vault.revokeDelegations({ connection: { service: slug, userId } });
+      await applyRevocation(cascade, performance.now(), {
+        actor: { type: 'agent', id: 'server-agent' },
+        correlationId: crypto.randomUUID(),
+        cause: `connection:${slug}/${userId}`,
+        agentsMayAskAgain: true,
+      });
+      let handlesRevoked = 0;
+      for (const [id, delegation] of brokeredDelegations) {
+        if (delegation.link || delegation.service !== slug || delegation.userId !== userId) continue;
+        delegation.revoked = { at: Date.now(), revokedAncestorId: id };
+        brokeredDelegations.delete(id);
+        handlesRevoked += 1;
+      }
+
+      const providerConfig = getProviderConfig(slug);
+      if (stored && providerConfig) void revokeAtProvider(providerConfig, stored);
+
+      writeAuditEventIfSupported({
+        id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
+        timestamp: new Date(),
+        actor: { type: 'agent', id: 'server-agent' },
+        action: 'revoke',
+        resource: { type: 'connection', id: `${slug}/${userId}` },
+        outcome: 'success',
+        correlationId: crypto.randomUUID(),
+        metadata: { handlesRevoked, delegationsRevoked: cascade.count },
+      });
+    } finally {
+      notifyCommittedRevocation(config.onCommittedRevocation, vault, { kind: 'connection', provider: slug, userId });
     }
-
-    const providerConfig = getProviderConfig(slug);
-    if (stored && providerConfig) void revokeAtProvider(providerConfig, stored);
-
-    writeAuditEventIfSupported({
-      id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
-      timestamp: new Date(),
-      actor: { type: 'agent', id: 'server-agent' },
-      action: 'revoke',
-      resource: { type: 'connection', id: `${slug}/${userId}` },
-      outcome: 'success',
-      correlationId: crypto.randomUUID(),
-      metadata: { handlesRevoked, delegationsRevoked: cascade.count },
-    });
   }
 
   function makeBrokeredDelegation(input: {
