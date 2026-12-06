@@ -597,9 +597,13 @@ export class CredVault {
   async revokeConsents(filter: ConsentRevocationFilter, reason: string): Promise<string[]> {
     await this.ensureInit();
     const now = new Date().toISOString();
-    if (this.backend.revokeConsents) return this.backend.revokeConsents(filter, reason, now);
-    this.memoryConsents ??= new MemoryConsentStore();
-    return this.memoryConsents.revokeConsents(filter, reason, now);
+    const revoked = this.backend.revokeConsents
+      ? await this.backend.revokeConsents(filter, reason, now)
+      : (this.memoryConsents ??= new MemoryConsentStore()).revokeConsents(filter, reason, now);
+    if (revoked.length) {
+      notifyCommittedRevocation(this.onCommittedRevocation, this, { kind: 'consents', consentIds: [...revoked] });
+    }
+    return revoked;
   }
 
   /** Consent records of one subject, agent and service, newest first. */

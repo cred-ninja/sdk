@@ -117,18 +117,21 @@ async function setup(mode: 'vault' | 'server' | 'unobserved' = 'vault') {
       await closed;
     });
   }
+  async function request(path: string, token: string, init: RequestInit) {
+    const address = listener?.address();
+    if (!address || typeof address === 'string') throw new Error('expected fixture Cred server');
+    const headers = new Headers(init.headers);
+    headers.set('authorization', `Bearer ${token}`);
+    return fetch(`http://127.0.0.1:${address.port}${path}`, { ...init, headers });
+  }
   return {
-    input, http, options, vault, permission,
+    input, http, options, vault, permission, request,
     newStore: () => bindings(bindingDir),
     async binding() {
       for await (const record of store.list(workspaceId)) return record;
       throw new Error('expected fixture binding');
     },
-    async remove(path: string, token: string) {
-      const address = listener?.address();
-      if (!address || typeof address === 'string') throw new Error('expected fixture Cred server');
-      return fetch(`http://127.0.0.1:${address.port}${path}`, { method: 'DELETE', headers: { authorization: `Bearer ${token}` } });
-    },
+    remove: (path: string, token: string) => request(path, token, { method: 'DELETE' }),
   };
 }
 
@@ -155,7 +158,7 @@ async function lineage(vault: CredVault, child: Permission) {
       },
     });
   }
-  return { rootId, childId };
+  return { rootId, childId, consentId: consent.id };
 }
 
 describe('Managed Agents A1 HTTP boundaries', () => {
@@ -336,6 +339,37 @@ describe('Managed Agents A1 HTTP boundaries', () => {
     await expect(sync).rejects.toMatchObject({ code: 'sync_revoked' });
     expect((await f.binding()).state).toBe('archived');
     expect(f.http.writes.map(({ operation }) => operation)).toEqual(['create', 'archive']);
+  });
+
+  it('reconciles a lost upload response against a Guard change before returning', async () => {
+    const f = await setup();
+    f.http.settings.create = 'lost-after-create';
+    f.http.settings.uploadBarrier = barrier();
+    const sync = syncToAnthropicVault(f.input);
+    await f.http.settings.uploadBarrier.entered;
+    f.input.target.guard.addPolicy(maxTtlPolicy({ maxTtlSeconds: 1 }));
+    f.http.settings.uploadBarrier.release();
+    await expect(sync).rejects.toMatchObject({ code: 'sync_revoked' });
+    expect((await f.binding()).state).toBe('archived');
+    expect(f.http.writes.map(({ operation }) => operation)).toEqual(['create', 'archive']);
+  });
+
+  it.each(['vault', 'server'] as const)('archives a delegation credential after consent revocation via %s', async (mode) => {
+    const f = await setup(mode);
+    const ids = await lineage(f.vault, f.permission);
+    const synced = await syncToAnthropicVault({ ...f.input, delegationId: ids.childId });
+    if (mode === 'server') {
+      const response = await f.request('/admin/consents/revoke', adminToken, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ consent_ids: [ids.consentId] }),
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ revoked_count: 1, revoked_ids: [ids.consentId] });
+      expect(f.vault.queryAuditEvents({ action: 'revoke', resourceId: 'consents' })).toHaveLength(1);
+    } else {
+      await expect(f.vault.revokeConsents({ consentIds: [ids.consentId] }, 'fixture')).resolves.toEqual([ids.consentId]);
+    }
+    await vi.waitFor(async () => expect((await f.binding()).state).toBe('archived'));
+    expect(f.http.credentials.get(synced.credentialId)?.archived_at).toEqual(expect.any(String));
   });
 
   it('reconciles an existing token against the current deployment Guard', async () => {

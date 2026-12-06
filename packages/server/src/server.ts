@@ -9440,6 +9440,9 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
       correlationId: crypto.randomUUID(),
       metadata: { stage: 'consent_revoked', count: revoked.length, cancelledApprovals: cancelled.length, reason },
     });
+    if (revoked.length) {
+      notifyCommittedRevocation(config.onCommittedRevocation, vault, { kind: 'consents', consentIds: [...revoked] });
+    }
     res.json({ revoked_count: revoked.length, revoked_ids: revoked, cancelled_approvals: cancelled });
   });
 

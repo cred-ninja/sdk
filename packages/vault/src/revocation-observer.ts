@@ -2,6 +2,7 @@ import type { CredVault } from './vault.js';
 
 export type CommittedRevocation =
   | { kind: 'agent'; agentId: string }
+  | { kind: 'consents'; consentIds: readonly string[] }
   | { kind: 'permission'; permissionId: string }
   | { kind: 'delegations'; delegationIds: readonly string[] };
 

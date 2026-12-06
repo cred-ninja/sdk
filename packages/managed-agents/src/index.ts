@@ -238,8 +238,10 @@ async function syncCredential(input: SyncOptions) {
         possibleUploads: [...binding.possibleUploads.filter(({ expiresAt }) => expiresAt > Date.now()), upload],
       };
       await save(binding);
+      let uploadAttempted = false;
       try {
         await recheck();
+        uploadAttempted = true;
         if (!remote) {
           try {
             remote = await credentials.create(vaultId, {
@@ -270,7 +272,10 @@ async function syncCredential(input: SyncOptions) {
         return { result: { credentialId: remote.id, key: location.mcpServerUrl, expiresAt, auditEventId }, authorizedAt: since };
       } catch (error) {
         const live = await authorityDeadline(vault, authority, since).catch(() => null);
-        if (live === null || token.expiresAt > live || (error instanceof ManagedAgentsError && error.code === 'sync_revoked')) {
+        const possibleUploadDenied = uploadAttempted
+          && !await uploadsRemainAuthorized(vault, binding, target).catch(() => false);
+        if (live === null || token.expiresAt > live || possibleUploadDenied
+          || (error instanceof ManagedAgentsError && error.code === 'sync_revoked')) {
           await archiveSafely(input, client, binding, save);
           throw new ManagedAgentsError('sync_revoked');
         }
@@ -295,14 +300,13 @@ export async function syncToAnthropicVault(input: SyncOptions): Promise<{
 }
 
 async function uploadsRemainAuthorized(
-  options: RevocationOptions & { vault: CredVault },
+  vault: CredVault,
   binding: CredentialBinding,
+  target: Pick<A1Target, 'guard' | 'maxTtlSeconds' | 'mcpServerUrl'>,
 ): Promise<boolean> {
-  const policy = await options.resolvePolicy(binding);
-  if (!policy || !binding.possibleUploads.length) return false;
-  const target = { ...policy, mcpServerUrl: binding.location.mcpServerUrl };
+  if (!binding.possibleUploads.length) return false;
   for (const upload of binding.possibleUploads) {
-    if (!await uploadAuthorized(options.vault, binding.authority, target, upload)) return false;
+    if (!await uploadAuthorized(vault, binding.authority, target, upload)) return false;
   }
   return true;
 }
@@ -319,8 +323,11 @@ export async function revokeFromAnthropicVault(options: RevocationOptions & {
   try {
     return await store.withLock(binding.location, async (current, save) => {
       if (!current || current.id !== binding.id || current.state === 'archived') return 'unchanged';
-      if (current.state !== 'archive_pending' && await uploadsRemainAuthorized(options, current)) {
-        return 'unchanged';
+      if (current.state !== 'archive_pending') {
+        const policy = await options.resolvePolicy(current);
+        if (policy && await uploadsRemainAuthorized(options.vault, current, {
+          ...policy, mcpServerUrl: current.location.mcpServerUrl,
+        })) return 'unchanged';
       }
       return archiveSafely(options, quietClient(options.anthropic), current, save);
     });
