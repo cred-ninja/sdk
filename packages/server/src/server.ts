@@ -89,6 +89,7 @@ import { auditOriginAndRoute, createRefusalAggregator } from './audit-route.js';
 import { capabilitiesSubsumed, inheritCapabilityExpirations, matchedPageParam, matchingCapabilityDeadline, resolveOperationExercise, validateCapabilities } from './capabilities.js';
 import { ITEM_KEYS, REQUEST_METERS, RESPONSE_METERS, countItems, destinationWithinPrefix, meterSide } from './metering.js';
 import { ApprovalCapacityError, ApprovalStore, CIBA_GRANT_TYPE, createExternalCibaClient, type ApprovalRequest } from './ciba.js';
+import { BROWSER_APPROVAL_CALLBACK, browserApprovalRequestId, createBrowserApproval, validBrowserApprovalCsrf, type ApprovalBrowserIdentity } from './browser-approval.js';
 import { dpopBindingFor, dpopRequestHash, parseDpopAcceptedAlgs, readDpopHeader, verifyDpopProof } from './dpop.js';
 import { createUseDpopNonce } from './dpop-nonce.js';
 import { IdentityRefusal, mappedAgentDid, type ExternalIdentityKind, type IdentityRequest, type VerifiedExternalIdentity } from './identity/types.js';
@@ -395,6 +396,8 @@ export function createServer(config: ServerConfig) {
   const txnTokenTrust = normalizeTxnTrustDomains(externalIdentity?.txnTokens);
   const linkTxnPolicies = configureLinkTxnPolicies(externalIdentity?.linkTxnTokens ?? [], txnTokenTrust, config.linkEnabled === true);
   const askExternalProvider = config.cibaProvider ? createExternalCibaClient(config.cibaProvider) : undefined;
+  const browserApproval = !askExternalProvider && config.approvalBrowserOidc
+    ? createBrowserApproval(config.approvalBrowserOidc, publicBaseUri()) : undefined;
 
   const app = express();
   const invalidConstraintJson = new WeakSet<object>();
@@ -8597,7 +8600,9 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       });
       return;
     }
-    const approveUrl = `${publicBaseUri()}/approve/${encodeURIComponent(request.authReqId)}?sig=${approvals.linkSignature(request.authReqId)}`;
+    const approvalPage = browserApproval?.approvalUrl(request.authReqId)
+      ?? `${publicBaseUri()}/approve/${encodeURIComponent(request.authReqId)}`;
+    const approveUrl = `${approvalPage}?sig=${approvals.linkSignature(request.authReqId)}`;
     const delivered = await fetch(config.approvalWebhookUrl!, {
       method: 'POST',
       signal: AbortSignal.timeout(10_000),
@@ -8930,14 +8935,27 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     }));
   }
 
-  /** The built-in approval page: the signed link the subject's webhook carries. */
-  app.get('/approve/:authReqId', connectUiRateLimiter, (req: Request, res: Response) => {
-    const authReqId = routeParam(req.params.authReqId) ?? '';
+  function pendingBrowserApproval(authReqId: string): ApprovalRequest | undefined {
     const request = approvals.get(authReqId);
-    if (!request || !approvals.verifyLink(authReqId, req.query.sig) || request.status !== 'pending' || request.approver === 'admin') {
-      res.status(404).send('This approval link is not valid or has already been used.');
-      return;
-    }
+    return request?.status === 'pending' && request.approver !== 'admin' ? request : undefined;
+  }
+
+  const browserCookieOptions = { httpOnly: true, secure: true, sameSite: 'lax', path: '/' } as const;
+
+  function browserApprovalCookie(authReqId: string): string {
+    return `__Host-cred-approval-${authReqId}`;
+  }
+
+  function protectBrowserApproval(res: Response): void {
+    res.set('Cache-Control', 'no-store');
+    res.set('Referrer-Policy', 'no-referrer');
+  }
+
+  function approvalLinkNotFound(res: Response): void {
+    res.status(404).send('This approval link is not valid or has already been used.');
+  }
+
+  function showApprovalPage(res: Response, request: ApprovalRequest, form: { action: string; name: 'sig' | 'csrf'; value: string }): void {
     const caps = JSON.stringify(request.capabilities ?? capabilitiesFor(request.service, request.scopes), null, 2);
     res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
     res.set('X-Frame-Options', 'DENY');
@@ -8947,20 +8965,122 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
 <p>Agent <code>${escapeHtml(request.agentDid)}</code> asks to act for <strong>${escapeHtml(request.subject)}</strong> on <strong>${escapeHtml(request.service)}</strong>.</p>
 ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(request.bindingMessage)}</strong></p>` : ''}
 <p>It would be allowed:</p><pre>${escapeHtml(caps)}</pre>
-<form method="post" action="/approve/${encodeURIComponent(authReqId)}"><input type="hidden" name="sig" value="${escapeHtml(String(req.query.sig))}">
+<form method="post" action="${escapeHtml(form.action)}"><input type="hidden" name="${form.name}" value="${escapeHtml(form.value)}">
 <button name="decision" value="approve">Approve</button><button name="decision" value="deny">Deny</button></form></body></html>`);
-  });
+  }
 
-  app.post('/approve/:authReqId', connectUiRateLimiter, (req: Request, res: Response) => {
-    const authReqId = routeParam(req.params.authReqId) ?? '';
-    const decision = req.body?.decision;
-    if (!approvals.verifyLink(authReqId, req.body?.sig) || (decision !== 'approve' && decision !== 'deny')) {
-      res.status(404).send('This approval link is not valid or has already been used.');
+  async function matchesBrowserAccount(
+    request: ApprovalRequest, identity: ApprovalBrowserIdentity, res: Response,
+  ): Promise<boolean> {
+    try {
+      if (browserApproval && await browserApproval.resolveAccount(identity) === request.subject) return true;
+      res.status(403).json({ error: 'approval_account_mismatch' });
+    } catch {
+      res.status(503).json({ error: 'approval_identity_unavailable' });
+    }
+    return false;
+  }
+
+  if (browserApproval) app.get(BROWSER_APPROVAL_CALLBACK, connectUiRateLimiter, async (req: Request, res: Response) => {
+    protectBrowserApproval(res);
+    const authReqId = browserApprovalRequestId(req.query.state);
+    const request = authReqId ? pendingBrowserApproval(authReqId) : undefined;
+    if (!request) {
+      approvalLinkNotFound(res);
       return;
     }
-    const request = approvals.decide(authReqId, 'subject', decision, `link:${approvals.get(authReqId)?.subject ?? 'unknown'}`);
+    const cookieName = browserApprovalCookie(request.authReqId);
+    const login = browserApproval.takeLogin(request, parseCookies(req)[cookieName] ?? '', req.query.state);
+    if (!login) {
+      res.status(401).json({ error: 'approval_authentication_required' });
+      return;
+    }
+    const verified = await browserApproval.exchange(login, req.query.error === undefined ? req.query.code : undefined);
+    if (verified.kind !== 'verified') {
+      const unavailable = verified.kind === 'unavailable';
+      res.status(unavailable ? 503 : 401).json({ error: unavailable ? 'approval_identity_unavailable' : 'approval_authentication_required' });
+      return;
+    }
+    if (!await matchesBrowserAccount(request, verified.identity, res)) return;
+    if (pendingBrowserApproval(request.authReqId) !== request) {
+      approvalLinkNotFound(res);
+      return;
+    }
+    if (Date.now() >= verified.expiresAt) {
+      res.status(401).json({ error: 'approval_authentication_required' });
+      return;
+    }
+    const session = browserApproval.establish(request, verified);
+    res.cookie(cookieName, session.id, { ...browserCookieOptions, maxAge: session.expiresAt - Date.now() });
+    res.redirect(303, browserApproval.approvalUrl(request.authReqId));
+  });
+
+  /** The built-in approval page linked from the subject's webhook. */
+  app.get('/approve/:authReqId', connectUiRateLimiter, (req: Request, res: Response) => {
+    const authReqId = routeParam(req.params.authReqId) ?? '';
+    const request = pendingBrowserApproval(authReqId);
+    if (browserApproval) {
+      protectBrowserApproval(res);
+      if (!request) {
+        approvalLinkNotFound(res);
+        return;
+      }
+      const cookieName = browserApprovalCookie(authReqId);
+      const session = browserApproval.session(request, parseCookies(req)[cookieName] ?? '');
+      if (session) {
+        showApprovalPage(res, request, { action: browserApproval.approvalUrl(authReqId), name: 'csrf', value: session.csrf });
+        return;
+      }
+      if (!approvals.verifyLink(authReqId, req.query.sig)) {
+        approvalLinkNotFound(res);
+        return;
+      }
+      const login = browserApproval.begin(request);
+      res.cookie(cookieName, login.cookie, { ...browserCookieOptions, maxAge: request.expiresAt - Date.now() });
+      res.redirect(303, login.url);
+      return;
+    }
+    if (!request || !approvals.verifyLink(authReqId, req.query.sig)) {
+      approvalLinkNotFound(res);
+      return;
+    }
+    showApprovalPage(res, request, { action: `/approve/${encodeURIComponent(authReqId)}`, name: 'sig', value: String(req.query.sig) });
+  });
+
+  app.post('/approve/:authReqId', connectUiRateLimiter, async (req: Request, res: Response) => {
+    const authReqId = routeParam(req.params.authReqId) ?? '';
+    const decision = req.body?.decision;
+    if (browserApproval) protectBrowserApproval(res);
+    if ((decision !== 'approve' && decision !== 'deny') || (!browserApproval && !approvals.verifyLink(authReqId, req.body?.sig))) {
+      approvalLinkNotFound(res);
+      return;
+    }
+    const pending = pendingBrowserApproval(authReqId);
+    if (!pending) {
+      approvalLinkNotFound(res);
+      return;
+    }
+    if (browserApproval) {
+      const cookieName = browserApprovalCookie(authReqId);
+      const session = browserApproval.session(pending, parseCookies(req)[cookieName] ?? '');
+      if (!session) {
+        res.status(401).json({ error: 'approval_authentication_required' });
+        return;
+      }
+      if (!validBrowserApprovalCsrf(session.csrf, req.body?.csrf)) {
+        res.status(403).json({ error: 'approval_csrf_invalid' });
+        return;
+      }
+      if (!await matchesBrowserAccount(pending, session.identity, res)) return;
+      if (!browserApproval.consume(pending, session)) {
+        res.status(401).json({ error: 'approval_authentication_required' });
+        return;
+      }
+      res.clearCookie(cookieName, browserCookieOptions);
+    }
+    const request = approvals.decide(authReqId, 'subject', decision, `${browserApproval ? 'oidc' : 'link'}:${pending.subject}`);
     if (!request) {
-      res.status(404).send('This approval link is not valid or has already been used.');
+      approvalLinkNotFound(res);
       return;
     }
     writeAuditEventIfSupported({
