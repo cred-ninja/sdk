@@ -145,9 +145,12 @@ export async function authorityDeadline(
 export async function authorize(
   vault: CredVault,
   authority: CredentialAuthority,
-  target: A1Target,
+  target: Pick<A1Target, 'guard' | 'maxTtlSeconds' | 'mcpServerUrl'>,
   since: number,
 ): Promise<number> {
+  if (!Number.isSafeInteger(target.maxTtlSeconds) || target.maxTtlSeconds < 1 || target.maxTtlSeconds > 300) {
+    throw new ManagedAgentsError('guard_denied');
+  }
   let deadline = since + target.maxTtlSeconds * 1000;
   const first = await authorityDeadline(vault, authority, since);
   if (first === null) throw new ManagedAgentsError('authority_denied');

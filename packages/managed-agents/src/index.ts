@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import type { SessionCreateParams, BetaManagedAgentsSession } from '@anthropic-ai/sdk/resources/beta/sessions';
 import type { BetaManagedAgentsCredential } from '@anthropic-ai/sdk/resources/beta/vaults/credentials';
-import type { CommittedRevocation, CredVault, RevocationObserver } from '@credninja/vault';
+import type { CredVault, RevocationObserver } from '@credninja/vault';
 import { authorityDeadline, authorize, exactScopes, mintToken, validateTarget } from './authority.js';
 import { ManagedAgentsError } from './types.js';
-import type { CredentialAuthority, CredentialBinding, CredentialLocation, RevocationOptions, SyncOptions } from './types.js';
+import type { A1Target, CredentialAuthority, CredentialBinding, CredentialLocation, RevocationOptions, SyncOptions, VaultOptions } from './types.js';
 
 export * from './types.js';
 
@@ -87,7 +87,7 @@ function recordAudit(vault: CredVault, binding: CredentialBinding, outcome: 'pen
   return id;
 }
 
-function authorityOf(input: Omit<SyncOptions, keyof RevocationOptions>): CredentialAuthority {
+function authorityOf(input: Omit<SyncOptions, keyof VaultOptions>): CredentialAuthority {
   return {
     permissionId: input.permissionId,
     delegationId: input.delegationId,
@@ -147,8 +147,8 @@ async function archive(
 }
 
 async function reportFailure(
-  options: RevocationOptions,
-  failure: Parameters<NonNullable<RevocationOptions['onArchiveFailure']>>[0],
+  options: VaultOptions,
+  failure: Parameters<NonNullable<VaultOptions['onArchiveFailure']>>[0],
 ): Promise<void> {
   try {
     if (options.onArchiveFailure) await options.onArchiveFailure(failure);
@@ -159,7 +159,7 @@ async function reportFailure(
 }
 
 async function archiveSafely(
-  options: RevocationOptions,
+  options: VaultOptions,
   client: Anthropic,
   binding: CredentialBinding,
   save: SaveBinding,
@@ -171,6 +171,21 @@ async function archiveSafely(
   } catch {
     await reportFailure(options, { code: 'archive_failed', bindingId: binding.id });
     return 'archive_failed';
+  }
+}
+
+async function uploadAuthorized(
+  vault: CredVault,
+  authority: CredentialAuthority,
+  target: Pick<A1Target, 'guard' | 'maxTtlSeconds' | 'mcpServerUrl'>,
+  upload: CredentialBinding['possibleUploads'][number],
+): Promise<boolean> {
+  try {
+    const deadline = await authorize(vault, authority, target, upload.authorizedAt);
+    return upload.expiresAt <= deadline && upload.expiresAt > Date.now();
+  } catch (error) {
+    if (error instanceof ManagedAgentsError) return false;
+    throw error;
   }
 }
 
@@ -211,13 +226,13 @@ async function syncCredential(input: SyncOptions) {
       const auth = { type: 'mcp_oauth' as const, access_token: token.access_token, expires_at: expiresAt };
       const credentials = client.beta.vaults.credentials;
       const header = { workspace_id: workspaceId };
+      const upload = { authorizedAt: since, expiresAt: token.expiresAt };
       const recheck = async () => {
         const deadline = await authorize(vault, authority, target, since);
         if (token.expiresAt > deadline || token.expiresAt <= Date.now()) throw new ManagedAgentsError('authority_denied');
       };
 
       // Commit correlation and the expiry bound before a request can reach Anthropic.
-      const upload = { authorizedAt: since, expiresAt: token.expiresAt };
       binding = {
         ...binding, state: 'syncing',
         possibleUploads: [...binding.possibleUploads.filter(({ expiresAt }) => expiresAt > Date.now()), upload],
@@ -250,10 +265,7 @@ async function syncCredential(input: SyncOptions) {
         }
         binding = { ...binding, credentialId: remote.id, state: 'active', possibleUploads: [upload] };
         await save(binding);
-        const live = await authorityDeadline(vault, authority, since);
-        if (live === null || token.expiresAt > live || token.expiresAt <= Date.now()) {
-          throw new ManagedAgentsError('sync_revoked');
-        }
+        if (!await uploadAuthorized(vault, authority, target, upload)) throw new ManagedAgentsError('sync_revoked');
         const auditEventId = recordAudit(vault, binding, 'success');
         return { result: { credentialId: remote.id, key: location.mcpServerUrl, expiresAt, auditEventId }, authorizedAt: since };
       } catch (error) {
@@ -282,11 +294,15 @@ export async function syncToAnthropicVault(input: SyncOptions): Promise<{
   return result;
 }
 
-async function uploadsRemainAuthorized(vault: CredVault, binding: CredentialBinding): Promise<boolean> {
-  if (!binding.possibleUploads.length) return false;
+async function uploadsRemainAuthorized(
+  options: RevocationOptions & { vault: CredVault },
+  binding: CredentialBinding,
+): Promise<boolean> {
+  const policy = await options.resolvePolicy(binding);
+  if (!policy || !binding.possibleUploads.length) return false;
+  const target = { ...policy, mcpServerUrl: binding.location.mcpServerUrl };
   for (const upload of binding.possibleUploads) {
-    const deadline = await authorityDeadline(vault, binding.authority, upload.authorizedAt);
-    if (deadline === null || upload.expiresAt > deadline || upload.expiresAt <= Date.now()) return false;
+    if (!await uploadAuthorized(options.vault, binding.authority, target, upload)) return false;
   }
   return true;
 }
@@ -298,12 +314,12 @@ export async function revokeFromAnthropicVault(options: RevocationOptions & {
   vault: CredVault;
   binding: Pick<CredentialBinding, 'id' | 'location'>;
 }): Promise<ArchiveResult> {
-  const { binding, vault, store, workspaceId } = options;
+  const { binding, store, workspaceId } = options;
   if (binding.location.workspaceId !== workspaceId) return 'unchanged';
   try {
     return await store.withLock(binding.location, async (current, save) => {
       if (!current || current.id !== binding.id || current.state === 'archived') return 'unchanged';
-      if (current.state !== 'archive_pending' && await uploadsRemainAuthorized(vault, current)) {
+      if (current.state !== 'archive_pending' && await uploadsRemainAuthorized(options, current)) {
         return 'unchanged';
       }
       return archiveSafely(options, quietClient(options.anthropic), current, save);
@@ -318,11 +334,9 @@ export async function revokeFromAnthropicVault(options: RevocationOptions & {
 /** Schedule periodic scans to recover commits that happened before an observer was notified. */
 export async function reconcileAnthropicVaultRevocations(
   options: RevocationOptions & { vault: CredVault },
-  event?: CommittedRevocation,
 ): Promise<void> {
   try {
     for await (const binding of options.store.list(options.workspaceId)) {
-      if (event?.kind === 'delegations' && !event.delegationIds.some((id) => id === binding.authority.delegationId)) continue;
       await revokeFromAnthropicVault({ ...options, binding });
     }
   } catch {
@@ -331,15 +345,16 @@ export async function reconcileAnthropicVaultRevocations(
 }
 
 export function createAnthropicRevocationAdapter(options: RevocationOptions): RevocationObserver {
-  return (vault, event) => reconcileAnthropicVaultRevocations({ ...options, vault }, event);
+  // A committed delegation revocation can also place a hold on Permission-only bindings.
+  return (vault) => reconcileAnthropicVaultRevocations({ ...options, vault });
 }
 
-export type SessionOptions = RevocationOptions
+export type SessionOptions = VaultOptions
   & Pick<SessionCreateParams, 'agent' | 'title' | 'budget' | 'initial_events' | 'metadata'>
   & {
     environmentId: SessionCreateParams['environment_id'];
     vaultIds?: readonly string[];
-    sync: readonly Omit<SyncOptions, keyof RevocationOptions>[];
+    sync: readonly Omit<SyncOptions, keyof VaultOptions>[];
   };
 
 export async function createSessionWithCred(input: SessionOptions): Promise<Pick<BetaManagedAgentsSession, 'id'>> {
@@ -358,8 +373,8 @@ export async function createSessionWithCred(input: SessionOptions): Promise<Pick
   }
   try {
     for (const { request, result, authorizedAt } of synced) {
-      const deadline = await authorityDeadline(request.vault, authorityOf(request), authorizedAt);
-      if (deadline === null || Date.parse(result.expiresAt) > deadline) {
+      const upload = { authorizedAt, expiresAt: Date.parse(result.expiresAt) };
+      if (!await uploadAuthorized(request.vault, authorityOf(request), request.target, upload)) {
         throw new ManagedAgentsError('sync_revoked');
       }
     }

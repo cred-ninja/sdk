@@ -76,7 +76,9 @@ export interface A1Target {
   readonly issuer: NarrowAccessTokenIssuer;
 }
 
-export interface RevocationOptions {
+export type A1Policy = Pick<A1Target, 'guard' | 'maxTtlSeconds'>;
+
+export interface VaultOptions {
   readonly anthropic: Anthropic;
   readonly workspaceId: string;
   readonly store: CredentialBindingStore;
@@ -87,7 +89,12 @@ export interface RevocationOptions {
   }) => void | Promise<void>;
 }
 
-export interface SyncOptions extends RevocationOptions {
+export interface RevocationOptions extends VaultOptions {
+  /** Resolve the current policy for an existing binding. Null retires the target. */
+  readonly resolvePolicy: (binding: CredentialBinding) => A1Policy | null | Promise<A1Policy | null>;
+}
+
+export interface SyncOptions extends VaultOptions {
   readonly vault: CredVault;
   readonly vaultId: string;
   readonly permissionId: string;

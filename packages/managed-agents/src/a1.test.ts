@@ -81,7 +81,11 @@ async function setup(mode: 'vault' | 'server' | 'unobserved' = 'vault') {
   const http = await startHttpFixture();
   stops.push(http.close);
   const onArchiveFailure = vi.fn<NonNullable<RevocationOptions['onArchiveFailure']>>();
-  const options = { anthropic: http.anthropic, store, workspaceId, onArchiveFailure };
+  const guard = new CredGuard({ policies: [maxTtlPolicy({ maxTtlSeconds: 8 })] });
+  const options = {
+    anthropic: http.anthropic, store, workspaceId, onArchiveFailure,
+    resolvePolicy: () => ({ maxTtlSeconds: 30, guard }),
+  };
   const onCommittedRevocation = createAnthropicRevocationAdapter(options);
   const path = join(dir, 'vault.sqlite');
   const passphrase = 'fixture-vault-passphrase';
@@ -98,7 +102,7 @@ async function setup(mode: 'vault' | 'server' | 'unobserved' = 'vault') {
   const permission = await grant(vault);
   const target = {
     provider, mcpServerUrl: resource, approvedScopes: [approvedScope], maxTtlSeconds: 30,
-    guard: new CredGuard({ policies: [maxTtlPolicy({ maxTtlSeconds: 8 })] }), issuer: http.issuer,
+    guard, issuer: http.issuer,
   };
   const input = { ...options, vault, vaultId, target, permissionId: permission.id, agentId, subject, scopes: [approvedScope] } satisfies SyncOptions;
   let listener: Server | undefined;
@@ -320,6 +324,38 @@ describe('Managed Agents A1 HTTP boundaries', () => {
     expect(f.http.writes.filter(({ operation }) => operation === 'archive')).toHaveLength(2);
     expect(JSON.stringify({ archiveReports: f.options.onArchiveFailure.mock.calls, audits: f.vault.queryAuditEvents({}),
       sdkLogs: f.http.logs })).not.toContain(refreshSecret);
+  });
+
+  it('archives an in-flight upload if the Guard ceiling is shortened before the response', async () => {
+    const f = await setup();
+    f.http.settings.uploadBarrier = barrier();
+    const sync = syncToAnthropicVault(f.input);
+    await f.http.settings.uploadBarrier.entered;
+    f.input.target.guard.addPolicy(maxTtlPolicy({ maxTtlSeconds: 1 }));
+    f.http.settings.uploadBarrier.release();
+    await expect(sync).rejects.toMatchObject({ code: 'sync_revoked' });
+    expect((await f.binding()).state).toBe('archived');
+    expect(f.http.writes.map(({ operation }) => operation)).toEqual(['create', 'archive']);
+  });
+
+  it('reconciles an existing token against the current deployment Guard', async () => {
+    const f = await setup();
+    const synced = await syncToAnthropicVault(f.input);
+    f.input.target.guard.addPolicy(maxTtlPolicy({ maxTtlSeconds: 1 }));
+    await reconcileAnthropicVaultRevocations({ ...f.options, vault: f.vault });
+    expect((await f.binding()).state).toBe('archived');
+    expect(f.http.credentials.get(synced.credentialId)?.archived_at).toEqual(expect.any(String));
+  });
+
+  it('archives a Permission-only binding affected by a real server delegation hold', async () => {
+    const f = await setup('server');
+    const ids = await lineage(f.vault, f.permission);
+    const synced = await syncToAnthropicVault(f.input);
+    const response = await f.remove(`/api/v1/delegations/${ids.childId}?user_id=${subject}`, agentToken);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ revoked_count: 1, revoked_ids: [ids.childId] });
+    await vi.waitFor(async () => expect((await f.binding()).state).toBe('archived'));
+    expect(f.http.credentials.get(synced.credentialId)?.archived_at).toEqual(expect.any(String));
   });
 
   it('uses the committed child IDs and audit from the real server cascade', async () => {
