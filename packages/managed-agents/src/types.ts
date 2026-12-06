@@ -2,10 +2,17 @@ import type Anthropic from '@anthropic-ai/sdk';
 import type { CredGuard } from '@credninja/guard';
 import type { CredVault } from '@credninja/vault';
 
-export interface CredentialLocation {
+export type CredentialLocation = {
   readonly workspaceId: string;
   readonly vaultId: string;
-  readonly mcpServerUrl: string;
+} & (
+  | { readonly kind?: 'a1'; readonly mcpServerUrl: string }
+  | { readonly kind: 'b-cloud'; readonly secretName: string }
+);
+
+/** Stable within a vault. A1 keys retain their original MCP URL format. */
+export function credentialLocationKey(location: CredentialLocation): string {
+  return location.kind === 'b-cloud' ? location.secretName : location.mcpServerUrl;
 }
 
 export interface CredentialAuthority {
@@ -24,6 +31,7 @@ export interface CredentialBinding {
   readonly id: string;
   readonly state: 'syncing' | 'active' | 'archive_pending' | 'archived';
   readonly credentialId?: string;
+  readonly cloud?: { readonly proxyUrl: string; readonly expectedSessionId: string };
   /** The current token and any unresolved writes that might have replaced it. Times are epoch milliseconds. */
   readonly possibleUploads: readonly { authorizedAt: number; expiresAt: number }[];
 }
@@ -68,6 +76,7 @@ export interface NarrowAccessTokenIssuer {
 }
 
 export interface A1Target {
+  readonly kind?: 'a1';
   readonly provider: string;
   readonly mcpServerUrl: string;
   readonly approvedScopes: readonly string[];
@@ -77,6 +86,27 @@ export interface A1Target {
 }
 
 export type A1Policy = Pick<A1Target, 'guard' | 'maxTtlSeconds'>;
+
+export interface BCloudAuthority extends CredentialAuthority {
+  readonly provider: 'notion';
+  readonly delegationId: string;
+  readonly expectedSessionId: string;
+}
+
+/** The trusted in-process issuer exposed by the opted-in Cred server. */
+export interface BCloudIssuer {
+  readonly proxyUrl: string;
+  authorityDeadline(authority: BCloudAuthority, authorizedAt: number): Promise<number | null>;
+  mint(request: BCloudAuthority & { readonly expiresBy: number }): Promise<unknown>;
+}
+
+export interface BCloudTarget {
+  readonly kind: 'b-cloud';
+  readonly provider: 'notion';
+  readonly secretName: string;
+  readonly expectedSessionId: string;
+  readonly issuer: BCloudIssuer;
+}
 
 export interface VaultOptions {
   readonly anthropic: Anthropic;
@@ -91,24 +121,27 @@ export interface VaultOptions {
 
 export interface RevocationOptions extends VaultOptions {
   /** Resolve the current policy for an existing binding. Null retires the target. */
-  readonly resolvePolicy: (binding: CredentialBinding) => A1Policy | null | Promise<A1Policy | null>;
+  readonly resolvePolicy: (binding: CredentialBinding) => A1Policy | BCloudTarget | null | Promise<A1Policy | BCloudTarget | null>;
 }
 
-export interface SyncOptions extends VaultOptions {
+interface SyncAuthority {
   readonly vault: CredVault;
   readonly vaultId: string;
   readonly permissionId: string;
-  readonly delegationId?: string;
   readonly agentId: string;
   readonly subject: string;
   readonly scopes: readonly string[];
-  readonly target: A1Target;
 }
+
+export type SyncOptions = VaultOptions & SyncAuthority & (
+  | { readonly target: A1Target; readonly delegationId?: string }
+  | { readonly target: BCloudTarget; readonly delegationId: string }
+);
 
 const errorCodes = [
   'invalid_configuration', 'authority_denied', 'guard_denied', 'issuer_denied',
   'issuer_authority_mismatch', 'binding_conflict', 'sync_revoked',
-  'anthropic_unavailable', 'storage_unavailable', 'audit_unavailable',
+  'anthropic_unavailable', 'storage_unavailable', 'audit_unavailable', 'cloud_exercise_failed',
 ] as const;
 
 export type ManagedAgentsErrorCode = typeof errorCodes[number];

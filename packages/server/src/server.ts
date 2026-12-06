@@ -88,6 +88,11 @@ import { verifyReceiptChain } from './receipt-chain.js';
 import { auditOriginAndRoute, createRefusalAggregator } from './audit-route.js';
 import { capabilitiesSubsumed, inheritCapabilityExpirations, isUntypedGitHubIssueList, matchedPageParam, matchingCapabilityDeadline, resolveOperationExercise, validateCapabilities, type GatewayOperation } from './capabilities.js';
 import { createGitHubIssueGateway, createNotionBotGateway } from './egress-gateway.js';
+import {
+  createManagedAgentsCloudTokens, isManagedAgentsCloudBearer, isManagedAgentsSessionId,
+  MANAGED_AGENTS_CLOUD_OPERATION, MANAGED_AGENTS_CLOUD_PATH, MANAGED_AGENTS_CLOUD_RESOURCE,
+  MANAGED_AGENTS_CLOUD_TTL_SECONDS, MANAGED_AGENTS_SESSION_HEADER, type ManagedAgentsCloudAuthority,
+} from './managed-agents-cloud.js';
 import { ITEM_KEYS, REQUEST_METERS, RESPONSE_METERS, countItems, destinationWithinPrefix, meterSide } from './metering.js';
 import { ApprovalCapacityError, ApprovalStore, CIBA_GRANT_TYPE, createExternalCibaClient, type ApprovalRequest } from './ciba.js';
 import { BROWSER_APPROVAL_CALLBACK, browserApprovalRequestId, createBrowserApproval, validBrowserApprovalCsrf, type ApprovalBrowserIdentity } from './browser-approval.js';
@@ -401,6 +406,11 @@ export function createServer(config: ServerConfig) {
     ? createBrowserApproval(config.approvalBrowserOidc, publicBaseUri()) : undefined;
 
   const app = express();
+  if (config.managedAgentsCloud && (!config.requireSubjectScopedPermissions || config.notionBotGateway?.mode !== 'dispatch')) {
+    throw new Error('Managed Agents cloud ingress requires subject-scoped Permissions and a dispatching Notion bot gateway');
+  }
+  const cloudTokens = config.managedAgentsCloud && createManagedAgentsCloudTokens(config.managedAgentsCloud);
+  const isCloudExercise = (req: { method?: string; url?: string }) => req.method === 'POST' && req.url === MANAGED_AGENTS_CLOUD_PATH;
   const invalidConstraintJson = new WeakSet<object>();
   const invalidRootAssertionJson = new WeakSet<object>();
   const useRequestHashes = new WeakMap<object, string | null>();
@@ -420,13 +430,21 @@ export function createServer(config: ServerConfig) {
   const capturesWorkloadBody = (req: { headers: Record<string, unknown> }) =>
     Boolean(config.externalIdentity) && req.headers['workload-identity-token'] !== undefined;
 
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.setHeader(CRED_PROTOCOL_VERSION_HEADER, CRED_PROTOCOL_VERSION);
+    if (cloudTokens && isManagedAgentsCloudBearer(req.headers.authorization) && !isCloudExercise(req)) {
+      res.status(401).json({ error: 'invalid_token' });
+      return;
+    }
     next();
   });
   app.use(express.json({
     limit: '100kb',
     verify(req, _res, buffer) {
+      if (cloudTokens && isCloudExercise(req)) {
+        try { operationExerciseBodies.set(req, parseStrictJson(buffer.toString('utf8'))); } catch { /* Refused by the ingress. */ }
+        return;
+      }
       if (capturesWorkloadBody(req)) workloadRequestBodies.set(req, Buffer.from(buffer));
       const operationExercise = /^\/exercise(?:\?|$)/.test(req.url ?? '');
       if (req.method === 'POST' && (operationExercise || /^\/api\/v1\/use\/?(?:\?|$)/i.test(req.url ?? ''))) {
@@ -461,6 +479,10 @@ export function createServer(config: ServerConfig) {
       }
     },
   }));
+  app.use((error: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (!cloudTokens || !isCloudExercise(req)) return next(error);
+    res.status(400).json({ error: 'invalid_request' });
+  });
   app.use(express.raw({
     type: (req) => capturesWorkloadBody(req as any) && !workloadRequestBodies.has(req)
       && !/^application\/x-www-form-urlencoded\b/i.test(String((req as any).headers['content-type'] ?? '')),
@@ -4862,6 +4884,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       scopes?: string[];
       /** The did:key the Delegation Token is bound to, proven by DPoP on this call. */
       provenAgentDid?: string;
+      /** Bearer possession carries no proof about the caller. */
+      cloudIssuedAt?: number;
     },
   ): Promise<{ allowed: true; effectiveScopes: string[]; decision?: GuardDecision } | { allowed: false }> {
     const callScopes = input.scopes ?? input.delegation.scopes;
@@ -4907,6 +4931,12 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       (req as any).guardDecision = decision;
       (req as any).guardContext = ctx;
 
+      if (input.cloudIssuedAt !== undefined
+        && !(cloudGuardDeadline(decision, input.cloudIssuedAt) > Date.now())) {
+        refuseBrokeredCall(input.delegationId, input.delegation, input.url, 'guard_denied', { method: input.method });
+        res.status(403).json({ error: 'guard_denied' });
+        return { allowed: false };
+      }
       if (!decision.allowed) {
         const code = decision.deniedBy?.code;
         refuseBrokeredCall(input.delegationId, input.delegation, input.url, 'guard_denied', { policy: decision.deniedBy?.policy, method: input.method });
@@ -4926,6 +4956,10 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       };
     } catch (err) {
       refuseBrokeredCall(input.delegationId, input.delegation, input.url, 'guard_failed', { method: input.method });
+      if (input.cloudIssuedAt !== undefined) {
+        res.status(503).json({ error: 'guard_unavailable' });
+        return { allowed: false };
+      }
       res.status(500).json({
         error: 'Guard evaluation failed',
         message: err instanceof Error ? err.message : String(err),
@@ -5283,6 +5317,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
   type ScopedDelegationAuthority = {
     limits: Permission[];
     deadline: number;
+    hops: { record: DelegationRecord; limits: Permission[] }[];
   } | null | typeof PERMISSION_LINEAGE_INCOMPLETE;
 
   /** The issuing rows and current agent limits for this hop. */
@@ -5311,6 +5346,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
   async function scopedDelegationAuthority(record: DelegationRecord | null, service: string, subject: string): Promise<ScopedDelegationAuthority> {
     if (!record) return PERMISSION_LINEAGE_INCOMPLETE;
     const limits: Permission[] = [];
+    const hops: ScopedDelegationAuthority['hops'] = [];
     const seen = new Set<string>();
     let deadline = Infinity;
     let depth = record.chainDepth;
@@ -5329,7 +5365,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         scopedPermissionDeadline(instantSeconds(hop.createdAt), ...current));
       if (deadlinePassed(deadline)) return null;
       limits.push(...current);
-      if (hop.parentId === null) return { limits, deadline };
+      hops.push({ record: hop, limits: current });
+      if (hop.parentId === null) return { limits, deadline, hops };
       depth -= 1;
       hop = await vault.getDelegation(hop.parentId);
     }
@@ -5950,7 +5987,120 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     return getBrokeredDelegation(delegationId);
   }
 
-  const brokerExercise = (path: '/api/v1/use' | '/exercise'): express.RequestHandler => async (req, res) => {
+  const cloudPolicies = new Set(['max-ttl', 'rate-limit', 'scope-filter', 'time-window', 'url-allowlist']);
+  type CloudToken = NonNullable<Awaited<ReturnType<ReturnType<typeof createManagedAgentsCloudTokens>['verify']>>>;
+  type CloudExerciseAuthority = CloudToken & { audience: string; backingExpiresAt: number };
+  type ExerciseTokenBinding = { agentDid: string; jkt: string; credentialHandle: string };
+
+  function sameCloudBacking(left: CloudToken['backing'], right: CloudToken['backing']): boolean {
+    return left.consentId === right.consentId && left.credentialHandle === right.credentialHandle && left.jkt === right.jkt;
+  }
+
+  function cloudGuardDeadline(decision: GuardDecision, issuedAt: number): number {
+    if (!decision.allowed || decision.results.some((result) => result.reason?.startsWith('Policy error (allowed)'))) return -Infinity;
+    return Math.min(...decision.results.filter(({ policy }) => policy === 'max-ttl').map((result) =>
+      'maxTtlSeconds' in result && typeof result.maxTtlSeconds === 'number' && result.maxTtlSeconds > 0
+        ? issuedAt + result.maxTtlSeconds * 1000 : -Infinity));
+  }
+
+  /** Resolve a bearer derivative of an existing exact Permission and delegation. */
+  async function cloudAuthority(input: ManagedAgentsCloudAuthority, issuedAt: number) {
+    const { permissionId, delegationId, agentId, subject, provider, scopes, expectedSessionId } = input;
+    if (!cloudTokens || provider !== 'notion' || !agentId.startsWith('did:key:') || subject === '*'
+      || !subject || isReservedLinkVaultUserId(subject) || !isManagedAgentsSessionId(expectedSessionId)
+      || config.webBotAuthMode === 'require' || config.guard?.getPolicyNames().some((name) => !cloudPolicies.has(name))
+      || scopes.length === 0 || new Set(scopes).size !== scopes.length) return null;
+    const record = await vault.getDelegation(delegationId);
+    const grant = record?.grant;
+    if (!record || record.status !== 'active' || record.userId !== subject || record.service !== provider
+      || record.agentDid !== agentId || !grant || grant.link || grant.permissionId !== permissionId
+      || !grant.permissionIds?.includes(permissionId) || !grant.jkt || !grant.credentialHandle) return null;
+    const backingExpiresAt = Date.parse(record.expiresAt ?? '');
+    const lineage = await scopedDelegationAuthority(record, provider, subject);
+    if (!lineage || lineage === PERMISSION_LINEAGE_INCOMPLETE || lineage.hops.length > MAX_CONSENT_CHAIN
+      || evaluateOperation({ service: provider, method: 'GET', url: MANAGED_AGENTS_CLOUD_RESOURCE }, [...scopes]).outcome !== 'allowed') return null;
+    const capabilityDeadline = (details: unknown, granted: string[]) => {
+      const parsed = validateCapabilities(details, provider, granted);
+      return parsed.ok ? matchingCapabilityDeadline(parsed.details, provider, 'GET', MANAGED_AGENTS_CLOUD_RESOURCE,
+        () => false, MANAGED_AGENTS_CLOUD_OPERATION) : -Infinity;
+    };
+    let deadline = Math.min(issuedAt + MANAGED_AGENTS_CLOUD_TTL_SECONDS * 1000, backingExpiresAt, lineage.deadline * 1000);
+    let childConstraints: DelegationConstraint[] | undefined;
+    for (const { record: hop, limits } of lineage.hops) {
+      const { grant: hopGrant, agentDid } = hop;
+      const descendants = record.chainDepth - hop.chainDepth;
+      if (!hopGrant || hopGrant.link || !agentDid || txnTrustRequiredFor(agentDid)
+        || externalIdentity?.mappings.some((mapping) => mapping.agentDid === agentDid)
+        || (await vault.getAgentByDid(agentDid))?.status === 'suspended'
+        || await vault.getAgentRevocation(await agentIdsOf(agentDid), provider, subject)
+        || !scopes.every((scope) => hopGrant.scopes.includes(scope))
+        || limits.some((limit) => limit.requiresApproval || limit.rateLimit
+          || (descendants > 0 && (!limit.delegatable || limit.maxDelegationDepth < descendants))
+          || !scopes.every((scope) => permissionCovers(provider, limit.allowedScopes, scope, hopGrant.scopes)))) return null;
+      const constraints = parseConstraints(hopGrant.constraints);
+      if (!constraints.ok || unknownConstraints(constraints.constraints).length
+        || cumulativeConstraints(constraints.constraints).length || constraints.constraints.some((c) => meterSide(c.key) === null)
+        || (childConstraints && !constraintsSubsume(constraints.constraints, childConstraints).ok)) return null;
+      childConstraints = constraints.constraints;
+      if (!hopGrant.consentId) return null;
+      const consent = await vault.getConsent(hopGrant.consentId);
+      if (!consent || consent.subject !== subject || consent.service !== provider) return null;
+      const liveConsent = await consentAuthority(hopGrant.consentId);
+      if (liveConsent.revocation) return null;
+      deadline = Math.min(deadline, instantSeconds(liveConsent.expiresAt) * 1000,
+        capabilityDeadline(hopGrant.authorizationDetails, hopGrant.scopes), capabilityDeadline(consent.capabilities, hopGrant.scopes));
+    }
+    const connection = await vault.getStoredMetadata({ provider, userId: subject });
+    if (!connection || !getProviderConfig(provider)) return null;
+    const snapshot = scopeSnapshot(provider, connection.scopes);
+    if (!(deadline > Date.now()) || !scopes.every((scope) => connectionCovers(provider, snapshot.held, scope))) return null;
+    return { deadline, backingExpiresAt, backing: { jkt: grant.jkt, consentId: grant.consentId, credentialHandle: grant.credentialHandle } };
+  }
+
+  const managedAgentsCloud = cloudTokens && {
+    proxyUrl: cloudTokens.proxyUrl,
+    async authorityDeadline(input: ManagedAgentsCloudAuthority, issuedAt: number): Promise<number | null> {
+      try {
+        return (await cloudAuthority(input, issuedAt))?.deadline ?? null;
+      } catch {
+        throw new Error('managed_agents_cloud_authority_unavailable');
+      }
+    },
+    async mint(input: ManagedAgentsCloudAuthority & { expiresBy: number }) {
+      try {
+        const { permissionId, delegationId, agentId, subject, provider, expectedSessionId } = input;
+        const authority = { permissionId, delegationId, agentId, subject, provider, expectedSessionId, scopes: [...input.scopes] };
+        const issuedAt = Math.floor(Date.now() / 1000);
+        const current = await cloudAuthority(authority, issuedAt * 1000);
+        if (!current || !Number.isSafeInteger(input.expiresBy)) throw new Error();
+        const guard = await config.guard?.evaluate({
+          provider, agentTokenHash: hashTokenValue(`dpop:${agentId}:${current.backing.jkt}`),
+          requestedScopes: authority.scopes, consentedScopes: authority.scopes, timestamp: new Date().toISOString(),
+          targetUrl: MANAGED_AGENTS_CLOUD_RESOURCE, targetMethod: 'GET', delegationId, identitySource: 'agent-token',
+          metadata: { brokered: true, userId: subject },
+        });
+        if (guard && !authority.scopes.every((scope) => guard.effectiveScopes.includes(scope))) throw new Error();
+        const latest = await cloudAuthority(authority, issuedAt * 1000);
+        if (!latest || !sameCloudBacking(latest.backing, current.backing)) throw new Error();
+        const expiresAt = Math.floor(Math.min(input.expiresBy, current.deadline, latest.deadline,
+          guard ? cloudGuardDeadline(guard, issuedAt * 1000) : Infinity) / 1000);
+        if (expiresAt * 1000 <= Date.now()) throw new Error();
+        const tokenId = crypto.randomUUID();
+        const accessToken = await cloudTokens.mint(authority, latest.backing, tokenId, issuedAt, expiresAt);
+        vault.writeAuditEvent({
+          id: `evt_${crypto.randomUUID().replaceAll('-', '')}`, timestamp: new Date(),
+          actor: { type: 'system', id: 'managed-agents' }, action: 'delegate',
+          resource: { type: 'permission', id: permissionId }, outcome: 'success', correlationId: crypto.randomUUID(),
+          metadata: { delegationId, operation: MANAGED_AGENTS_CLOUD_OPERATION, authorization: 'managed-agents-cloud', tokenId },
+        });
+        return { ...authority, accessToken, expiresAt: expiresAt * 1000 };
+      } catch {
+        throw new Error('managed_agents_cloud_issuance_denied');
+      }
+    },
+  };
+
+  const brokerExercise = (path: '/api/v1/use' | '/exercise', cloud?: CloudExerciseAuthority): express.RequestHandler => async (req, res) => {
     try {
       const {
         delegation_id: bodyDelegationId,
@@ -5969,9 +6119,15 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       const presentedToken = presentedDelegationToken(req);
       let consentId: string | undefined;
       let tokenExpiresAt: number | undefined;
-      let tokenBinding: { agentDid: string; jkt: string; credentialHandle: string } | undefined;
+      let tokenBinding: ExerciseTokenBinding;
       let delegationId: string;
-      if (presentedToken !== null) {
+      if (cloud) {
+        delegationId = cloud.authority.delegationId;
+        consentId = cloud.backing.consentId;
+        tokenExpiresAt = cloud.exp;
+        tokenBinding = { agentDid: cloud.authority.agentId, ...cloud.backing };
+        (req as any).agentTokenHash = hashTokenValue(`dpop:${tokenBinding.agentDid}:${tokenBinding.jkt}`);
+      } else if (presentedToken !== null) {
         const keys = getReceiptKeys();
         const verified = verifyDelegationToken(presentedToken, {
           issuer: config.redirectBaseUri,
@@ -6025,6 +6181,10 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           : 'Expected a supported GitHub issue operation with a repository resource and valid parameters' });
         return;
       }
+      if (cloud && (operation?.kind !== MANAGED_AGENTS_CLOUD_OPERATION || operation.url !== MANAGED_AGENTS_CLOUD_RESOURCE)) {
+        res.status(403).json({ error: 'operation_not_allowed' });
+        return;
+      }
       const { url, method } = operation ?? { url: legacyUrl, method: legacyMethod };
       if (!url || typeof url !== 'string') {
         res.status(400).json({ error: 'url is required' });
@@ -6045,6 +6205,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         && normalizedMethod === 'GET' && isUntypedGitHubIssueList(url);
 
       const checkExerciseProof = (agentDid: string | undefined, service: string, userId: string): boolean => {
+        if (cloud) return true;
         const requestHash = useRequestHashes.get(req) ?? null;
         if (requestHash === null) {
           res.status(400).json({ error: 'invalid_request', message: 'The request body has no canonical JSON form (RFC 8785)' });
@@ -6069,7 +6230,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       const refusedByConsent = async (): Promise<boolean> => {
         const consent = await consentAuthority(consentId);
         if (consent.revocation && await delegationRevokedBy(delegationId) === null) {
-          res.status(401).json({ error: 'consent_revoked', message: CONSENT_REVOKED_AT_USE, reason: consent.revocation.reason });
+          res.status(401).json({ error: 'consent_revoked', message: CONSENT_REVOKED_AT_USE, ...(cloud ? {} : { reason: consent.revocation.reason }) });
           return true;
         }
         if (deadlinePassed(authorityDeadline({ consentExpiresAt: consent.expiresAt }).consent)
@@ -6247,6 +6408,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       if (gatewayOperation && restored.connection && scopesNow !== PERMISSION_LINEAGE_INCOMPLETE) {
         scopesNow = gatewayConnectionScopes(scopesNow, restored.connection);
       }
+      if (cloud && scopesNow !== PERMISSION_LINEAGE_INCOMPLETE) scopesNow = scopesNow.filter((scope) => cloud.authority.scopes.includes(scope));
       if (scopesNow === PERMISSION_LINEAGE_INCOMPLETE || scopesNow.length === 0) {
         const reissue = scopesNow === PERMISSION_LINEAGE_INCOMPLETE;
         refuseBrokeredCall(delegationId, delegation, url, 'scope_insufficient', {
@@ -6287,7 +6449,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         method: normalizedMethod,
         delegation,
         scopes: scopesNow,
-        provenAgentDid: tokenBinding?.agentDid,
+        ...(cloud ? { cloudIssuedAt: cloud.iat * 1000 } : { provenAgentDid: tokenBinding.agentDid }),
       });
       if (!guardResult.allowed) return;
 
@@ -6418,7 +6580,14 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         const { credentialHandle, agentDid, jkt } = tokenBinding;
         const gatewayConsentId = consentId;
         const tokenDeadline = tokenExpiresAt * 1000;
+        const cloudDeadline = cloud && guardResult.decision ? cloudGuardDeadline(guardResult.decision, cloud.iat * 1000) : Infinity;
         const authorize = async () => {
+          const cloudNow = cloud && await cloudAuthority(cloud.authority, cloud.iat * 1000);
+          if (cloud && (!cloudNow || !sameCloudBacking(cloudNow.backing, cloud.backing)
+            || cloudNow.backingExpiresAt !== cloud.backingExpiresAt)) {
+            res.status(403).json({ error: 'gateway_authority_changed' });
+            return null;
+          }
           const connection = await vault.getStoredMetadata({ provider, userId: delegation.userId });
           const consent = await vault.getConsent(gatewayConsentId);
           if (!connection || !consent || consent.subject !== delegation.userId || consent.service !== provider) {
@@ -6441,7 +6610,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
             refuseRevokedDelegation(res, delegationId, record.revokedAncestorId ?? delegationId, delegation);
             return null;
           }
-          const deadline = Math.min(tokenDeadline, capabilityExpiry, timing.deadline,
+          const deadline = Math.min(tokenDeadline, capabilityExpiry, timing.deadline, cloudDeadline, cloudNow ? cloudNow.deadline : Infinity,
             record?.expiresAt ? Date.parse(record.expiresAt) : tokenDeadline,
             authorityDeadline({ consentExpiresAt: consentNow.expiresAt }).deadline * 1000);
           const expired = () => !(deadline > Date.now()) || (txn !== undefined && txnTokenExpired(txn.token.exp, txn.trust));
@@ -6464,13 +6633,18 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
             operation: gatewayOperation, meteredUrl,
             subject: delegation.userId, holder: agentDid, delegationId, credentialHandle,
             consentId: gatewayConsentId, tokenExpiresAt: tokenDeadline, constraints: perExercise, authorize,
+            ...(cloud ? {
+              cloud: { audience: cloud.audience, backingExpiresAt: cloud.backingExpiresAt, bearer: cloud.token },
+            } : {}),
             audit: (stage, policy, status) => vault.writeAuditEvent(withAuditContext({
-              id: `evt_${crypto.randomUUID().replace(/-/g, '')}`, timestamp: new Date(), actor: brokeredActor(delegation),
+              id: `evt_${crypto.randomUUID().replace(/-/g, '')}`, timestamp: new Date(),
+              actor: cloud ? { type: 'agent', id: agentDid } : brokeredActor(delegation),
               action: 'access', resource: { type: 'connection', id: `${provider}/${delegation.userId}` },
               outcome: stage === 'disclosure_withheld' ? 'denied'
                 : stage === 'outcome_unknown' || (status !== undefined && status >= 400) ? 'error' : 'success',
               correlationId,
-              metadata: { delegationId, operation: kind, policy, stage, ...(status === undefined ? {} : { status }) },
+              metadata: { delegationId, operation: kind, policy, stage, ...(status === undefined ? {} : { status }),
+                ...(cloud ? { authorization: 'managed-agents-cloud', tokenId: cloud.jti } : {}) },
             })),
           });
           if (result && await authorize()) res.set('Cache-Control', 'no-store').json(result);
@@ -6804,6 +6978,27 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
   app.post(/^\/exercise$/, tokenRateLimiter, requireExerciseAuth, verifyWebBotAuth, (_req, _res, next) => {
     auditContext.run({ ...auditContext.getStore(), classifyExercise: true }, next);
   }, brokerExercise('/exercise'));
+  if (cloudTokens) {
+    app.post(MANAGED_AGENTS_CLOUD_PATH, tokenRateLimiter, async (req, res, next) => {
+      res.set('Cache-Control', 'no-store');
+      const cloud = isCloudExercise(req) && await cloudTokens.verify(req.headers.authorization);
+      const session = req.headers[MANAGED_AGENTS_SESSION_HEADER];
+      if (!cloud || (session !== undefined && session !== cloud.authority.expectedSessionId)) {
+        res.status(401).json({ error: 'invalid_token' });
+        return;
+      }
+      try {
+        const live = await cloudAuthority(cloud.authority, cloud.iat * 1000);
+        if (!live || !sameCloudBacking(live.backing, cloud.backing)) {
+          res.status(403).json({ error: 'gateway_authority_unavailable' });
+          return;
+        }
+        await brokerExercise('/exercise', { ...cloud, audience: cloudTokens.proxyUrl, backingExpiresAt: live.backingExpiresAt })(req, res, next);
+      } catch {
+        res.status(503).json({ error: 'gateway_unavailable' });
+      }
+    });
+  }
 
   app.post('/api/v1/delegate', ...delegateRouteHandlers, async (req: Request, res: Response) => {
     const correlationId = crypto.randomUUID();
@@ -9822,5 +10017,6 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
     purgeExpiredConsents, flushAuditAggregates: () => refusals.flush(),
     ...(githubIssueGateway ? { closeGitHubIssueGateway: githubIssueGateway.close } : {}),
     ...(notionBotGateway ? { closeNotionBotGateway: notionBotGateway.close } : {}),
+    ...(managedAgentsCloud ? { managedAgentsCloud } : {}),
   };
 }

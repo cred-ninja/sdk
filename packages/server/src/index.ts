@@ -10,6 +10,8 @@ export { loadConfig, resolveLinkStorePath } from './config.js';
 export type { LinkService } from './link/index.js';
 export type { ApprovalBrowserIdentity, ApprovalBrowserOidcConfig } from './browser-approval.js';
 export type { XaaBrokerConfig, XaaBrokerSession } from './xaa.js';
+export { MANAGED_AGENTS_CLOUD_PATH, MANAGED_AGENTS_SESSION_HEADER } from './managed-agents-cloud.js';
+export type { ManagedAgentsCloudConfig, ManagedAgentsCloudAuthority } from './managed-agents-cloud.js';
 export { verifyReceiptChain, receiptHash, parseReceiptPayload } from './receipt-chain.js';
 export type { ReceiptChainResult, ReceiptChainReason, ParsedReceipt, VerifyReceiptChainOptions, ReceiptVerificationKeys } from './receipt-chain.js';
 export { createReceiptKeys, DEFAULT_RECEIPT_ACCEPTED_ALGS } from './receipt-signing.js';
