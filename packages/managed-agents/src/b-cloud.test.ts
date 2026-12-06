@@ -305,6 +305,30 @@ describe('Managed Agents B-cloud HTTP boundaries', () => {
     }
   });
 
+  it('fails closed on an audit write failure and records the first refusal after recovery', async () => {
+    const f = await setup();
+    const audit = vi.spyOn(f.vault, 'writeAuditEvent').mockImplementationOnce(() => {
+      throw new Error('fixture audit storage unavailable');
+    });
+    const events = () => f.vault.queryAuditEvents({ actorId: 'managed-agents-cloud', action: 'deny' });
+    try {
+      const unavailable = await f.send('Bearer fixture-before-audit-recovery');
+      expect(unavailable.status).toBe(503);
+      expect(await unavailable.json()).toEqual({ error: 'gateway_unavailable' });
+      expect(events()).toHaveLength(0);
+
+      const denied = await f.send('Bearer fixture-after-audit-recovery');
+      expect(denied.status).toBe(401);
+      expect(await denied.json()).toEqual({ error: 'invalid_token' });
+      expect(events()).toEqual([
+        expect.objectContaining({ outcome: 'denied', metadata: expect.objectContaining({ reason: 'invalid_bearer' }) }),
+      ]);
+      expect(f.providerCalls).toHaveLength(0);
+    } finally {
+      audit.mockRestore();
+    }
+  });
+
   it('keeps the default ingress disabled and preserves opaque legacy agent auth', async () => {
     const f = await setup({ disabled: true });
     expect(f.managedAgentsCloud).toBeUndefined();
