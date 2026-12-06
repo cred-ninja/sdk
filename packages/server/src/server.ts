@@ -5318,7 +5318,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     limits: Permission[];
     deadline: number;
     hops: { record: DelegationRecord; limits: Permission[] }[];
-  } | null | typeof PERMISSION_LINEAGE_INCOMPLETE;
+  };
 
   /** The issuing rows and current agent limits for this hop. */
   async function permissionLimitsNow(
@@ -5343,7 +5343,11 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
   }
 
   /** Check the recorded issuing rows and current policy at every hop. */
-  async function scopedDelegationAuthority(record: DelegationRecord | null, service: string, subject: string): Promise<ScopedDelegationAuthority> {
+  async function scopedDelegationAuthority(
+    record: DelegationRecord | null,
+    service: string,
+    subject: string,
+  ): Promise<ScopedDelegationAuthority | null | typeof PERMISSION_LINEAGE_INCOMPLETE> {
     if (!record) return PERMISSION_LINEAGE_INCOMPLETE;
     const limits: Permission[] = [];
     const hops: ScopedDelegationAuthority['hops'] = [];
@@ -6206,6 +6210,10 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
 
       const checkExerciseProof = (agentDid: string | undefined, service: string, userId: string): boolean => {
         if (cloud) return true;
+        if (presentedToken === null) {
+          refuseDelegationToken(res, 'Present the Delegation Token as Authorization: DPoP <token>', true);
+          return false;
+        }
         const requestHash = useRequestHashes.get(req) ?? null;
         if (requestHash === null) {
           res.status(400).json({ error: 'invalid_request', message: 'The request body has no canonical JSON form (RFC 8785)' });
