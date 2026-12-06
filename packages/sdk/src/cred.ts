@@ -2273,7 +2273,12 @@ export class Cred {
     }
 
     if (body.error === undefined && typeof body.type === 'string' && body.type) {
-      const code = body.type.split('#').pop()!.replace(/\/+$/, '').split('/').pop() || 'unknown';
+      const type = body.type;
+      const fragmentStart = type.lastIndexOf('#') + 1;
+      let end = type.length;
+      while (end > fragmentStart && type[end - 1] === '/') end--;
+      const start = Math.max(fragmentStart, type.lastIndexOf('/', end - 1) + 1);
+      const code = type.slice(start, end) || 'unknown';
       const detail = typeof body.detail === 'string' ? body.detail
         : typeof body.title === 'string' ? body.title : `Request failed with status ${res.status}`;
       throw new CredError(detail, code, res.status);
