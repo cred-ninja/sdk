@@ -389,4 +389,27 @@ describe('Managed Agents A1 HTTP boundaries', () => {
     expect(f.http.writes.filter(({ operation }) => operation === 'session')).toHaveLength(1);
     await reconcileAnthropicVaultRevocations({ ...f.options, vault: f.vault });
   });
+
+  it('refuses session creation if the synced token outlives a newly shortened Permission', async () => {
+    const f = await setup();
+    const original = f.options.store;
+    const store: CredentialBindingStore = {
+      ...original,
+      async withLock(location, run) {
+        const result = await original.withLock(location, run);
+        await f.vault.updatePermission(f.permission.id, { expiresAt: new Date(Date.now() + 1000) });
+        return result;
+      },
+    };
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await expect(createSessionWithCred({
+        ...f.options, store, agent: 'agent_Fixture', environmentId: 'env_Fixture', sync: [f.input],
+      })).rejects.toMatchObject({ code: 'sync_revoked' });
+      expect(f.http.writes.map(({ operation }) => operation)).toEqual(['create']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

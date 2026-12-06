@@ -342,7 +342,8 @@ export async function createSessionWithCred(input: SessionOptions): Promise<Pick
   }
   try {
     for (const { request, result } of synced) {
-      if (await authorityDeadline(request.vault, authorityOf(request), Date.now()) === null) {
+      const deadline = await authorityDeadline(request.vault, authorityOf(request), Date.now());
+      if (deadline === null || Date.parse(result.expiresAt) > deadline) {
         throw new ManagedAgentsError('sync_revoked');
       }
     }
