@@ -12,6 +12,6 @@
     "grant": "node grant-agent.mjs"
   },
   "dependencies": {
-    "@credninja/server": "^2.3.0"
+    "@credninja/server": "^2.4.0"
   }
 }

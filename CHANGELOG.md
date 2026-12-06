@@ -2,9 +2,19 @@
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-05
+
+The [release and upgrade notes](docs/releases/npm-2.4.0.md) cover the opt-in profiles and deployment recovery.
+
+- Add opt-in OIDC subject verification to the built-in browser approval flow. The deployment maps the verified issuer and subject to the pending account. Recording the decision requires the bound session and CSRF token. (#225)
+- Add an opt-in SQLite-backed gateway for bounded GitHub issue pages and typed TypeScript and Python SDK calls. Durable admission fences dispatch, preserves unresolved outcomes, and reclaims expired unclaimed reservations. Observation mode supports outcome lookup and ordinary broker dispatch. (#224)
 - Recheck consent before dispatching brokered calls, issuing child delegations,
   and redeeming delegation grants. Strict subject-scoped children also inherit
-  the recorded parent and applicable Permission deadlines.
+  the recorded parent and applicable Permission deadlines. (#226)
+- Carry original provider reach through gateway grants and approval reuse,
+  enforce applicable deadlines at dispatch, and keep authorized Link listing
+  on the broker. Record strict browser and dual-control decisions after the
+  required audit write. (#227)
 - Fix finite approval consents for deployments that set `cibaConsentTtlSeconds`
   (`CRED_CIBA_CONSENT_TTL_SECONDS`, default one day). Nothing issued under a CIBA
   approval now outlives its consent: the root token and receipt, a token issued
@@ -36,7 +46,7 @@
 - With `requireSubjectScopedPermissions: true`, the server and local TypeScript
   SDK refuse and audit sub-delegation when the grantor lacks a Permission for the
   subject and service. The default recipient Permission fallback now logs a
-  deprecation warning and an audit event on each use. (#216)
+  deprecation warning and an audit event on each use. (#223, originally #216)
 
 ## [2.3.0] - 2026-12-05
 
