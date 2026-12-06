@@ -334,7 +334,7 @@ export class DurableBudgetStore {
         return { request: this.cancelReserved(context, row, error.code) };
       }
       this.checkReservation(row, accounts);
-      if (authorityExpired?.()) return { request: this.cancelReserved(context, row, 'authority_expired') };
+      if (authorityExpired?.()) return { request: this.cancelReserved(context, row, 'expired') };
       for (const account of accounts) {
         if (account.reserved < 1) throw new BudgetAdmissionError('account_corrupt');
         this.db.prepare('UPDATE admission_accounts SET reserved=reserved-1,charged=charged+1 WHERE issuer=? AND tenant=? AND grant_id=? AND owner=? AND type=?')

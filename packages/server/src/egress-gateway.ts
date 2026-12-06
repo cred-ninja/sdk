@@ -131,11 +131,6 @@ export function createGitHubIssueGateway(
     if (reserved.state !== 'reserved') return outcome(operation.admissionId, reserved);
     audit('admission_ready', policyVersion);
     const authorityExpired = () => !(deadline > Date.now()) || current.expired();
-    if (authorityExpired()) {
-      store.cancel(context, key, prepared);
-      throw new BudgetAdmissionError('authority_expired');
-    }
-
     const claim = store.claim(context, key, prepared, executor, authorityExpired);
     if (!claim.dispatch) return outcome(operation.admissionId, claim.request);
     let upstream: IncomingMessage | undefined;

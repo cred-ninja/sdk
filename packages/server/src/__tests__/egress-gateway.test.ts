@@ -311,6 +311,9 @@ describe('co-located GitHub issue page', () => {
     expect(f.sends).toHaveLength(0);
     expect(f.query(f.budgetPath, 'SELECT reserved,charged FROM admission_accounts'))
       .toEqual([{ reserved: 0, charged: when === 'before claim' ? 0 : 1 }]);
+    if (when === 'before claim') {
+      expect(f.query(f.budgetPath, 'SELECT reason FROM admission_requests')).toEqual([{ reason: 'expired' }]);
+    }
   });
 
   it('carries a live Permission deadline through the gateway claim', async () => {
