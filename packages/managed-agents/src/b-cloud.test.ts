@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { createServer as createHttpServer, type RequestListener } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CredGuard, maxTtlPolicy, urlAllowlistPolicy } from '@credninja/guard';
+import { CredGuard, maxTtlPolicy, rateLimitPolicy, urlAllowlistPolicy } from '@credninja/guard';
 import { Cred, createDpopProof, generateAgentIdentity } from '@credninja/sdk';
 import { createServer, MANAGED_AGENTS_CLOUD_PATH, MANAGED_AGENTS_SESSION_HEADER } from '@credninja/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -14,7 +14,7 @@ import {
   revokeFromAnthropicVault, syncToAnthropicVault, type BCloudAuthority, type BCloudTarget, type RevocationOptions, type SyncOptions,
 } from './index.js';
 import { bindings } from './__tests__/binding-store.js';
-import { startHttpFixture, vaultId, workspaceId } from './__tests__/http-fixture.js';
+import { barrier, startHttpFixture, vaultId, workspaceId } from './__tests__/http-fixture.js';
 
 const proxyOrigin = 'https://cred-proxy.fixture.test';
 const botUrl = 'https://api.notion.com/v1/users/me';
@@ -362,6 +362,75 @@ describe('Managed Agents B-cloud HTTP boundaries', () => {
     expect(replacement.credentialId).not.toBe(out.credentialId);
     expect(await revokeFromAnthropicVault({ ...f.options, vault: f.vault, binding: old, resolvePolicy: () => null })).toBe('unchanged');
     expect(f.http.cloudCredentials.get(replacement.credentialId)?.archived_at).toBeNull();
+  });
+
+  it('denies renewal and exercise after the issuing agent scope ceiling narrows', async () => {
+    const f = await setup();
+    const now = new Date().toISOString();
+    const agent = {
+      id: `agt_${randomUUID()}`, did: f.agent.did, fingerprint: f.agent.did,
+      name: 'Cloud fixture agent', scopeCeiling: scopes, status: 'active' as const,
+      createdBy: 'fixture', createdAt: now, updatedAt: now,
+    };
+    await f.vault.registerAgent(agent);
+    const out = await f.sync();
+    const token = f.http.cloudSecret(out.credentialId);
+    assert(token);
+
+    await f.vault.registerAgent({ ...agent, scopeCeiling: ['update_content'] });
+
+    await expect(f.sync()).rejects.toMatchObject({ code: 'authority_denied' });
+    const denied = await f.send(`Bearer ${token}`);
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: 'gateway_authority_unavailable' });
+    expect(f.providerCalls).toHaveLength(0);
+  });
+
+  it('preserves request capacity during vault lifecycle checks and archives on a shorter live Guard TTL', async () => {
+    const f = await setup();
+    f.guard.addPolicy(rateLimitPolicy({ maxRequests: 1, windowMs: 60_000 }));
+    const out = await f.sync();
+    const token = f.http.cloudSecret(out.credentialId);
+    assert(token);
+    const reconcile = () => reconcileAnthropicVaultRevocations({ ...f.options, vault: f.vault, store: f.reopenStore() });
+
+    await reconcile();
+    expect((await f.binding()).state).toBe('active');
+    expect((await f.send(`Bearer ${token}`)).status).toBe(200);
+    const ruledOut = await f.send(`Bearer ${token}`);
+    expect(ruledOut.status).toBe(403);
+    expect(await ruledOut.json()).toEqual({ error: 'guard_denied' });
+    expect(f.providerCalls).toHaveLength(1);
+
+    await reconcile();
+    expect((await f.binding()).state).toBe('active');
+    f.guard.addPolicy(maxTtlPolicy({ maxTtlSeconds: 5 }));
+    await reconcile();
+    expect((await f.binding()).state).toBe('archived');
+    expect(f.http.cloudSecret(out.credentialId)).toBeUndefined();
+  });
+
+  it('archives a cloud credential after the Guard denies its URL during upload', async () => {
+    const f = await setup();
+    const upload = barrier();
+    f.http.settings.uploadBarrier = upload;
+    const pending = expect(f.sync()).rejects.toMatchObject({ code: 'sync_revoked' });
+    await Promise.race([upload.entered, pending]);
+    f.guard.addPolicy(urlAllowlistPolicy({ allowedUrls: { notion: ['https://api.notion.com/v1/pages'] } }));
+    upload.release();
+    await pending;
+    expect((await f.binding()).state).toBe('archived');
+    expect(f.http.writes.map(({ operation }) => operation)).toEqual(['create', 'archive']);
+  });
+
+  it('refuses a custom policy that takes the built-in request limiter name', async () => {
+    const f = await setup();
+    const evaluate = vi.fn(() => ({ decision: 'ALLOW' as const, policy: 'rate-limit' }));
+    f.guard.addPolicy({ name: 'rate-limit', evaluate });
+
+    await expect(f.sync()).rejects.toMatchObject({ code: 'authority_denied' });
+    expect(evaluate).not.toHaveBeenCalled();
+    expect(f.http.writes).toHaveLength(0);
   });
 
   it('recovers a lost create reply while leaving a late same-key collision alone', async () => {

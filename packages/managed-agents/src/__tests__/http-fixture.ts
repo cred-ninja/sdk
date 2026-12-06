@@ -149,6 +149,10 @@ export async function startHttpFixture() {
       deposited.delete(id);
       return send(res, 200, found);
     }
+    if (settings.uploadBarrier) {
+      settings.uploadBarrier.enter();
+      await settings.uploadBarrier.released;
+    }
     const { auth } = body;
     if (auth && typeof auth === 'object' && 'type' in auth && auth.type === 'environment_variable') {
       if (!('secret_value' in auth) || typeof auth.secret_value !== 'string' || !('networking' in auth)
@@ -200,10 +204,6 @@ export async function startHttpFixture() {
       || !('expires_at' in auth) || typeof auth.expires_at !== 'string' || 'refresh' in auth
       || !('type' in auth) || auth.type !== 'mcp_oauth') {
       return send(res, 400, { error: 'bad_auth_payload' });
-    }
-    if (settings.uploadBarrier) {
-      settings.uploadBarrier.enter();
-      await settings.uploadBarrier.released;
     }
     if (id) {
       writes.push({ operation: 'update', id, body });

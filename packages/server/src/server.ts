@@ -5991,7 +5991,6 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     return getBrokeredDelegation(delegationId);
   }
 
-  const cloudPolicies = new Set(['max-ttl', 'rate-limit', 'scope-filter', 'time-window', 'url-allowlist']);
   type CloudToken = NonNullable<Awaited<ReturnType<ReturnType<typeof createManagedAgentsCloudTokens>['verify']>>>;
   type CloudExerciseAuthority = CloudToken & { audience: string; backingExpiresAt: number };
   type ExerciseTokenBinding = { agentDid: string; jkt: string; credentialHandle: string };
@@ -6012,7 +6011,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     const { permissionId, delegationId, agentId, subject, provider, scopes, expectedSessionId } = input;
     if (!cloudTokens || provider !== 'notion' || !agentId.startsWith('did:key:') || subject === '*'
       || !subject || isReservedLinkVaultUserId(subject) || !isManagedAgentsSessionId(expectedSessionId)
-      || config.webBotAuthMode === 'require' || config.guard?.getPolicyNames().some((name) => !cloudPolicies.has(name))
+      || config.webBotAuthMode === 'require' || (config.guard && !config.guard.supportsCredentialLifecycle())
       || scopes.length === 0 || new Set(scopes).size !== scopes.length) return null;
     const record = await vault.getDelegation(delegationId);
     const grant = record?.grant;
@@ -6035,7 +6034,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       const descendants = record.chainDepth - hop.chainDepth;
       if (!hopGrant || hopGrant.link || !agentDid || txnTrustRequiredFor(agentDid)
         || externalIdentity?.mappings.some((mapping) => mapping.agentDid === agentDid)
-        || (await vault.getAgentByDid(agentDid))?.status === 'suspended'
+        || !(await didAgentCheck(agentDid, provider, [...scopes])).ok
         || await vault.getAgentRevocation(await agentIdsOf(agentDid), provider, subject)
         || !scopes.every((scope) => hopGrant.scopes.includes(scope))
         || limits.some((limit) => limit.requiresApproval || limit.rateLimit
@@ -6061,11 +6060,27 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     return { deadline, backingExpiresAt, backing: { jkt: grant.jkt, consentId: grant.consentId, credentialHandle: grant.credentialHandle } };
   }
 
+  async function cloudLifecycleAuthority(input: ManagedAgentsCloudAuthority, issuedAt: number) {
+    const current = await cloudAuthority(input, issuedAt);
+    const guard = config.guard;
+    if (!current || !guard) return current;
+    const { agentId, provider, scopes, subject, delegationId } = input;
+    const decision = await guard.evaluate({
+      provider, agentTokenHash: hashTokenValue(`dpop:${agentId}:${current.backing.jkt}`),
+      requestedScopes: [...scopes], consentedScopes: [...scopes], timestamp: new Date().toISOString(),
+      targetUrl: MANAGED_AGENTS_CLOUD_RESOURCE, targetMethod: 'GET', delegationId, identitySource: 'agent-token',
+      metadata: { brokered: true, userId: subject },
+    }, { credentialLifecycle: true });
+    const deadline = Math.min(current.deadline, cloudGuardDeadline(decision, issuedAt));
+    if (!(deadline > Date.now()) || !scopes.every((scope) => decision.effectiveScopes.includes(scope))) return null;
+    return { ...current, deadline };
+  }
+
   const managedAgentsCloud = cloudTokens && {
     proxyUrl: cloudTokens.proxyUrl,
     async authorityDeadline(input: ManagedAgentsCloudAuthority, issuedAt: number): Promise<number | null> {
       try {
-        return (await cloudAuthority(input, issuedAt))?.deadline ?? null;
+        return (await cloudLifecycleAuthority(input, issuedAt))?.deadline ?? null;
       } catch {
         throw new Error('managed_agents_cloud_authority_unavailable');
       }
@@ -6075,19 +6090,11 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         const { permissionId, delegationId, agentId, subject, provider, expectedSessionId } = input;
         const authority = { permissionId, delegationId, agentId, subject, provider, expectedSessionId, scopes: [...input.scopes] };
         const issuedAt = Math.floor(Date.now() / 1000);
-        const current = await cloudAuthority(authority, issuedAt * 1000);
+        const current = await cloudLifecycleAuthority(authority, issuedAt * 1000);
         if (!current || !Number.isSafeInteger(input.expiresBy)) throw new Error();
-        const guard = await config.guard?.evaluate({
-          provider, agentTokenHash: hashTokenValue(`dpop:${agentId}:${current.backing.jkt}`),
-          requestedScopes: authority.scopes, consentedScopes: authority.scopes, timestamp: new Date().toISOString(),
-          targetUrl: MANAGED_AGENTS_CLOUD_RESOURCE, targetMethod: 'GET', delegationId, identitySource: 'agent-token',
-          metadata: { brokered: true, userId: subject },
-        });
-        if (guard && !authority.scopes.every((scope) => guard.effectiveScopes.includes(scope))) throw new Error();
-        const latest = await cloudAuthority(authority, issuedAt * 1000);
+        const latest = await cloudLifecycleAuthority(authority, issuedAt * 1000);
         if (!latest || !sameCloudBacking(latest.backing, current.backing)) throw new Error();
-        const expiresAt = Math.floor(Math.min(input.expiresBy, current.deadline, latest.deadline,
-          guard ? cloudGuardDeadline(guard, issuedAt * 1000) : Infinity) / 1000);
+        const expiresAt = Math.floor(Math.min(input.expiresBy, current.deadline, latest.deadline) / 1000);
         if (expiresAt * 1000 <= Date.now()) throw new Error();
         const tokenId = crypto.randomUUID();
         const accessToken = await cloudTokens.mint(authority, latest.backing, tokenId, issuedAt, expiresAt);
