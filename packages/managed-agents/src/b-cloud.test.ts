@@ -262,14 +262,14 @@ describe('Managed Agents B-cloud HTTP boundaries', () => {
   });
 
   it('aggregates repeat cloud refusals independently per reason and window', async () => {
-    const f = await setup();
-    const out = await f.sync();
-    const token = f.http.cloudSecret(out.credentialId);
-    assert(token);
-    const refusalEvents = () => f.vault.queryAuditEvents({ actorId: 'managed-agents-cloud', action: 'deny' });
-    const burst = 12;
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
+      const f = await setup();
+      const out = await f.sync();
+      const token = f.http.cloudSecret(out.credentialId);
+      assert(token);
+      const refusalEvents = () => f.vault.queryAuditEvents({ actorId: 'managed-agents-cloud', action: 'deny' });
+      const burst = 12;
       for (let attempt = 0; attempt < burst; attempt++) {
         expect((await f.send(`Bearer fixture-invalid-${attempt}`)).status).toBe(401);
         expect((await f.send(`Bearer ${token}`, JSON.stringify(authBody()), `/exercise?fixture=${attempt}`)).status).toBe(401);
