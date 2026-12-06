@@ -3301,6 +3301,7 @@ export function createServer(config: ServerConfig) {
         },
       });
 
+      notifyCommittedRevocation(config.onCommittedRevocation, vault, { kind: 'agent', agentId });
       res.status(204).send();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -7624,6 +7625,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         },
       });
 
+      notifyCommittedRevocation(config.onCommittedRevocation, vault, { kind: 'agent', agentId });
       res.status(204).send();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

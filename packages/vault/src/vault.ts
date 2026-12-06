@@ -524,6 +524,7 @@ export class CredVault {
     }
     const now = new Date().toISOString();
     await this.backend.updateAgentStatus(agentId, 'revoked', now);
+    notifyCommittedRevocation(this.onCommittedRevocation, this, { kind: 'agent', agentId });
   }
 
   /**

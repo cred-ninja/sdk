@@ -358,6 +358,28 @@ describe('Managed Agents A1 HTTP boundaries', () => {
     expect(f.http.credentials.get(synced.credentialId)?.archived_at).toEqual(expect.any(String));
   });
 
+  it.each(['vault', 'server'] as const)('archives a Permission-only credential after agent revocation via %s', async (mode) => {
+    const f = await setup(mode);
+    const recordId = 'agt_managed_agents';
+    const now = new Date().toISOString();
+    await f.vault.registerAgent({
+      id: recordId, did: agentId, name: 'Managed Agents fixture', fingerprint: 'fixture-fingerprint',
+      scopeCeiling: [], status: 'active', createdBy: 'fixture', createdAt: now, updatedAt: now,
+    });
+    const synced = await syncToAnthropicVault(f.input);
+
+    if (mode === 'server') {
+      const response = await f.remove(`/admin/agents/${recordId}`, adminToken);
+      expect(response.status).toBe(204);
+      expect(f.vault.queryAuditEvents({ action: 'revoke', resourceId: recordId })[0]?.metadata?.revokedCount).toBe(0);
+    } else {
+      expect((await f.vault.revokeAgentCascade(recordId)).revokedIds).toEqual([]);
+    }
+    expect((await f.vault.getAgent(recordId))?.status).toBe('revoked');
+    await vi.waitFor(async () => expect((await f.binding()).state).toBe('archived'));
+    expect(f.http.credentials.get(synced.credentialId)?.archived_at).toEqual(expect.any(String));
+  });
+
   it('uses the committed child IDs and audit from the real server cascade', async () => {
     const f = await setup('server');
     const ids = await lineage(f.vault, f.permission);
