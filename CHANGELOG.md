@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Recheck consent before dispatching brokered calls, issuing child delegations,
+  and redeeming delegation grants. Strict subject-scoped children also inherit
+  the recorded parent and applicable Permission deadlines.
 - Fix finite approval consents for deployments that set `cibaConsentTtlSeconds`
   (`CRED_CIBA_CONSENT_TTL_SECONDS`, default one day). Nothing issued under a CIBA
   approval now outlives its consent: the root token and receipt, a token issued
