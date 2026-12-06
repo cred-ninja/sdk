@@ -433,7 +433,7 @@ export function createServer(config: ServerConfig) {
   app.use((req, res, next) => {
     res.setHeader(CRED_PROTOCOL_VERSION_HEADER, CRED_PROTOCOL_VERSION);
     if (cloudTokens && isManagedAgentsCloudBearer(req.headers.authorization) && !isCloudExercise(req)) {
-      res.status(401).json({ error: 'invalid_token' });
+      refuseManagedAgentsCloud(res, 'wrong_route', 401, { error: 'invalid_token' });
       return;
     }
     next();
@@ -2157,9 +2157,38 @@ export function createServer(config: ServerConfig) {
     ...refusalAggregator,
     record: (event: Parameters<typeof refusalAggregator.record>[0]) => refusalAggregator.record(withAuditContext(event)),
   };
+  // Keep the fixed cloud refusal keys outside the general pool, whose keys can be evicted by other traffic.
+  const cloudRefusals = cloudTokens && createRefusalAggregator({ write: writeAuditEventRaw });
+
+  function refuseManagedAgentsCloud(
+    res: Response,
+    reason: 'invalid_bearer' | 'session_mismatch' | 'backing_authority_unavailable' | 'operation_not_enrolled' | 'wrong_route',
+    status: 400 | 401 | 403 | 503,
+    body: { error: string; message?: string },
+  ): void {
+    try {
+      cloudRefusals?.record({
+        id: `evt_${crypto.randomUUID().replaceAll('-', '')}`,
+        timestamp: new Date(),
+        actor: { type: 'system', id: 'managed-agents-cloud' },
+        action: 'deny',
+        resource: { type: 'token', id: 'managed-agents-cloud' },
+        outcome: 'denied',
+        correlationId: crypto.randomUUID(),
+        errorMessage: reason,
+        metadata: { authorization: 'managed-agents-cloud', reason },
+      });
+    } catch {
+      res.status(503).json({ error: 'gateway_unavailable' });
+      return;
+    }
+    res.status(status).json(body);
+  }
+
   const refusalSweep = setInterval(() => {
     try {
       refusals.flushExpired();
+      cloudRefusals?.flushExpired();
     } catch (err) {
       console.error('[audit] Failed to write a refusal summary:', err instanceof Error ? err.message : err);
     }
@@ -6200,13 +6229,15 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       const operation = path === '/exercise' ? resolveOperationExercise(exerciseBody) : null;
       if (path === '/exercise' && operation === null) {
         const notion = exerciseBody && typeof exerciseBody === 'object' && 'operation' in exerciseBody && exerciseBody.operation === 'notion.bot.get';
-        res.status(400).json({ error: 'invalid_request', message: notion
+        const error = { error: 'invalid_request', message: notion
           ? 'Expected an admission_id and optional lookup for notion.bot.get'
-          : 'Expected a supported GitHub issue operation with a repository resource and valid parameters' });
+          : 'Expected a supported GitHub issue operation with a repository resource and valid parameters' };
+        if (cloud && !notion) refuseManagedAgentsCloud(res, 'operation_not_enrolled', 400, error);
+        else res.status(400).json(error);
         return;
       }
       if (cloud && (operation?.kind !== MANAGED_AGENTS_CLOUD_OPERATION || operation.url !== MANAGED_AGENTS_CLOUD_RESOURCE)) {
-        res.status(403).json({ error: 'operation_not_allowed' });
+        refuseManagedAgentsCloud(res, 'operation_not_enrolled', 403, { error: 'operation_not_allowed' });
         return;
       }
       const { url, method } = operation ?? { url: legacyUrl, method: legacyMethod };
@@ -7012,18 +7043,18 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       const cloud = isCloudExercise(req) && await cloudTokens.verify(req.headers.authorization);
       const session = req.headers[MANAGED_AGENTS_SESSION_HEADER];
       if (!cloud || (session !== undefined && session !== cloud.authority.expectedSessionId)) {
-        res.status(401).json({ error: 'invalid_token' });
+        refuseManagedAgentsCloud(res, cloud ? 'session_mismatch' : 'invalid_bearer', 401, { error: 'invalid_token' });
         return;
       }
       try {
         const live = await cloudAuthority(cloud.authority, cloud.iat * 1000);
         if (!live || !sameCloudBacking(live.backing, cloud.backing)) {
-          res.status(403).json({ error: 'gateway_authority_unavailable' });
+          refuseManagedAgentsCloud(res, 'backing_authority_unavailable', 403, { error: 'gateway_authority_unavailable' });
           return;
         }
         await brokerExercise('/exercise', { ...cloud, audience: cloudTokens.proxyUrl, backingExpiresAt: live.backingExpiresAt })(req, res, next);
       } catch {
-        res.status(503).json({ error: 'gateway_unavailable' });
+        refuseManagedAgentsCloud(res, 'backing_authority_unavailable', 503, { error: 'gateway_unavailable' });
       }
     });
   }
@@ -10042,7 +10073,11 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
 
   return {
     app, vault, tofu, link: linkService, ...(xaa ? { xaa: xaa.application } : {}),
-    purgeExpiredConsents, flushAuditAggregates: () => refusals.flush(),
+    purgeExpiredConsents,
+    flushAuditAggregates: () => {
+      refusals.flush();
+      cloudRefusals?.flush();
+    },
     ...(githubIssueGateway ? { closeGitHubIssueGateway: githubIssueGateway.close } : {}),
     ...(notionBotGateway ? { closeNotionBotGateway: notionBotGateway.close } : {}),
     ...(managedAgentsCloud ? { managedAgentsCloud } : {}),
