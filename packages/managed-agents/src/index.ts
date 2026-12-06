@@ -269,7 +269,7 @@ async function syncCredential(input: SyncOptions) {
         await save(binding);
         if (!await uploadAuthorized(vault, authority, target, upload)) throw new ManagedAgentsError('sync_revoked');
         const auditEventId = recordAudit(vault, binding, 'success');
-        return { result: { credentialId: remote.id, key: location.mcpServerUrl, expiresAt, auditEventId }, authorizedAt: since };
+        return { result: { credentialId: remote.id, key: location.mcpServerUrl, expiresAt, auditEventId }, binding, upload };
       } catch (error) {
         const live = await authorityDeadline(vault, authority, since).catch(() => null);
         const possibleUploadDenied = uploadAttempted
@@ -371,21 +371,29 @@ export async function createSessionWithCred(input: SessionOptions): Promise<Pick
   }
   const synced = [];
   for (const request of input.sync) {
-    const { result, authorizedAt } = await syncCredential({
+    const { binding, upload } = await syncCredential({
       ...request, anthropic: input.anthropic, workspaceId: input.workspaceId, store: input.store,
       onArchiveFailure: input.onArchiveFailure,
     });
     vaultIds.add(request.vaultId);
-    synced.push({ request, result, authorizedAt });
+    synced.push({ request, binding, upload });
   }
   try {
-    for (const { request, result, authorizedAt } of synced) {
-      const upload = { authorizedAt, expiresAt: Date.parse(result.expiresAt) };
-      if (!await uploadAuthorized(request.vault, authorityOf(request), request.target, upload)) {
-        throw new ManagedAgentsError('sync_revoked');
-      }
+    const checked = [];
+    for (const item of synced) {
+      const authorized = await uploadAuthorized(item.request.vault, item.binding.authority, item.request.target, item.upload);
+      checked.push({ ...item, authorized });
     }
-    if (synced.some(({ result }) => Date.parse(result.expiresAt) <= Date.now())) {
+    const now = Date.now();
+    const rejected = checked.filter(({ authorized, upload }) => !authorized || upload.expiresAt <= now);
+    if (rejected.length) {
+      for (const { request, binding } of rejected) {
+        await revokeFromAnthropicVault({
+          anthropic: input.anthropic, workspaceId: input.workspaceId, store: input.store,
+          onArchiveFailure: input.onArchiveFailure, vault: request.vault, binding,
+          resolvePolicy: () => request.target,
+        });
+      }
       throw new ManagedAgentsError('sync_revoked');
     }
   } catch (error) {
