@@ -190,7 +190,8 @@ back to `default` on its own.
 | GET | `/api/v1/connections` | Bearer | List stored connections |
 | DELETE | `/api/v1/connections/:provider` | Bearer | Revoke a stored connection |
 | POST | `/api/v1/use` | Delegation Token + DPoP (+ WIT and HTTP signature when `externalIdentity` is set; required, with a bound Txn-Token, for agents in a trust domain that requires Txn-Tokens) | Brokered upstream API call: `Authorization: DPoP <Delegation Token>` and a DPoP proof by the key the token is bound to, naming the token (`ath`) and the exact body (`cred_req`), Cred Link delegations included. Each call is classified against the grant (`packages/guard/src/operations.ts`): `403 operation_not_mapped` when the tables do not map it, `403 scope_insufficient` when the grant does not cover it |
-| POST | `/exercise` | Delegation Token + DPoP | Run the typed `github.issues.get` operation through the same broker controls as `/api/v1/use`. |
+| POST | `/exercise` | Delegation Token + DPoP | Run the typed `github.issues.get` operation. The optional gateways add `github.issues.list` and `notion.bot.get`. |
+| POST | `/exercise/managed-agents-cloud` | Managed Agents cloud bearer | When `managedAgentsCloud` is configured, run the bounded `notion.bot.get` operation through the Notion gateway with live authority checks. |
 | DELETE | `/api/v1/delegations/:delegationId` (also `/delegation/:delegationId`) | Bearer | Revoke a delegation and, transitively, every delegation derived from it; returns `revoked_count`, `revoked_ids`, `elapsed_ms` |
 | POST | `/api/v1/delegate` | Bearer + DPoP, or WIT + WPT/HTTP signature + DPoP (`externalIdentity`; a bound Txn-Token where the trust domain requires one) | Primary v1 delegation endpoint; issues a Delegation Token (DPoP-bound JWT: `authorization_details` as requested (granted scopes or catalogue operations with resources) or the granted scopes, `prf`, `consent_id`, `credential_handle`) to the did:key agent that proves its key with a DPoP proof, and records the consent behind it; raw-token requests naming a did:key, or a record id whose record holds one, also require a fresh DPoP proof at issuance; the returned provider token remains a bearer token |
 | POST | `/api/v1/subdelegate` | Bearer + actor token | Sub-delegate from a verified parent receipt; the caller proves it is the receipt's agent with an RFC 7523 `actor_token`; always required; returns the child's Delegation Token, bound to the receiving agent's key, or with `exchange: "grant"` a single-use delegation grant |
@@ -269,6 +270,7 @@ use flow, exposed under that framework's own tool-registration convention.
 | `packages/sdk` | `Cred` client class — the shared surface both `packages/mcp` and `packages/server` build on. |
 | `packages/sdk-python` | Python port of the SDK client, used by the Python framework integrations. |
 | `packages/server` | Hosted REST API (cloud mode) — see endpoint table above. |
+| `packages/managed-agents` | Private workspace for short-lived MCP OAuth and Cred proxy bearer sync, session vault attachment, and revocation reconciliation. |
 | `packages/mcp` | MCP server exposing the tool surface above, in local or cloud mode. |
 | `packages/integrations/*` | Framework-specific tool wrappers — see table above. |
 | `packages/create-cred-app` | Project scaffold/template. |

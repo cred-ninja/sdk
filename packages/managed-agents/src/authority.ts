@@ -156,7 +156,8 @@ export async function authorize(
   if (first === null) throw new ManagedAgentsError('authority_denied');
   const now = Date.now();
   try {
-    if (target.guard.getPolicyNames().some((name) => !supportedPolicies.has(name))) {
+    if (!target.guard.supportsCredentialLifecycle()
+      || target.guard.getPolicyNames().some((name) => !supportedPolicies.has(name))) {
       throw new ManagedAgentsError('guard_denied');
     }
     const verdict = await target.guard.evaluate({
@@ -167,7 +168,7 @@ export async function authorize(
       targetUrl: target.mcpServerUrl,
       timestamp: new Date(now).toISOString(),
       delegationId: authority.delegationId,
-    });
+    }, { credentialLifecycle: true });
     if (!verdict.allowed || !exactScopes(verdict.effectiveScopes, authority.scopes)) throw new ManagedAgentsError('guard_denied');
     for (const decision of verdict.results) {
       if (decision.reason?.startsWith('Policy error (allowed)')) throw new ManagedAgentsError('guard_denied');
