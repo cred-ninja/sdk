@@ -62,7 +62,8 @@ npm run dev
 | POST | `/api/v1/delegate` | Bearer + DPoP | Primary v1 delegation endpoint. A Delegation Token is issued to the did:key in `agent_did`, which proves its key with a `DPoP` proof (see Delegation Tokens below). Returns `access_token`, `token_type: "DPoP"` and `cnf.jkt`. `"token_format": "raw"` gets `403 raw_token_disabled` unless the server runs with `CRED_ALLOW_RAW_TOKENS=true`; a service with no brokered-use path can then only be reached with that setting (`400 brokered_format_unsupported` otherwise). An agent that holds no Permission gets `403 permission_required`, and one whose access was revoked gets `403 agent_access_revoked`, see [Agent access](#agent-access) |
 | POST | `/api/v1/subdelegate` | Bearer + actor token | Sub-delegate from a verified parent receipt; the delegator's `actor_token` is always required. Always returns a brokered Delegation Token (never the raw provider token), or with `exchange: "grant"` a single-use grant, regardless of the requested `token_format` — see note below |
 | POST | `/api/v1/use` | `Authorization: DPoP <token>` + DPoP | Broker an upstream API call with a Delegation Token, with a `DPoP` proof by the key the token is bound to (no `delegation_id` in the body). Under a cumulative constraint the call is debited against the running totals first (see below) |
-| POST | `/exercise` | `Authorization: DPoP <token>` + DPoP | Run the `github.issues.get` catalogue operation. See [Operation exercise](#operation-exercise). |
+| POST | `/exercise` | `Authorization: DPoP <token>` + DPoP | Run `github.issues.get` or an enrolled gateway operation. See [Operation exercise](#operation-exercise). |
+| POST | `/exercise/managed-agents-cloud` | Managed Agents cloud bearer | Run the bounded `notion.bot.get` operation when enabled. See [Managed Agents gateway configuration](#managed-agents-gateway-configuration). |
 | POST | `/api/v1/token` | Bearer + actor token (+ DPoP when required) | Sub-Delegation Exchange step 2: RFC 8693 token exchange redeeming a single-use delegation grant from `/api/v1/subdelegate` with `exchange: "grant"` |
 | DELETE | `/api/v1/delegations/:delegationId`, `/delegation/:delegationId` | Bearer | Revoke a delegation and every delegation derived from it, see [Cascading revocation](#cascading-revocation). The second path is the one the Internet-Draft names; the id is the receipt `jti` |
 | POST | `/admin/permissions/:id/restore` | Admin | End the holds on this Permission's agent and keep its limits, see [Agent access](#agent-access) |
@@ -1573,6 +1574,16 @@ Set `CRED_GITHUB_ISSUE_GATEWAY_MODE=dispatch`, an absolute local SQLite `CRED_GI
 Send a fresh DPoP proof for each request. The proof binds the body, including the caller-selected admission ID. Pass a positive integer `page` and `per_page` between 1 and 100. Use a new ID for each page, typically a UUID. The SDK methods are `listGitHubIssues` in TypeScript and `list_github_issues` in Python. The first completed response can include issue numbers and states. A retry with the original ID and page returns the recorded state and any recorded provider status. Pass `lookup: true` to query only. An `unresolved` state means a send may have occurred and the gateway will not resend that admission. The record remains available while the original delegation still authorizes disclosure.
 
 To roll back dispatch and retain authorized outcome lookup, use `CRED_GITHUB_ISSUE_GATEWAY_MODE=observe` with the existing journal. Issue-list requests through `/api/v1/use` then follow the ordinary broker path. `off` disables the gateway and leaves the journal on disk.
+
+## Managed Agents gateway configuration
+
+These `ServerConfig` options are programmatic opt-ins for `createServer`.
+
+- `notionBotGateway` enables the SQLite admission gateway for the typed `notion.bot.get` operation. Configure its mode, journal path, deployment epoch, and per-subject call limit. In dispatch mode, use `Cred.getNotionBot()` with a DPoP-bound Delegation Token for the enrolled operation. The gateway injects the Notion credential and returns the bot ID with the admission receipt.
+- `managedAgentsCloud` requires subject-scoped Permissions and a dispatching Notion gateway. Configure its canonical HTTPS proxy origin and a dedicated signing key of at least 32 bytes, shared by the gateway replicas. The trusted launcher uses `server.managedAgentsCloud` to issue a bearer for `POST /exercise/managed-agents-cloud`. Its lifetime is at most 120 seconds, bounded by live backing authority. Each exercise checks current authority. The optional `Cred-Managed-Session-Id` header provides request correlation.
+- `onCommittedRevocation` registers an asynchronous observer for supported committed revocation events. Use the workspace's `createAnthropicRevocationAdapter` to archive matching vault credentials and run reconciliation at startup and periodically.
+
+The [Managed Agents workspace](../managed-agents/README.md) describes the deployment requirements and the [fixture example](../../examples/managed-agents-hybrid/README.md) shows all three flows.
 
 ## License
 

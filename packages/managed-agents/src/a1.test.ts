@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createServer } from '@credninja/server';
 import { CRED_DELEGATION_TYPE } from '@credninja/attenuation';
-import { CredGuard, maxTtlPolicy, scopeFilterPolicy } from '@credninja/guard';
+import { CredGuard, maxTtlPolicy, rateLimitPolicy, scopeFilterPolicy, timeWindowPolicy, urlAllowlistPolicy } from '@credninja/guard';
 import { CredVault, type Permission } from '@credninja/vault';
 import {
   createAnthropicRevocationAdapter, createSessionWithCred, reconcileAnthropicVaultRevocations,
@@ -414,6 +414,37 @@ describe('Managed Agents A1 HTTP boundaries', () => {
     f.input.target.guard.addPolicy(scopeFilterPolicy({ allowedScopes: { [provider]: ['calendar.write'] } }));
     await expect(syncToAnthropicVault(f.input)).rejects.toMatchObject({ code: 'guard_denied' });
     expect(f.http.issued.size).toBe(0);
+  });
+
+  it('accepts the supported built-in credential authority policies', async () => {
+    const f = await setup();
+    const { guard } = f.input.target;
+    guard.addPolicy(scopeFilterPolicy({ allowedScopes: { [provider]: [approvedScope] } }));
+    guard.addPolicy(timeWindowPolicy({ allowedHours: { start: 0, end: 24 } }));
+    guard.addPolicy(urlAllowlistPolicy({ allowedUrls: { [provider]: [resource] } }));
+
+    await expect(syncToAnthropicVault(f.input)).resolves.toMatchObject({ key: resource });
+    expect(f.http.writes.map(({ operation }) => operation)).toEqual(['create']);
+  });
+
+  it('refuses a custom policy with a built-in credential policy name', async () => {
+    const f = await setup();
+    const evaluate = vi.fn(() => ({ decision: 'ALLOW' as const, policy: 'url-allowlist' }));
+    f.input.target.guard.addPolicy({ name: 'url-allowlist', evaluate });
+
+    await expect(syncToAnthropicVault(f.input)).rejects.toMatchObject({ code: 'guard_denied' });
+    expect(evaluate).not.toHaveBeenCalled();
+    expect(f.http.issued.size).toBe(0);
+    expect(f.http.writes).toHaveLength(0);
+  });
+
+  it('refuses a built-in request limiter for direct upstream credentials', async () => {
+    const f = await setup();
+    f.input.target.guard.addPolicy(rateLimitPolicy({ maxRequests: 1, windowMs: 60_000 }));
+
+    await expect(syncToAnthropicVault(f.input)).rejects.toMatchObject({ code: 'guard_denied' });
+    expect(f.http.issued.size).toBe(0);
+    expect(f.http.writes).toHaveLength(0);
   });
 
   it('applies the current subject Permission for each alias before minting', async () => {
