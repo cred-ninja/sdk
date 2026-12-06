@@ -36,10 +36,11 @@ function verifyReceipt(reply, admissionId) {
 }
 
 function auditReceipt(events) {
-  const stages = events.filter((event) => event.metadata?.operation === operation);
+  const stages = events.filter((event) => event.action === 'access' && event.metadata?.operation === operation);
+  const response = stages.find((event) => event.metadata.stage === 'provider_response');
   const expected = ['admission_ready', 'authority_checked', 'provider_response'];
   check(stages.map((event) => event.metadata.stage).sort().join(',') === expected.join(',')
-    && stages.some((event) => event.metadata.stage === 'provider_response' && event.metadata.status === 200),
+    && response?.metadata.status === 200 && stages.every((event) => event.correlationId === response.correlationId),
   'Gateway audit is missing admission or provider evidence');
   return expected;
 }
