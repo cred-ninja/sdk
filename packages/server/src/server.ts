@@ -34,7 +34,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import { CredVault, validateSubDelegation, DelegationChainError, scopeCoveredBy, parseConstraints, constraintsSubsume, unresolvableRankLabels, cumulativeConstraints, producerConstraintViolations, CUMULATIVE_CONSTRAINT_UNENFORCEABLE, parseStrictJson, StrictJsonError, isReservedLinkVaultUserId, ReservedVaultUserIdError, DelegationRevokedError, AGENT_REVOCATION_ALL_USERS } from '@credninja/vault';
 import type { AgentRecord, Permission, UpdatePermissionInput, AuditEvent, AuditActor, ConsentRecord, ConsentRevocation, DelegationConstraint, DelegationRevocationResult, DelegationRecord, RecordDelegationInput, CumulativeLedger, DelegationGrant, VaultEntry } from '@credninja/vault';
-import { BudgetAdmissionError, SqliteCumulativeLedger } from '@credninja/vault';
+import { BudgetAdmissionError, SqliteCumulativeLedger, notifyCommittedRevocation } from '@credninja/vault';
 import {
   receiptActorClaims,
   readReceiptActor,
@@ -3081,6 +3081,9 @@ export function createServer(config: ServerConfig) {
         ...(removed ? { metadata: { agentId: removed.agentId, connectionId: removed.connectionId, delegationsRevoked } } : {}),
       });
 
+      if (removed) {
+        notifyCommittedRevocation(config.onCommittedRevocation, vault, { kind: 'permission', permissionId: removed.id });
+      }
       res.status(204).send();
     } catch (err) {
       mapPermissionErrorResponse(res, err, 'Failed to revoke permission');
@@ -3298,6 +3301,7 @@ export function createServer(config: ServerConfig) {
         },
       });
 
+      notifyCommittedRevocation(config.onCommittedRevocation, vault, { kind: 'agent', agentId });
       res.status(204).send();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -4467,6 +4471,9 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     })));
     if (result.truncated) {
       console.error('[revocation] Cascade stopped at the depth bound; some descendants were not reached', { cause: ctx.cause });
+    }
+    if (result.revokedIds.length) {
+      notifyCommittedRevocation(config.onCommittedRevocation, vault, { kind: 'delegations', delegationIds: [...result.revokedIds] });
     }
     return { ...result, elapsedMs };
   }
@@ -7618,6 +7625,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         },
       });
 
+      notifyCommittedRevocation(config.onCommittedRevocation, vault, { kind: 'agent', agentId });
       res.status(204).send();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -9432,6 +9440,9 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
       correlationId: crypto.randomUUID(),
       metadata: { stage: 'consent_revoked', count: revoked.length, cancelledApprovals: cancelled.length, reason },
     });
+    if (revoked.length) {
+      notifyCommittedRevocation(config.onCommittedRevocation, vault, { kind: 'consents', consentIds: [...revoked] });
+    }
     res.json({ revoked_count: revoked.length, revoked_ids: revoked, cancelled_approvals: cancelled });
   });
 

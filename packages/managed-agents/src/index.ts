@@ -1,0 +1,416 @@
+import { randomUUID } from 'node:crypto';
+import Anthropic from '@anthropic-ai/sdk';
+import type { SessionCreateParams, BetaManagedAgentsSession } from '@anthropic-ai/sdk/resources/beta/sessions';
+import type { BetaManagedAgentsCredential } from '@anthropic-ai/sdk/resources/beta/vaults/credentials';
+import type { CredVault, RevocationObserver } from '@credninja/vault';
+import { authorityDeadline, authorize, exactScopes, mintToken, validateTarget } from './authority.js';
+import { ManagedAgentsError } from './types.js';
+import type { A1Target, CredentialAuthority, CredentialBinding, CredentialLocation, RevocationOptions, SyncOptions, VaultOptions } from './types.js';
+
+export * from './types.js';
+
+const correlationKey = 'cred_a1_binding';
+type SaveBinding = (binding: CredentialBinding) => Promise<void>;
+
+function quietClient(client: Anthropic): Anthropic {
+  return client.withOptions({
+    logLevel: 'off',
+    openTelemetry: false,
+    middleware: [],
+    maxRetries: 0,
+    fetchOptions: { ...client.fetchOptions, redirect: 'error' },
+  });
+}
+
+function hasKey(credential: BetaManagedAgentsCredential, key: string): boolean {
+  return (credential.auth.type === 'mcp_oauth' || credential.auth.type === 'static_bearer')
+    && credential.auth.mcp_server_url === key;
+}
+
+function validCredentialId(id: string): boolean {
+  return typeof id === 'string' && /^vcrd_[A-Za-z0-9]+$/.test(id);
+}
+
+function isOwned(credential: BetaManagedAgentsCredential, binding: CredentialBinding): boolean {
+  return validCredentialId(credential.id) && credential.vault_id === binding.location.vaultId
+    && credential.auth.type === 'mcp_oauth' && hasKey(credential, binding.location.mcpServerUrl)
+    && (binding.credentialId === undefined
+      ? credential.metadata[correlationKey] === binding.id
+      : credential.id === binding.credentialId);
+}
+
+async function activeCredential(client: Anthropic, loc: CredentialLocation): Promise<BetaManagedAgentsCredential | undefined> {
+  let match: BetaManagedAgentsCredential | undefined;
+  try {
+    for await (const credential of client.beta.vaults.credentials.list(loc.vaultId, { workspace_id: loc.workspaceId })) {
+      if (credential.archived_at === null && hasKey(credential, loc.mcpServerUrl)) {
+        if (match) throw new ManagedAgentsError('binding_conflict');
+        match = credential;
+      }
+    }
+  } catch (error) {
+    if (error instanceof ManagedAgentsError && error.code === 'binding_conflict') throw error;
+    throw new ManagedAgentsError('anthropic_unavailable');
+  }
+  return match;
+}
+
+async function retrieveBinding(client: Anthropic, binding: CredentialBinding, id: string) {
+  const { vaultId, workspaceId } = binding.location;
+  try {
+    const credential = await client.beta.vaults.credentials.retrieve(id, { vault_id: vaultId, workspace_id: workspaceId });
+    if (!isOwned(credential, binding)) throw new ManagedAgentsError('binding_conflict');
+    return credential;
+  } catch (error) {
+    if (error instanceof Anthropic.NotFoundError) return undefined;
+    if (error instanceof ManagedAgentsError) throw new ManagedAgentsError(error.code);
+    throw new ManagedAgentsError('anthropic_unavailable');
+  }
+}
+
+function recordAudit(vault: CredVault, binding: CredentialBinding, outcome: 'pending' | 'success'): string {
+  const id = `evt_${randomUUID().replaceAll('-', '')}`;
+  try {
+    vault.writeAuditEvent({
+      id,
+      timestamp: new Date(),
+      actor: { type: 'system', id: 'managed-agents' },
+      action: 'delegate',
+      resource: { type: 'permission', id: binding.authority.permissionId },
+      outcome,
+      correlationId: binding.id,
+      metadata: { integration: 'managed-agents-a1' },
+    });
+  } catch {
+    throw new ManagedAgentsError('audit_unavailable');
+  }
+  return id;
+}
+
+function authorityOf(input: Omit<SyncOptions, keyof VaultOptions>): CredentialAuthority {
+  return {
+    permissionId: input.permissionId,
+    delegationId: input.delegationId,
+    agentId: input.agentId,
+    subject: input.subject,
+    provider: input.target.provider,
+    scopes: [...input.scopes],
+  };
+}
+
+function sameAuthority(first: CredentialAuthority, second: CredentialAuthority): boolean {
+  return first.permissionId === second.permissionId && first.delegationId === second.delegationId
+    && first.agentId === second.agentId && first.subject === second.subject && first.provider === second.provider
+    && exactScopes(first.scopes, second.scopes);
+}
+
+/** Archive under the same deployment lock used for upload. */
+async function archive(
+  client: Anthropic,
+  binding: CredentialBinding,
+  save: SaveBinding,
+): Promise<'archived' | 'archive_pending'> {
+  const loc = binding.location;
+  let pending: CredentialBinding = { ...binding, state: 'archive_pending' };
+  await save(pending);
+  let found: BetaManagedAgentsCredential | undefined;
+  if (pending.credentialId) {
+    found = await retrieveBinding(client, pending, pending.credentialId);
+  } else {
+    for await (const credential of client.beta.vaults.credentials.list(loc.vaultId, {
+      workspace_id: loc.workspaceId, include_archived: true,
+    })) {
+      if (!isOwned(credential, pending)) continue;
+      if (found && credential.id !== found.id) throw new ManagedAgentsError('binding_conflict');
+      found = credential;
+    }
+  }
+  if (found) {
+    pending = { ...pending, credentialId: found.id };
+    await save(pending);
+    if (found.archived_at === null) {
+      const result = await client.beta.vaults.credentials.archive(found.id, {
+        vault_id: loc.vaultId, workspace_id: loc.workspaceId,
+      });
+      if (!isOwned(result, pending) || typeof result.archived_at !== 'string') {
+        throw new ManagedAgentsError('anthropic_unavailable');
+      }
+    } else if (typeof found.archived_at !== 'string') {
+      throw new ManagedAgentsError('anthropic_unavailable');
+    }
+  } else if (!pending.credentialId && pending.possibleUploads.some(({ expiresAt }) => expiresAt > Date.now())) {
+    // A lost create response can precede visibility of the credential.
+    return 'archive_pending';
+  }
+  await save({ ...pending, state: 'archived' });
+  return 'archived';
+}
+
+async function reportFailure(
+  options: VaultOptions,
+  failure: Parameters<NonNullable<VaultOptions['onArchiveFailure']>>[0],
+): Promise<void> {
+  try {
+    if (options.onArchiveFailure) await options.onArchiveFailure(failure);
+    else console.error('[managed-agents]', failure.code);
+  } catch {
+    console.error('[managed-agents] Downstream failure reporter failed');
+  }
+}
+
+async function archiveSafely(
+  options: VaultOptions,
+  client: Anthropic,
+  binding: CredentialBinding,
+  save: SaveBinding,
+): Promise<'archived' | 'archive_pending' | 'archive_failed'> {
+  try {
+    const status = await archive(client, binding, save);
+    if (status === 'archive_pending') await reportFailure(options, { code: status, bindingId: binding.id });
+    return status;
+  } catch {
+    await reportFailure(options, { code: 'archive_failed', bindingId: binding.id });
+    return 'archive_failed';
+  }
+}
+
+async function uploadAuthorized(
+  vault: CredVault,
+  authority: CredentialAuthority,
+  target: Pick<A1Target, 'guard' | 'maxTtlSeconds' | 'mcpServerUrl'>,
+  upload: CredentialBinding['possibleUploads'][number],
+): Promise<boolean> {
+  try {
+    const deadline = await authorize(vault, authority, target, upload.authorizedAt);
+    return upload.expiresAt <= deadline && upload.expiresAt > Date.now();
+  } catch (error) {
+    if (error instanceof ManagedAgentsError) return false;
+    throw error;
+  }
+}
+
+async function syncCredential(input: SyncOptions) {
+  try {
+    const { vault, store, workspaceId, vaultId } = input;
+    const target = { ...input.target, approvedScopes: [...input.target.approvedScopes] };
+    const authority = authorityOf(input);
+    const location = { workspaceId, vaultId, mcpServerUrl: target.mcpServerUrl };
+    validateTarget(target, authority);
+    if (!/^wrkspc_[A-Za-z0-9]+$/.test(workspaceId) || !/^vlt_[A-Za-z0-9]+$/.test(vaultId)) {
+      throw new ManagedAgentsError('invalid_configuration');
+    }
+    const client = quietClient(input.anthropic);
+    return await store.withLock(location, async (current, save) => {
+      if (await authorityDeadline(vault, authority, Date.now()) === null) throw new ManagedAgentsError('authority_denied');
+      let remote = await activeCredential(client, location);
+      if (!remote && current?.credentialId && current.state !== 'archived') {
+        const pinned = await retrieveBinding(client, current, current.credentialId);
+        if (pinned?.archived_at === null) remote = pinned;
+      }
+      if (remote && (!current || current.state === 'archived' || !isOwned(remote, current)
+        || remote.auth.type !== 'mcp_oauth' || remote.auth.refresh != null)) {
+        throw new ManagedAgentsError('binding_conflict');
+      }
+      if (current?.state === 'archive_pending' || (current && current.state !== 'archived' && !sameAuthority(current.authority, authority))) {
+        throw new ManagedAgentsError('binding_conflict');
+      }
+      let binding: CredentialBinding = current && current.state !== 'archived' && (!current.credentialId || remote)
+        ? current
+        : { id: randomUUID(), location, authority, state: 'syncing', possibleUploads: [] };
+      if (remote && !binding.credentialId) binding = { ...binding, credentialId: remote.id };
+      const since = Date.now();
+      const expiresBy = await authorize(vault, authority, target, since);
+      recordAudit(vault, binding, 'pending');
+      const token = await mintToken(target, { ...authority, resource: location.mcpServerUrl, expiresBy });
+      const expiresAt = new Date(token.expiresAt).toISOString();
+      const auth = { type: 'mcp_oauth' as const, access_token: token.access_token, expires_at: expiresAt };
+      const credentials = client.beta.vaults.credentials;
+      const header = { workspace_id: workspaceId };
+      const upload = { authorizedAt: since, expiresAt: token.expiresAt };
+      const recheck = async () => {
+        const deadline = await authorize(vault, authority, target, since);
+        if (token.expiresAt > deadline || token.expiresAt <= Date.now()) throw new ManagedAgentsError('authority_denied');
+      };
+
+      // Commit correlation and the expiry bound before a request can reach Anthropic.
+      binding = {
+        ...binding, state: 'syncing',
+        possibleUploads: [...binding.possibleUploads.filter(({ expiresAt }) => expiresAt > Date.now()), upload],
+      };
+      await save(binding);
+      let uploadAttempted = false;
+      try {
+        await recheck();
+        uploadAttempted = true;
+        if (!remote) {
+          try {
+            remote = await credentials.create(vaultId, {
+              ...header, auth: { ...auth, mcp_server_url: location.mcpServerUrl }, metadata: { [correlationKey]: binding.id },
+            });
+          } catch (error) {
+            if (!(error instanceof Anthropic.ConflictError)) throw new ManagedAgentsError('anthropic_unavailable');
+            remote = await activeCredential(client, location);
+            if (!remote || !isOwned(remote, binding) || remote.auth.type !== 'mcp_oauth' || remote.auth.refresh != null) {
+              throw new ManagedAgentsError('binding_conflict');
+            }
+            binding = { ...binding, credentialId: remote.id };
+            await save(binding);
+            await recheck();
+            remote = await credentials.update(remote.id, { ...header, vault_id: vaultId, auth });
+          }
+        } else {
+          remote = await credentials.update(remote.id, { ...header, vault_id: vaultId, auth });
+        }
+        if (!isOwned(remote, binding) || remote.id.includes(token.access_token) || remote.archived_at !== null
+          || remote.auth.type !== 'mcp_oauth' || remote.auth.refresh != null || Date.parse(remote.auth.expires_at ?? '') !== token.expiresAt) {
+          throw new ManagedAgentsError('anthropic_unavailable');
+        }
+        binding = { ...binding, credentialId: remote.id, state: 'active', possibleUploads: [upload] };
+        await save(binding);
+        if (!await uploadAuthorized(vault, authority, target, upload)) throw new ManagedAgentsError('sync_revoked');
+        const auditEventId = recordAudit(vault, binding, 'success');
+        return { result: { credentialId: remote.id, key: location.mcpServerUrl, expiresAt, auditEventId }, binding, upload };
+      } catch (error) {
+        const live = await authorityDeadline(vault, authority, since).catch(() => null);
+        const possibleUploadDenied = uploadAttempted
+          && !await uploadsRemainAuthorized(vault, binding, target).catch(() => false);
+        if (live === null || token.expiresAt > live || possibleUploadDenied
+          || (error instanceof ManagedAgentsError && error.code === 'sync_revoked')) {
+          await archiveSafely(input, client, binding, save);
+          throw new ManagedAgentsError('sync_revoked');
+        }
+        if (error instanceof ManagedAgentsError && error.code === 'audit_unavailable') {
+          await archiveSafely(input, client, binding, save);
+        }
+        if (error instanceof ManagedAgentsError) throw new ManagedAgentsError(error.code);
+        throw new ManagedAgentsError('anthropic_unavailable');
+      }
+    });
+  } catch (error) {
+    if (error instanceof ManagedAgentsError) throw new ManagedAgentsError(error.code);
+    throw new ManagedAgentsError('storage_unavailable');
+  }
+}
+
+export async function syncToAnthropicVault(input: SyncOptions): Promise<{
+  credentialId: string; key: string; expiresAt: string; auditEventId: string;
+}> {
+  const { result } = await syncCredential(input);
+  return result;
+}
+
+async function uploadsRemainAuthorized(
+  vault: CredVault,
+  binding: CredentialBinding,
+  target: Pick<A1Target, 'guard' | 'maxTtlSeconds' | 'mcpServerUrl'>,
+): Promise<boolean> {
+  if (!binding.possibleUploads.length) return false;
+  for (const upload of binding.possibleUploads) {
+    if (!await uploadAuthorized(vault, binding.authority, target, upload)) return false;
+  }
+  return true;
+}
+
+type ArchiveResult = 'archived' | 'archive_pending' | 'archive_failed' | 'unchanged';
+
+/** Reconcile one binding against current Cred authority, with a generation check under lock. */
+export async function revokeFromAnthropicVault(options: RevocationOptions & {
+  vault: CredVault;
+  binding: Pick<CredentialBinding, 'id' | 'location'>;
+}): Promise<ArchiveResult> {
+  const { binding, store, workspaceId } = options;
+  if (binding.location.workspaceId !== workspaceId) return 'unchanged';
+  try {
+    return await store.withLock(binding.location, async (current, save) => {
+      if (!current || current.id !== binding.id || current.state === 'archived') return 'unchanged';
+      if (current.state !== 'archive_pending') {
+        const policy = await options.resolvePolicy(current);
+        if (policy && await uploadsRemainAuthorized(options.vault, current, {
+          ...policy, mcpServerUrl: current.location.mcpServerUrl,
+        })) return 'unchanged';
+      }
+      return archiveSafely(options, quietClient(options.anthropic), current, save);
+    });
+  } catch {
+    const bindingId = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(binding.id) ? binding.id : undefined;
+    await reportFailure(options, { code: 'archive_failed', bindingId });
+    return 'archive_failed';
+  }
+}
+
+/** Schedule periodic scans to recover commits that happened before an observer was notified. */
+export async function reconcileAnthropicVaultRevocations(
+  options: RevocationOptions & { vault: CredVault },
+): Promise<void> {
+  try {
+    for await (const binding of options.store.list(options.workspaceId)) {
+      await revokeFromAnthropicVault({ ...options, binding });
+    }
+  } catch {
+    await reportFailure(options, { code: 'reconcile_failed' });
+  }
+}
+
+export function createAnthropicRevocationAdapter(options: RevocationOptions): RevocationObserver {
+  // A committed delegation revocation can also place a hold on Permission-only bindings.
+  return (vault) => reconcileAnthropicVaultRevocations({ ...options, vault });
+}
+
+export type SessionOptions = VaultOptions
+  & Pick<SessionCreateParams, 'agent' | 'title' | 'budget' | 'initial_events' | 'metadata'>
+  & {
+    environmentId: SessionCreateParams['environment_id'];
+    vaultIds?: readonly string[];
+    sync: readonly Omit<SyncOptions, keyof VaultOptions>[];
+  };
+
+export async function createSessionWithCred(input: SessionOptions): Promise<Pick<BetaManagedAgentsSession, 'id'>> {
+  const vaultIds = new Set(input.vaultIds);
+  if (!/^wrkspc_[A-Za-z0-9]+$/.test(input.workspaceId) || [...vaultIds].some((id) => !/^vlt_[A-Za-z0-9]+$/.test(id))) {
+    throw new ManagedAgentsError('invalid_configuration');
+  }
+  const synced = [];
+  for (const request of input.sync) {
+    const { binding, upload } = await syncCredential({
+      ...request, anthropic: input.anthropic, workspaceId: input.workspaceId, store: input.store,
+      onArchiveFailure: input.onArchiveFailure,
+    });
+    vaultIds.add(request.vaultId);
+    synced.push({ request, binding, upload });
+  }
+  try {
+    const checked = [];
+    for (const item of synced) {
+      const authorized = await uploadAuthorized(item.request.vault, item.binding.authority, item.request.target, item.upload);
+      checked.push({ ...item, authorized });
+    }
+    const now = Date.now();
+    const rejected = checked.filter(({ authorized, upload }) => !authorized || upload.expiresAt <= now);
+    if (rejected.length) {
+      for (const { request, binding } of rejected) {
+        await revokeFromAnthropicVault({
+          anthropic: input.anthropic, workspaceId: input.workspaceId, store: input.store,
+          onArchiveFailure: input.onArchiveFailure, vault: request.vault, binding,
+          resolvePolicy: () => request.target,
+        });
+      }
+      throw new ManagedAgentsError('sync_revoked');
+    }
+  } catch (error) {
+    if (error instanceof ManagedAgentsError) throw error;
+    throw new ManagedAgentsError('storage_unavailable');
+  }
+  const { agent, title, budget, initial_events, metadata, environmentId, workspaceId } = input;
+  try {
+    const session = await quietClient(input.anthropic).beta.sessions.create({
+      agent, title, budget, initial_events, metadata, environment_id: environmentId, workspace_id: workspaceId,
+      vault_ids: [...vaultIds],
+    });
+    if (typeof session.id !== 'string' || !/^sesn_[A-Za-z0-9]+$/.test(session.id)) {
+      throw new ManagedAgentsError('anthropic_unavailable');
+    }
+    return { id: session.id };
+  } catch {
+    throw new ManagedAgentsError('anthropic_unavailable');
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "name": "@credninja/managed-agents",
+  "version": "2.4.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.17.0",
+    "@credninja/attenuation": "^2.4.0",
+    "@credninja/guard": "^2.4.0",
+    "@credninja/vault": "^2.4.0"
+  },
+  "devDependencies": {
+    "@credninja/server": "^2.4.0",
+    "@types/node": "^26.6.11",
+    "typescript": "^5.4.0",
+    "vitest": "^5.1.2"
+  }
+}
