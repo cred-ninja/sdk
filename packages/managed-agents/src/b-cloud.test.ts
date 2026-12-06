@@ -287,8 +287,18 @@ describe('Managed Agents B-cloud HTTP boundaries', () => {
           expect.objectContaining({ metadata: expect.objectContaining({ repeats: burst - 1 }) }),
         ]);
       }
-      const audit = JSON.stringify(events);
-      for (const raw of [token, 'fixture-invalid', 'fixture-new-window', 'fixture=']) expect(audit).not.toContain(raw);
+      expect((await f.send('Bearer fixture-at-shutdown')).status).toBe(401);
+      expect(refusalEvents()).toHaveLength(6);
+      f.active.flushAuditAggregates();
+      const flushed = refusalEvents();
+      expect(flushed).toHaveLength(7);
+      expect(flushed).toContainEqual(expect.objectContaining({
+        metadata: expect.objectContaining({ reason: 'invalid_bearer', aggregated: true, repeats: 1 }),
+      }));
+      const audit = JSON.stringify(flushed);
+      for (const raw of [token, 'fixture-invalid', 'fixture-new-window', 'fixture-at-shutdown', 'fixture=']) {
+        expect(audit).not.toContain(raw);
+      }
       expect(f.providerCalls).toHaveLength(0);
     } finally {
       vi.useRealTimers();

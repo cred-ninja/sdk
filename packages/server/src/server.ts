@@ -10076,7 +10076,11 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
 
   return {
     app, vault, tofu, link: linkService, ...(xaa ? { xaa: xaa.application } : {}),
-    purgeExpiredConsents, flushAuditAggregates: () => refusals.flush(),
+    purgeExpiredConsents,
+    flushAuditAggregates: () => {
+      refusals.flush();
+      cloudRefusals?.flush();
+    },
     ...(githubIssueGateway ? { closeGitHubIssueGateway: githubIssueGateway.close } : {}),
     ...(notionBotGateway ? { closeNotionBotGateway: notionBotGateway.close } : {}),
     ...(managedAgentsCloud ? { managedAgentsCloud } : {}),
