@@ -502,6 +502,25 @@ describe('Managed Agents A1 HTTP boundaries', () => {
     }
   });
 
+  it('archives after a committed scope narrowing even when the admin audit write fails', async () => {
+    const f = await setup('server');
+    const synced = await syncToAnthropicVault(f.input);
+    const audit = vi.spyOn(f.vault, 'writeAuditEvent').mockImplementationOnce(() => {
+      throw new Error('fixture audit write unavailable');
+    });
+    try {
+      const response = await f.request(`/admin/permissions/${f.permission.id}`, adminToken, {
+        method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ allowedScopes: [] }),
+      });
+      expect(response.status).toBe(500);
+      expect(await f.vault.getPermissionById(f.permission.id)).toMatchObject({ allowedScopes: [] });
+      await vi.waitFor(async () => expect((await f.binding()).state).toBe('archived'));
+      expect(f.http.credentials.get(synced.credentialId)?.archived_at).toEqual(expect.any(String));
+    } finally {
+      audit.mockRestore();
+    }
+  });
+
   it.each(['vault', 'server'] as const)('archives a Permission-only credential after disconnect via %s', async (mode) => {
     const f = await setup(mode);
     const synced = await syncToAnthropicVault(f.input);
