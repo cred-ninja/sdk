@@ -1,0 +1,30 @@
+# Cred with Claude Managed Agents
+
+Run from the SDK checkout root with Node.js 22 (22.13 or newer in that major) or Node.js 26 and npm. Installing dependencies needs npm registry access. If a prebuilt `better-sqlite3` binary is unavailable, install the platform's native build prerequisites for node-gyp.
+
+```sh
+npm ci
+npm run build
+npm run example:managed-agents
+```
+
+The command runs all three flows against ephemeral loopback HTTP servers using synthetic credentials. It requires no Anthropic account, provider accounts, or Python. The Anthropic TypeScript SDK sends real vault and session requests to a local fixture. The fixture simulates the MCP connector, cloud sandbox, and egress substitution. Cred vault, Permission, SDK proof, gateway, admission, and audit logic run from the built workspace packages.
+
+| Flow | What the example checks |
+| --- | --- |
+| A1 | A local Cred vault and Guard authorize a fixture issuer for one subject, provider, scope, and MCP URL. The Anthropic HTTP fixture sees an `mcp_oauth` access token with the issuer's short expiry and no refresh block. It records the session's `vault_ids`. The simulated MCP connector selects the credential for that exact URL and calls the upstream fixture over HTTP. |
+| Self-hosted B | `Cred.getNotionBot()` uses a Cred Delegation Token and a DPoP proof. The gateway injects the vault's Notion access token and projects the provider response to a bot ID and admission receipt. A request signed by a different key receives HTTP 401 and reaches no provider. |
+| B-cloud | The Anthropic SDK creates an idle session with the existing vault attached. Cred synchronizes the separate proxy bearer for the returned session ID. Only after sync succeeds does the SDK send a task event. The simulated sandbox sends a placeholder in Authorization over HTTP. Simulated Anthropic egress checks the credential's single allowed host and header-only setting, substitutes the bearer, and sends the request over HTTP to the Cred gateway. The same Notion operation returns the projected result and receipt. |
+
+The CLI reports the observed session order, denial, upstream call counts, and sanitized receipt fields. It verifies the Cred audit chain and checks exercise responses, audit records, and displayed results for synthetic secret values. It exits nonzero on a failed check. The existing hosted Node 22 and Node 26 test jobs run the same command after the build and package tests.
+
+## Live deployment assumptions
+
+Use these steps only as an authorized owner of the existing Cred deployment and Anthropic workspace, agent, environment, and vault.
+
+1. Use the workspace's managed credentials and existing resource IDs in the trusted launcher. The pinned SDK sends the `anthropic-beta: managed-agents-2026-04-01` header for these APIs. Confirm beta compatibility before deploying. Workspace API keys can attach vaults to sessions, so the workspace must be trusted with the A1 access token or the B-cloud proxy bearer. Keep upstream refresh credentials in Cred or its trusted issuer. [Vaults](https://platform.claude.com/docs/en/managed-agents/vaults)
+2. Set up a subject-specific Cred Permission and Guard policy for the exact authority each flow needs. For A1, use a provider-specific issuer that enforces the subject, MCP resource, scope, and expiry upstream. Use `createSessionWithCred` to attach the vault after sync. Keep a durable binding store with cross-replica locking. Schedule renewal with `syncToAnthropicVault` before upstream expiry, and reconcile revocations at startup and on a schedule. [Cred library configuration](../../packages/managed-agents/README.md)
+3. For self-hosted B, restrict the sandbox's credentialed workload egress to the Cred proxy host. Install that allowlist in the environment or network policy and deny direct provider access. Give the DPoP-bound token and private key only to the trusted sandbox runtime or its sidecar. Anthropic vault `environment_variable` credentials are unavailable in self-hosted sandboxes. [Environments](https://platform.claude.com/docs/en/managed-agents/choosing-an-environment) · [Self-hosted sandboxes](https://platform.claude.com/docs/en/managed-agents/self-hosted-sandboxes)
+4. For B-cloud, use a cloud environment with egress to the canonical HTTPS Cred proxy host. Enable the scoped Notion gateway and the separate Managed Agents cloud endpoint. Use a dedicated random signing key shared by the gateway replicas. Start an idle session with its vault attached and omit `initial_events`. Use the returned session ID as `expectedSessionId` in the B-cloud sync target and as correlation in the sandbox client. After a successful sync, verify with a controlled live session when the new environment credential becomes visible in an already provisioned sandbox and when egress starts substituting it. Gate task release on verified readiness and renew with the same session and binding before expiry. The fixture makes the credential available immediately. [Sessions](https://platform.claude.com/docs/en/managed-agents/sessions) · [Credential lifecycle](https://platform.claude.com/docs/en/managed-agents/vaults#credential-lifecycle)
+5. Treat the cloud token as weaker than the DPoP-bound token. Anyone with the substituted bearer can exercise its bounded authority until expiry or revocation. The optional `Cred-Managed-Session-Id` check correlates requests and provides no proof of sender possession. Keep lifetimes short and enforce scope, Guard, revocation, and gateway admission limits. [Cred cloud configuration](../../packages/managed-agents/README.md#cloud-sessions-through-the-cred-proxy)
+6. Header substitution works when the client sends the opaque value verbatim in an allowed header. For APIs that require signing, such as SigV4, enroll an appropriate Cred proxy profile and sign upstream in the proxy. This example's enrolled profile performs a Notion bearer lookup. Keep token exchanges on the trusted side of the sandbox boundary. [Environment credential behavior](https://platform.claude.com/docs/en/managed-agents/vaults#add-a-credential)

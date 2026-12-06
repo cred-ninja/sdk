@@ -83,7 +83,27 @@ jobs:
       - run: npm ci
 
       - run: npm run build
-      - run: npm test
+      - if: matrix.node == '26'
+        id: gateway-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12.16'
+          update-environment: false
+      - name: Prepare Python for the gateway wire fixture
+        if: matrix.node == '26'
+        env:
+          PYTHON_EXECUTABLE: ${{ steps.gateway-python.outputs.python-path }}
+        run: |
+          "$PYTHON_EXECUTABLE" -m venv "$RUNNER_TEMP/cred-gateway-python"
+          "$RUNNER_TEMP/cred-gateway-python/bin/python" --version
+          "$RUNNER_TEMP/cred-gateway-python/bin/python" -m pip install ./packages/sdk-python
+      - if: matrix.node != '26'
+        run: npm test
+      - if: matrix.node == '26'
+        env:
+          CRED_GATEWAY_PYTHON: ${{ runner.temp }}/cred-gateway-python/bin/python
+        run: npm test
+      - run: npm run example:managed-agents
 
   build:
     name: Build
