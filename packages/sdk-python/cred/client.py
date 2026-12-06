@@ -19,7 +19,7 @@ from .exceptions import (
 )
 from .identity import DpopSigningIdentity, create_actor_token, create_dpop_proof
 from .wimse import RequestSigner
-from .models import BrokeredUseResult, Connection, DelegationHandleResult, DelegationResult
+from .models import BrokeredUseResult, Connection, DelegationHandleResult, DelegationResult, GitHubIssuePageResult
 
 _LOCALHOSTS = {"localhost", "127.0.0.1", "::1"}
 _PROTOCOL_VERSION_HEADER = "Cred-Protocol-Version"
@@ -28,6 +28,7 @@ _TOKEN_EXCHANGE_PATH = "/api/v1/token"
 _ROOT_DELEGATION_PATH = "/api/v1/delegate"
 _JWT_BEARER_ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 _USE_PATH = "/api/v1/use"
+_EXERCISE_PATH = "/exercise"
 # RFC 9449 NQCHAR, excluding comma so coalesced nonce headers are rejected.
 _DPOP_NONCE = re.compile(r"[\x21\x23-\x2B\x2D-\x5B\x5D-\x7E]{1,1024}")
 _AUTH_PARAM = re.compile(
@@ -225,14 +226,6 @@ class _CredBase:
         (``cred_req``), so it authorizes this one upstream call. The returned
         body is the one that must be sent, unchanged.
         """
-        if not token:
-            raise CredError("token is required (the delegation token from delegate_handle())", "invalid_config", 0)
-        if agent_identity is None:
-            raise CredError(
-                "agent_identity is required: the delegation token is bound to the agent's key",
-                "invalid_config",
-                0,
-            )
         request_body: dict[str, Any] = {
             "url": url,
             "method": method,
@@ -241,17 +234,43 @@ class _CredBase:
             request_body["body"] = deepcopy(body)
         if extra_headers:
             request_body["extra_headers"] = extra_headers.copy()
+        return request_body, self._broker_proof(_USE_PATH, token, request_body, agent_identity)
+
+    def _issue_page_request(
+        self, token: str, owner: str, repo: str, page: int, per_page: int,
+        admission_id: str, lookup: bool, agent_identity: DpopSigningIdentity,
+    ) -> tuple[dict[str, Any], Callable[[Optional[str]], dict[str, str]]]:
+        request_body = {
+            "operation": "github.issues.list",
+            "resource": {"owner": owner, "repo": repo},
+            "parameters": {"page": page, "per_page": per_page},
+            "admission_id": admission_id,
+            **({"lookup": True} if lookup else {}),
+        }
+        return request_body, self._broker_proof(_EXERCISE_PATH, token, request_body, agent_identity)
+
+    def _broker_proof(
+        self, path: str, token: str, request_body: dict[str, Any], agent_identity: Optional[DpopSigningIdentity],
+    ) -> Callable[[Optional[str]], dict[str, str]]:
+        if not token:
+            raise CredError("token is required (the delegation token from delegate_handle())", "invalid_config", 0)
+        if agent_identity is None:
+            raise CredError(
+                "agent_identity is required: the delegation token is bound to the agent's key",
+                "invalid_config",
+                0,
+            )
         identity = agent_identity
 
         def proof_headers(nonce: Optional[str]) -> dict[str, str]:
             return {
                 "Authorization": f"DPoP {token}",
                 "DPoP": create_dpop_proof(
-                    identity, "POST", f"{self._base_url}{_USE_PATH}", token, request_body, nonce=nonce,
+                    identity, "POST", f"{self._base_url}{path}", token, request_body, nonce=nonce,
                 ),
             }
 
-        return request_body, proof_headers
+        return proof_headers
 
     @staticmethod
     def _build_delegation_result(data: dict[str, Any]) -> DelegationResult:
@@ -300,6 +319,14 @@ class _CredBase:
             body=data.get("body"),
             truncated=bool(data.get("truncated", False)),
             truncated_at=int(data["truncatedAt"]) if data.get("truncatedAt") is not None else None,
+        )
+
+    @staticmethod
+    def _build_issue_page_result(data: dict[str, Any]) -> GitHubIssuePageResult:
+        return GitHubIssuePageResult(
+            admission_id=data["admission_id"], state=data["state"],
+            provider_status=data.get("provider_status"), issues=data.get("issues"),
+            withheld=bool(data.get("withheld", False)),
         )
 
     @staticmethod
@@ -484,12 +511,25 @@ class Cred(_CredBase):
         request_body, proof_headers = self._use_request(
             token, url, method, body, extra_headers, agent_identity,
         )
-        response = self._client.post(_USE_PATH, json=request_body, headers=proof_headers(None))
+        return self._build_brokered_use_result(self._broker_request(_USE_PATH, request_body, proof_headers))
+
+    def list_github_issues(
+        self, token: str, *, agent_identity: DpopSigningIdentity, owner: str, repo: str,
+        page: int, per_page: int, admission_id: str, lookup: bool = False,
+    ) -> GitHubIssuePageResult:
+        """Exercise or look up a single GitHub issue page on an enrolled deployment."""
+        body, headers = self._issue_page_request(token, owner, repo, page, per_page, admission_id, lookup, agent_identity)
+        return self._build_issue_page_result(self._broker_request(_EXERCISE_PATH, body, headers))
+
+    def _broker_request(
+        self, path: str, request_body: dict[str, Any], proof_headers: Callable[[Optional[str]], dict[str, str]],
+    ) -> dict[str, Any]:
+        response = self._client.post(path, json=request_body, headers=proof_headers(None))
         nonce = _dpop_challenge_nonce(response)
         if nonce is not None:
             self._assert_selected_protocol_version(response)
-            response = self._client.post(_USE_PATH, json=request_body, headers=proof_headers(nonce))
-        return self._build_brokered_use_result(self._json_object(response))
+            response = self._client.post(path, json=request_body, headers=proof_headers(nonce))
+        return self._json_object(response)
 
     def list_connections(
         self,
@@ -642,12 +682,25 @@ class AsyncCred(_CredBase):
         request_body, proof_headers = self._use_request(
             token, url, method, body, extra_headers, agent_identity,
         )
-        response = await self._client.post(_USE_PATH, json=request_body, headers=proof_headers(None))
+        return self._build_brokered_use_result(await self._broker_request(_USE_PATH, request_body, proof_headers))
+
+    async def list_github_issues(
+        self, token: str, *, agent_identity: DpopSigningIdentity, owner: str, repo: str,
+        page: int, per_page: int, admission_id: str, lookup: bool = False,
+    ) -> GitHubIssuePageResult:
+        """Exercise or look up a single GitHub issue page on an enrolled deployment."""
+        body, headers = self._issue_page_request(token, owner, repo, page, per_page, admission_id, lookup, agent_identity)
+        return self._build_issue_page_result(await self._broker_request(_EXERCISE_PATH, body, headers))
+
+    async def _broker_request(
+        self, path: str, request_body: dict[str, Any], proof_headers: Callable[[Optional[str]], dict[str, str]],
+    ) -> dict[str, Any]:
+        response = await self._client.post(path, json=request_body, headers=proof_headers(None))
         nonce = _dpop_challenge_nonce(response)
         if nonce is not None:
             self._assert_selected_protocol_version(response)
-            response = await self._client.post(_USE_PATH, json=request_body, headers=proof_headers(nonce))
-        return self._build_brokered_use_result(self._json_object(response))
+            response = await self._client.post(path, json=request_body, headers=proof_headers(nonce))
+        return self._json_object(response)
 
     async def list_connections(
         self,

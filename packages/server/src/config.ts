@@ -16,6 +16,7 @@ import type { TxnTokenTrust } from './identity/txn-token.js';
 import { isCibaSigningAlgorithm, type ExternalCibaProvider } from './ciba.js';
 import { parseDpopAcceptedAlgs, type DpopAlgorithm } from './dpop.js';
 import type { XaaBrokerConfig } from './xaa.js';
+import type { GitHubIssueGatewayConfig } from './egress-gateway.js';
 
 export interface ProviderConfig {
   slug: BuiltinAdapterSlug;
@@ -101,6 +102,8 @@ export interface ServerConfig {
   agentRequestVerifier?: AgentRequestVerifier;
   /** Programmatic opt-in for the loopback XAA requesting client. */
   xaa?: XaaBrokerConfig;
+  /** Opt-in durable gateway for one typed GitHub issue page. */
+  githubIssueGateway?: GitHubIssueGatewayConfig;
   /**
    * Opt-in external identity (off when absent). Each source verifies a
    * credential Cred did not issue (a WIMSE WIT with its WPT, a Tailscale node
@@ -312,6 +315,23 @@ export function loadConfig(): ServerConfig {
   const requireRootAssertion = booleanEnv('CRED_REQUIRE_ROOT_ASSERTION');
   const allowRedelegationAfterRevocation = booleanEnv('CRED_ALLOW_REDELEGATION_AFTER_REVOCATION');
   const allowUnclassifiedBrokerCalls = booleanEnv('CRED_ALLOW_UNCLASSIFIED_BROKER_CALLS');
+  const gatewayMode = process.env.CRED_GITHUB_ISSUE_GATEWAY_MODE ?? 'off';
+  if (gatewayMode !== 'off' && gatewayMode !== 'dispatch' && gatewayMode !== 'observe') {
+    throw new Error('CRED_GITHUB_ISSUE_GATEWAY_MODE must be off, dispatch, or observe');
+  }
+  let githubIssueGateway: GitHubIssueGatewayConfig | undefined;
+  if (gatewayMode !== 'off') {
+    const gatewayPath = process.env.CRED_GITHUB_ISSUE_GATEWAY_PATH;
+    const deploymentEpoch = process.env.CRED_GITHUB_ISSUE_GATEWAY_EPOCH;
+    const maxCallsPerSubject = Number(process.env.CRED_GITHUB_ISSUE_GATEWAY_MAX_CALLS);
+    const initialize = booleanEnv('CRED_GITHUB_ISSUE_GATEWAY_INITIALIZE');
+    if (!gatewayPath || !path.isAbsolute(gatewayPath) || !deploymentEpoch
+      || !Number.isSafeInteger(maxCallsPerSubject) || maxCallsPerSubject < 1
+      || (initialize && gatewayMode !== 'dispatch')) {
+      throw new Error('The GitHub issue gateway requires an absolute path, epoch and positive call limit. Initialize only in dispatch mode.');
+    }
+    githubIssueGateway = { mode: gatewayMode, path: gatewayPath, deploymentEpoch, maxCallsPerSubject, ...(initialize ? { initialize: 'new' } : {}) };
+  }
   const useDpopNonceMode = process.env.CRED_USE_DPOP_NONCE_MODE?.trim().toLowerCase() || 'off';
   if (useDpopNonceMode !== 'off' && useDpopNonceMode !== 'single-process') {
     throw new Error('CRED_USE_DPOP_NONCE_MODE must be off or single-process');
@@ -401,6 +421,7 @@ export function loadConfig(): ServerConfig {
     ...(allowAgentsWithoutPermission !== undefined ? { allowAgentsWithoutPermission } : {}),
     ...(allowRedelegationAfterRevocation !== undefined ? { allowRedelegationAfterRevocation } : {}),
     ...(allowUnclassifiedBrokerCalls !== undefined ? { allowUnclassifiedBrokerCalls } : {}),
+    ...(githubIssueGateway ? { githubIssueGateway } : {}),
     ...(useDpopNonceMode === 'single-process' ? { useDpopNonceMode } : {}),
     webBotAuthMode,
     webBotAuthNonceStore,

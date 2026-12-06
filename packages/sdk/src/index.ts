@@ -39,6 +39,8 @@ export type {
   BrokeredUseParams,
   DpopSigningIdentity,
   BrokeredUseResult,
+  GitHubIssuePageParams,
+  GitHubIssuePageResult,
   DelegationChainLink,
   Connection,
   DelegateParams,

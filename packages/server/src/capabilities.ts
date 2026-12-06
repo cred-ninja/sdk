@@ -46,7 +46,8 @@ const GITHUB_REPO_READ_SCOPES = [...GITHUB_REPO_SCOPES, 'github.read'];
 const DRIVE_READ = ['drive.readonly', 'drive', 'drive.file', 'drive.metadata.readonly'];
 const DRIVE_WRITE = ['drive', 'drive.file'];
 
-const GH = 'https://api.github.com';
+export const GITHUB_ORIGIN = 'https://api.github.com';
+const GH = GITHUB_ORIGIN;
 const DRIVE = 'https://www.googleapis.com/drive/v3';
 
 const GITHUB_ISSUE_GET = {
@@ -58,11 +59,21 @@ const GITHUB_ISSUE_GET = {
   resource: REPO,
 } satisfies CatalogueOperation & { method: 'GET' };
 
+const GITHUB_ISSUE_LIST = {
+  name: 'github.issues.list',
+  provider: 'github',
+  method: 'GET',
+  url: `${GH}/repos/{owner}/{repo}/issues`,
+  scopes: GITHUB_REPO_READ_SCOPES,
+  resource: REPO,
+  page: { param: 'per_page', max: 100 },
+} satisfies CatalogueOperation;
+
 export const OPERATION_CATALOGUE: readonly CatalogueOperation[] = [
   { name: 'github.user.get', provider: 'github', method: 'GET', url: `${GH}/user`, scopes: ['read:user', 'user'] },
   { name: 'github.repos.get', provider: 'github', method: 'GET', url: `${GH}/repos/{owner}/{repo}`, scopes: GITHUB_REPO_READ_SCOPES, resource: REPO },
   { name: 'github.contents.get', provider: 'github', method: 'GET', url: `${GH}/repos/{owner}/{repo}/contents/{path+}`, scopes: GITHUB_REPO_READ_SCOPES, resource: REPO },
-  { name: 'github.issues.list', provider: 'github', method: 'GET', url: `${GH}/repos/{owner}/{repo}/issues`, scopes: GITHUB_REPO_READ_SCOPES, resource: REPO, page: { param: 'per_page', max: 100 } },
+  GITHUB_ISSUE_LIST,
   GITHUB_ISSUE_GET,
   { name: 'github.issues.create', provider: 'github', method: 'POST', url: `${GH}/repos/{owner}/{repo}/issues`, scopes: GITHUB_REPO_SCOPES, resource: REPO },
   { name: 'github.issues.comment', provider: 'github', method: 'POST', url: `${GH}/repos/{owner}/{repo}/issues/{number}/comments`, scopes: GITHUB_REPO_SCOPES, resource: REPO },
@@ -84,23 +95,51 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** Resolve the supported typed exercise using the same template as capability matching. */
-export function resolveOperationExercise(input: unknown): Pick<CatalogueOperation, 'provider' | 'method' | 'url'> | null {
-  if (!isObject(input) || Object.keys(input).length !== 3) return null;
-  const { operation, resource, parameters } = input;
-  if (operation !== GITHUB_ISSUE_GET.name || !isObject(resource) || !isObject(parameters)
-    || Object.keys(resource).length !== 2 || Object.keys(parameters).length !== 1) return null;
-  const { owner, repo } = resource;
-  const { number } = parameters;
-  if (typeof owner !== 'string' || !/^[A-Za-z0-9-]{1,39}$/.test(owner)
-    || typeof repo !== 'string' || !/^[A-Za-z0-9._-]{1,100}$/.test(repo) || repo === '.' || repo === '..'
-    || typeof number !== 'number' || !Number.isSafeInteger(number) || number < 1) return null;
+type GitHubIssueGet = { kind: 'github.issues.get'; provider: 'github'; method: 'GET'; url: string };
+export type GitHubIssuePage = {
+  kind: 'github.issues.list'; provider: 'github'; method: 'GET'; url: string;
+  owner: string; repo: string; page: number; perPage: number; admissionId: string; lookup: boolean;
+};
 
-  const { provider, method, url } = GITHUB_ISSUE_GET;
+export function githubIssuePageUrl(page: Pick<GitHubIssuePage, 'owner' | 'repo' | 'page' | 'perPage'>): string {
+  const url = GITHUB_ISSUE_LIST.url.replace('{owner}', page.owner).replace('{repo}', page.repo);
+  return `${url}?page=${page.page}&per_page=${page.perPage}`;
+}
+
+export function isUntypedGitHubIssueList(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.origin === GH && /^\/repos\/[^/]+\/[^/]+\/issues\/?$/i.test(decodeURIComponent(parsed.pathname));
+  } catch {
+    return false;
+  }
+}
+
+/** Resolve typed exercises using the same templates as capability matching. */
+export function resolveOperationExercise(input: unknown): GitHubIssueGet | GitHubIssuePage | null {
+  if (!isObject(input)) return null;
+  const { operation, resource, parameters } = input;
+  if (!isObject(resource) || !isObject(parameters) || Object.keys(resource).length !== 2) return null;
+  const { owner, repo } = resource;
+  if (typeof owner !== 'string' || !/^[A-Za-z0-9-]{1,39}$/.test(owner)
+    || typeof repo !== 'string' || !/^[A-Za-z0-9._-]{1,100}$/.test(repo) || repo === '.' || repo === '..') return null;
+  if (operation === GITHUB_ISSUE_LIST.name) {
+    const { admission_id: admissionId, lookup = false, ...fields } = input;
+    const { page, per_page: perPage } = parameters;
+    if (Object.keys(fields).length !== 3 || Object.keys(parameters).length !== 2
+      || typeof admissionId !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(admissionId)
+      || typeof lookup !== 'boolean' || typeof page !== 'number' || !Number.isSafeInteger(page) || page < 1
+      || typeof perPage !== 'number' || !Number.isSafeInteger(perPage) || perPage < 1 || perPage > GITHUB_ISSUE_LIST.page.max) return null;
+    const normalized = { owner: owner.toLowerCase(), repo: repo.toLowerCase(), page, perPage };
+    return { kind: 'github.issues.list', provider: 'github', method: 'GET', ...normalized, admissionId, lookup, url: githubIssuePageUrl(normalized) };
+  }
+
+  const { number } = parameters;
+  if (operation !== GITHUB_ISSUE_GET.name || Object.keys(input).length !== 3 || Object.keys(parameters).length !== 1
+    || typeof number !== 'number' || !Number.isSafeInteger(number) || number < 1) return null;
   return {
-    provider,
-    method,
-    url: url.replace('{owner}', owner).replace('{repo}', repo).replace('{number}', String(number)),
+    kind: 'github.issues.get', provider: 'github', method: 'GET',
+    url: GITHUB_ISSUE_GET.url.replace('{owner}', owner).replace('{repo}', repo).replace('{number}', String(number)),
   };
 }
 
@@ -231,6 +270,7 @@ export function matchingCapabilityDeadline(
   method: string,
   upstreamUrl: string,
   scopeAllows: (scopes: string[]) => boolean,
+  requiredRepositoryOperation?: GitHubIssuePage['kind'],
 ): number {
   let url: URL;
   try {
@@ -240,15 +280,16 @@ export function matchingCapabilityDeadline(
   }
   let deadline = -Infinity;
   for (const detail of details) {
-    if (detail.provider !== provider) continue;
+    if (detail.provider !== provider || (requiredRepositoryOperation && !detail.resources?.length)) continue;
     const expiry = capabilityDeadline(detail);
     if (expiry <= deadline) continue;
     const scopeOps = detail.operations.filter((op) => !catalogueOperation(op));
-    if (scopeOps.length > 0 && !detail.resources && scopeAllows(scopeOps)) {
+    if (!requiredRepositoryOperation && scopeOps.length > 0 && !detail.resources && scopeAllows(scopeOps)) {
       deadline = expiry;
       continue;
     }
     for (const name of detail.operations) {
+      if (requiredRepositoryOperation && name !== requiredRepositoryOperation) continue;
       const op = catalogueOperation(name);
       if (!op || op.method !== method) continue;
       const bound = matchTemplate(op.url, url);

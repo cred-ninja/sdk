@@ -141,7 +141,7 @@ const META_SCHEMA = `CREATE TABLE admission_meta (
   deployment_epoch TEXT NOT NULL
 )`;
 
-/** Separate from the legacy cumulative ledger; no HTTP routes use this store. */
+/** Durable admission and call accounting, separate from the legacy cumulative ledger. */
 export class DurableBudgetStore {
   private readonly db: Database.Database;
   private readonly path: string;
@@ -268,6 +268,20 @@ export class DurableBudgetStore {
       this.db.prepare('INSERT INTO admission_tokens (issuer,tenant,grant_id,token_id,metadata) VALUES (?,?,?,?,?)')
         .run(...tokenKey(context), metadata);
       for (const c of constraints) this.insertAccount(context, context.tokenId, constraintTypeOf(c), this.bound(c));
+    });
+  }
+
+  lookup(input: BudgetAuthenticatedContext, requestKey: string, operation: PreparedBudgetOperation): BudgetRequest | null {
+    const context = contextOf(input);
+    this.checkIssuer(context.issuer);
+    text(requestKey);
+    const fingerprint = operationFingerprint(context, operation);
+    return this.transaction(() => {
+      const row = this.request(requestKey);
+      if (!row) return null;
+      this.sameRequest(row, fingerprint, context);
+      this.authority(context);
+      return view(row);
     });
   }
 

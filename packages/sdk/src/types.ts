@@ -156,6 +156,23 @@ export interface BrokeredUseResult {
   truncatedAt?: number;
 }
 
+export interface GitHubIssuePageParams {
+  token: string;
+  agentIdentity: DpopSigningIdentity;
+  owner: string;
+  repo: string;
+  page: number;
+  perPage: number;
+  admissionId: string;
+  /** Query a previous admission without dispatching. */
+  lookup?: boolean;
+}
+
+export type GitHubIssuePageResult = { admission_id: string } & (
+  | { state: 'reserved' | 'unresolved' | 'cancelled' }
+  | { state: 'finalized'; provider_status: number; issues?: { number: number; state: 'open' | 'closed' }[]; withheld?: true }
+);
+
 export interface Connection {
   slug: string;
   scopesGranted: string[];
