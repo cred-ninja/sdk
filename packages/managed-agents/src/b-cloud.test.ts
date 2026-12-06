@@ -242,9 +242,57 @@ describe('Managed Agents B-cloud HTTP boundaries', () => {
     expect((await f.send(`Bearer ${token}`, duplicate)).status).toBe(400);
     const differentOperation = { operation: 'github.issues.get', resource: { owner: 'fixture', repo: 'fixture' }, parameters: { number: 1 } };
     expect((await f.send(`Bearer ${token}`, JSON.stringify(differentOperation))).status).toBe(403);
+    const refusalEvents = f.vault.queryAuditEvents({ actorId: 'managed-agents-cloud', action: 'deny' });
+    expect(refusalEvents.map((event) => event.metadata?.reason).sort()).toEqual([
+      'invalid_bearer', 'operation_not_enrolled', 'session_mismatch', 'wrong_route',
+    ]);
+    for (const event of refusalEvents) {
+      expect(event).toMatchObject({
+        outcome: 'denied', resource: { type: 'token', id: 'managed-agents-cloud' },
+        metadata: { authorization: 'managed-agents-cloud', reason: event.errorMessage },
+      });
+    }
+    const refusalAudit = JSON.stringify(refusalEvents);
+    for (const value of [token, access, refresh, launcher, 'sesn_Different', body.admission_id, 'github.issues.get']) {
+      expect(refusalAudit).not.toContain(value);
+    }
     expect(f.providerCalls).toHaveLength(0);
     expect((await f.send(`Bearer ${token}`, request)).status).toBe(200);
     expect(f.providerCalls).toHaveLength(1);
+  });
+
+  it('aggregates repeat cloud refusals independently per reason and window', async () => {
+    const f = await setup();
+    const out = await f.sync();
+    const token = f.http.cloudSecret(out.credentialId);
+    assert(token);
+    const refusalEvents = () => f.vault.queryAuditEvents({ actorId: 'managed-agents-cloud', action: 'deny' });
+    const burst = 12;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      for (let attempt = 0; attempt < burst; attempt++) {
+        expect((await f.send(`Bearer fixture-invalid-${attempt}`)).status).toBe(401);
+        expect((await f.send(`Bearer ${token}`, JSON.stringify(authBody()), `/exercise?fixture=${attempt}`)).status).toBe(401);
+      }
+      expect(refusalEvents()).toHaveLength(2);
+      vi.setSystemTime(Date.now() + 60_001);
+      expect((await f.send('Bearer fixture-new-window')).status).toBe(401);
+      expect((await f.send(`Bearer ${token}`, JSON.stringify(authBody()), '/exercise')).status).toBe(401);
+      const events = refusalEvents();
+      expect(events).toHaveLength(6);
+      for (const reason of ['invalid_bearer', 'wrong_route']) {
+        const matching = events.filter((event) => event.metadata?.reason === reason);
+        expect(matching).toHaveLength(3);
+        expect(matching.filter((event) => event.metadata?.aggregated)).toEqual([
+          expect.objectContaining({ metadata: expect.objectContaining({ repeats: burst - 1 }) }),
+        ]);
+      }
+      const audit = JSON.stringify(events);
+      for (const raw of [token, 'fixture-invalid', 'fixture-new-window', 'fixture=']) expect(audit).not.toContain(raw);
+      expect(f.providerCalls).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps the default ingress disabled and preserves opaque legacy agent auth', async () => {
@@ -393,6 +441,10 @@ describe('Managed Agents B-cloud HTTP boundaries', () => {
     const denied = await f.send(`Bearer ${token}`);
     expect(denied.status).toBe(403);
     expect(await denied.json()).toEqual({ error: 'gateway_authority_unavailable' });
+    const refusals = f.vault.queryAuditEvents({ actorId: 'managed-agents-cloud', action: 'deny' });
+    expect(refusals).toHaveLength(1);
+    expect(refusals[0]?.metadata).toMatchObject({ reason: 'backing_authority_unavailable' });
+    expect(JSON.stringify(refusals)).not.toContain(token);
     expect(f.providerCalls).toHaveLength(0);
   });
 

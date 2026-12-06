@@ -433,6 +433,7 @@ export function createServer(config: ServerConfig) {
   app.use((req, res, next) => {
     res.setHeader(CRED_PROTOCOL_VERSION_HEADER, CRED_PROTOCOL_VERSION);
     if (cloudTokens && isManagedAgentsCloudBearer(req.headers.authorization) && !isCloudExercise(req)) {
+      auditManagedAgentsCloudRefusal('wrong_route');
       res.status(401).json({ error: 'invalid_token' });
       return;
     }
@@ -2157,9 +2158,37 @@ export function createServer(config: ServerConfig) {
     ...refusalAggregator,
     record: (event: Parameters<typeof refusalAggregator.record>[0]) => refusalAggregator.record(withAuditContext(event)),
   };
+  // Keep the fixed cloud refusal keys outside the general pool, whose keys can be evicted by other traffic.
+  const cloudRefusals = cloudTokens && createRefusalAggregator({
+    write(event) {
+      try {
+        writeAuditEventRaw(event);
+      } catch {
+        console.error('[audit] Managed Agents cloud refusal audit unavailable');
+      }
+    },
+  });
+
+  function auditManagedAgentsCloudRefusal(
+    reason: 'invalid_bearer' | 'session_mismatch' | 'backing_authority_unavailable' | 'operation_not_enrolled' | 'wrong_route',
+  ): void {
+    cloudRefusals?.record({
+      id: `evt_${crypto.randomUUID().replaceAll('-', '')}`,
+      timestamp: new Date(),
+      actor: { type: 'system', id: 'managed-agents-cloud' },
+      action: 'deny',
+      resource: { type: 'token', id: 'managed-agents-cloud' },
+      outcome: 'denied',
+      correlationId: crypto.randomUUID(),
+      errorMessage: reason,
+      metadata: { authorization: 'managed-agents-cloud', reason },
+    });
+  }
+
   const refusalSweep = setInterval(() => {
     try {
       refusals.flushExpired();
+      cloudRefusals?.flushExpired();
     } catch (err) {
       console.error('[audit] Failed to write a refusal summary:', err instanceof Error ? err.message : err);
     }
@@ -6200,12 +6229,14 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       const operation = path === '/exercise' ? resolveOperationExercise(exerciseBody) : null;
       if (path === '/exercise' && operation === null) {
         const notion = exerciseBody && typeof exerciseBody === 'object' && 'operation' in exerciseBody && exerciseBody.operation === 'notion.bot.get';
+        if (cloud && !notion) auditManagedAgentsCloudRefusal('operation_not_enrolled');
         res.status(400).json({ error: 'invalid_request', message: notion
           ? 'Expected an admission_id and optional lookup for notion.bot.get'
           : 'Expected a supported GitHub issue operation with a repository resource and valid parameters' });
         return;
       }
       if (cloud && (operation?.kind !== MANAGED_AGENTS_CLOUD_OPERATION || operation.url !== MANAGED_AGENTS_CLOUD_RESOURCE)) {
+        auditManagedAgentsCloudRefusal('operation_not_enrolled');
         res.status(403).json({ error: 'operation_not_allowed' });
         return;
       }
@@ -7012,17 +7043,20 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       const cloud = isCloudExercise(req) && await cloudTokens.verify(req.headers.authorization);
       const session = req.headers[MANAGED_AGENTS_SESSION_HEADER];
       if (!cloud || (session !== undefined && session !== cloud.authority.expectedSessionId)) {
+        auditManagedAgentsCloudRefusal(cloud ? 'session_mismatch' : 'invalid_bearer');
         res.status(401).json({ error: 'invalid_token' });
         return;
       }
       try {
         const live = await cloudAuthority(cloud.authority, cloud.iat * 1000);
         if (!live || !sameCloudBacking(live.backing, cloud.backing)) {
+          auditManagedAgentsCloudRefusal('backing_authority_unavailable');
           res.status(403).json({ error: 'gateway_authority_unavailable' });
           return;
         }
         await brokerExercise('/exercise', { ...cloud, audience: cloudTokens.proxyUrl, backingExpiresAt: live.backingExpiresAt })(req, res, next);
       } catch {
+        auditManagedAgentsCloudRefusal('backing_authority_unavailable');
         res.status(503).json({ error: 'gateway_unavailable' });
       }
     });
