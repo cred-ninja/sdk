@@ -7,24 +7,36 @@ import {
   BudgetAdmissionError, DurableBudgetStore, prepareBudgetOperation,
   type BudgetAuthenticatedContext, type BudgetRequest, type CredVault, type DurableBudgetStoreOptions,
 } from '@credninja/vault';
-import { GITHUB_ORIGIN, githubIssuePageUrl, type GitHubIssuePage } from './capabilities.js';
+import { GITHUB_ORIGIN, NOTION_BOT_PATH, NOTION_ORIGIN, githubIssuePageUrl, type GatewayOperation } from './capabilities.js';
 import { readBoundedBrokerResponse } from './broker-response.js';
 import { RESPONSE_METERS, countItems, meterSide } from './metering.js';
 
-const POLICY = 'github.issues.list/v1';
 const digest = (parts: readonly string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 
-export type GitHubIssueGatewayConfig = Omit<DurableBudgetStoreOptions, 'issuer'> & {
+type GatewayConfig = Omit<DurableBudgetStoreOptions, 'issuer'> & {
   mode: 'dispatch' | 'observe';
   maxCallsPerSubject: number;
-  /** Programmatic local fixture endpoint. CLI deployments always use the GitHub origin. */
+  /** Programmatic loopback HTTP fixture. Production dispatch uses the profile's fixed origin. */
   providerOrigin?: string;
 };
+
+export type GitHubIssueGatewayConfig = GatewayConfig;
+export type NotionBotGatewayConfig = GatewayConfig;
+
+interface ProviderProfile {
+  name: string;
+  policy: string;
+  origin: string;
+  /** Resolve only the profile's enrolled operation to a path and optional query. */
+  path(operation: GatewayOperation, meteredUrl: string): string | null;
+  headers(accessToken: string): Record<string, string>;
+  project(body: unknown, target: URL): Record<string, unknown> | null;
+}
 
 type Stage = 'authority_checked' | 'admission_ready' | 'provider_response' | 'disclosure_withheld' | 'outcome_unknown';
 type Issue = { number: number; state: 'open' | 'closed' };
 
-function sendIssuePage(target: URL, headers: Record<string, string>): Promise<IncomingMessage> {
+function sendRead(target: URL, headers: Record<string, string>): Promise<IncomingMessage> {
   const request = target.protocol === 'https:' ? httpsRequest : httpRequest;
   return new Promise((resolve, reject) => {
     // This claim permits one HTTP request. A dedicated connection avoids
@@ -47,6 +59,41 @@ function issuePage(value: unknown, perPage: number): Issue[] | null {
   return issues;
 }
 
+function bearerHeaders(accessToken: string) {
+  return { Authorization: `Bearer ${accessToken}`, Accept: 'application/json', 'User-Agent': 'Cred-Server/1.0' };
+}
+
+const githubIssues: ProviderProfile = {
+  name: 'GitHub issue',
+  policy: 'github.issues.list/v1',
+  origin: GITHUB_ORIGIN,
+  path(operation, meteredUrl) {
+    if (operation.kind !== 'github.issues.list') return null;
+    const perPage = Number(new URL(meteredUrl).searchParams.get('per_page'));
+    const { pathname, search } = new URL(githubIssuePageUrl({ ...operation, perPage }));
+    return `${pathname}${search}`;
+  },
+  headers: bearerHeaders,
+  project(body, target) {
+    const issues = issuePage(body, Number(target.searchParams.get('per_page')));
+    return issues ? { issues } : null;
+  },
+};
+
+const notionBot: ProviderProfile = {
+  name: 'Notion bot',
+  policy: 'notion.bot.get/v1',
+  origin: NOTION_ORIGIN,
+  path: (operation, meteredUrl) => operation.kind === 'notion.bot.get' && meteredUrl === operation.url ? NOTION_BOT_PATH : null,
+  headers: (accessToken) => ({ ...bearerHeaders(accessToken), 'Notion-Version': '2026-03-11' }),
+  project(body) {
+    if (!body || typeof body !== 'object' || !('object' in body) || body.object !== 'user'
+      || !('type' in body) || body.type !== 'bot' || !('id' in body) || typeof body.id !== 'string'
+      || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(body.id)) return null;
+    return { bot: { id: body.id } };
+  },
+};
+
 function outcome(admissionId: string, request: BudgetRequest) {
   return {
     admission_id: admissionId,
@@ -59,18 +106,31 @@ function outcome(admissionId: string, request: BudgetRequest) {
 export function createGitHubIssueGateway(
   config: GitHubIssueGatewayConfig, issuer: string, vault: CredVault, maxResponseBytes: number,
 ) {
-  const { mode, maxCallsPerSubject, providerOrigin = GITHUB_ORIGIN, ...storage } = config;
-  if (mode !== 'dispatch' && mode !== 'observe') throw new Error('Invalid GitHub issue gateway mode');
+  return createProviderGateway(config, issuer, vault, maxResponseBytes, githubIssues);
+}
+
+/** Programmatic opt-in for the current Notion bot's identifier. */
+export function createNotionBotGateway(
+  config: NotionBotGatewayConfig, issuer: string, vault: CredVault, maxResponseBytes: number,
+) {
+  return createProviderGateway(config, issuer, vault, maxResponseBytes, notionBot);
+}
+
+function createProviderGateway(
+  config: GatewayConfig, issuer: string, vault: CredVault, maxResponseBytes: number, profile: ProviderProfile,
+) {
+  const { mode, maxCallsPerSubject, providerOrigin = profile.origin, ...storage } = config;
+  if (mode !== 'dispatch' && mode !== 'observe') throw new Error(`Invalid ${profile.name} gateway mode`);
   if (mode === 'observe' && storage.initialize) throw new Error('Observation requires an existing gateway store');
-  if (!Number.isSafeInteger(maxCallsPerSubject) || maxCallsPerSubject < 1) throw new Error('Invalid GitHub issue gateway call limit');
+  if (!Number.isSafeInteger(maxCallsPerSubject) || maxCallsPerSubject < 1) throw new Error(`Invalid ${profile.name} gateway call limit`);
   const origin = new URL(providerOrigin);
-  if (providerOrigin !== origin.origin || (providerOrigin !== GITHUB_ORIGIN
+  if (providerOrigin !== origin.origin || (providerOrigin !== profile.origin
     && !(origin.protocol === 'http:' && origin.hostname === '127.0.0.1' && origin.port))) {
-    throw new Error('Invalid GitHub issue gateway provider origin');
+    throw new Error(`Invalid ${profile.name} gateway provider origin`);
   }
   const store = new DurableBudgetStore({ ...storage, issuer });
   const executor = randomUUID();
-  const policyVersion = `${POLICY}:${digest([providerOrigin])}`;
+  const policyVersion = `${profile.policy}:${digest([providerOrigin])}`;
 
   function providerDestination(canonicalUrl: string): string {
     const { pathname, search } = new URL(canonicalUrl);
@@ -78,8 +138,8 @@ export function createGitHubIssueGateway(
   }
 
   async function execute(input: {
-    operation: GitHubIssuePage;
-    perPage: number;
+    operation: GatewayOperation;
+    meteredUrl: string;
     subject: string;
     holder: string;
     delegationId: string;
@@ -91,14 +151,14 @@ export function createGitHubIssueGateway(
     authorize: () => Promise<{ version: string; expired: () => boolean } | null>;
     audit: (stage: Stage, policy: string, status?: number) => void;
   }) {
-    const { operation, perPage, subject, holder, authorize, audit } = input;
+    const { operation, meteredUrl, subject, holder, authorize, audit } = input;
     const authority = await authorize();
     if (!authority) return null;
 
     const context: BudgetAuthenticatedContext = {
       issuer, tenant: subject, subject, provider: operation.provider, holder, policyVersion,
       tokenId: digest([input.delegationId, input.credentialHandle, input.consentId]),
-      grantId: POLICY, connectionId: operation.provider, grantEpoch: 0, connectionEpoch: 0,
+      grantId: profile.policy, connectionId: operation.provider, grantEpoch: 0, connectionEpoch: 0,
     };
     const key = digest([subject, holder, operation.admissionId]);
     const prepared = prepareBudgetOperation({ method: operation.method, target: operation.url });
@@ -114,8 +174,11 @@ export function createGitHubIssueGateway(
     if (!credential || !/^[A-Za-z0-9._~+\/-]+=*$/.test(credential.accessToken)) throw new BudgetAdmissionError('credential_unavailable');
     const deadline = credential.expiresAt?.getTime() ?? Infinity;
     if (!(deadline > Date.now())) throw new BudgetAdmissionError('credential_unavailable');
-    const target = new URL(providerDestination(githubIssuePageUrl({ ...operation, perPage })));
-    const headers = { Authorization: `Bearer ${credential.accessToken}`, Accept: 'application/json', 'User-Agent': 'Cred-Server/1.0' };
+    const path = profile.path(operation, meteredUrl);
+    if (!path) throw new BudgetAdmissionError('authority_mismatch');
+    const target = new URL(path, origin);
+    if (target.origin !== providerOrigin || target.username || target.password || target.hash) throw new BudgetAdmissionError('authority_mismatch');
+    const headers = profile.headers(credential.accessToken);
     const current = await authorize();
     if (!current) return null;
     if (current.version !== authority.version) throw new BudgetAdmissionError('credential_unavailable');
@@ -123,7 +186,7 @@ export function createGitHubIssueGateway(
     audit('authority_checked', policyVersion);
     const connection = { issuer, tenant: subject, subject, provider: operation.provider, connectionId: operation.provider, epoch: 0 };
     store.registerConnection(connection);
-    store.registerGrant({ ...connection, grantId: POLICY, policyVersion, connectionEpoch: 0, maxCalls: maxCallsPerSubject });
+    store.registerGrant({ ...connection, grantId: profile.policy, policyVersion, connectionEpoch: 0, maxCalls: maxCallsPerSubject });
     // The DS verifies delegation lineage and its live scopes. This account owns
     // the gateway subject's call allowance, including across token reissuance.
     store.registerToken({ ...context, parentId: null, expiresAt: input.tokenExpiresAt, constraints: [] });
@@ -136,12 +199,12 @@ export function createGitHubIssueGateway(
     let upstream: IncomingMessage | undefined;
     try {
       if (authorityExpired()) throw new BudgetAdmissionError('authority_expired');
-      upstream = await sendIssuePage(target, headers);
+      upstream = await sendRead(target, headers);
       const status = upstream.statusCode;
       if (status === undefined) throw new Error('Missing provider status');
       audit('provider_response', policyVersion, status);
       if (status >= 500 || (status >= 200 && status < 300 && status !== 200)) throw new Error('Unresolved provider response');
-      let issues: Issue[] | null = null;
+      let disclosure: Record<string, unknown> | null = null;
       if (status === 200) {
         // The IncomingMessage has no text encoding set, so its chunks are bytes.
         const response = new Response(Readable.toWeb(upstream) as ReadableStream<Uint8Array>, {
@@ -149,17 +212,17 @@ export function createGitHubIssueGateway(
         });
         const observed = await readBoundedBrokerResponse(response, [credential.accessToken, credential.refreshToken ?? ''], maxResponseBytes);
         if (!observed) throw new Error('Unreadable provider result');
-        const page = issuePage(observed.payload.body, perPage);
-        if (!page) throw new Error('Invalid provider result');
+        const projected = profile.project(observed.payload.body, target);
+        if (!projected) throw new Error('Invalid provider result');
         const measurements = { responseBytes: observed.responseBytes, items: countItems(observed.payload.body, true) };
         if (input.constraints.filter((constraint) => meterSide(constraint.key) === 'response')
           .every((constraint) => !exerciseConstraintViolation(constraint, RESPONSE_METERS[constraint.key]!(measurements) ?? undefined))) {
-          issues = page;
+          disclosure = projected;
         }
       }
-      if (status === 200 && !issues) audit('disclosure_withheld', policyVersion, status);
+      if (status === 200 && !disclosure) audit('disclosure_withheld', policyVersion, status);
       const result = store.finalize(claim.dispatch, { reference: key, status });
-      return { ...outcome(operation.admissionId, result), ...(issues ? { issues } : {}), ...(status === 200 && !issues ? { withheld: true } : {}) };
+      return { ...outcome(operation.admissionId, result), ...disclosure, ...(status === 200 && !disclosure ? { withheld: true } : {}) };
     } catch {
       // The irreversible claim already consumes capacity. Losing the socket,
       // audit, or storage after that point never permits another send.

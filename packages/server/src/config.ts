@@ -17,7 +17,7 @@ import { isCibaSigningAlgorithm, type ExternalCibaProvider } from './ciba.js';
 import type { ApprovalBrowserOidcConfig } from './browser-approval.js';
 import { parseDpopAcceptedAlgs, type DpopAlgorithm } from './dpop.js';
 import type { XaaBrokerConfig } from './xaa.js';
-import type { GitHubIssueGatewayConfig } from './egress-gateway.js';
+import type { GitHubIssueGatewayConfig, NotionBotGatewayConfig } from './egress-gateway.js';
 
 export interface ProviderConfig {
   slug: BuiltinAdapterSlug;
@@ -105,6 +105,8 @@ export interface ServerConfig {
   xaa?: XaaBrokerConfig;
   /** Opt-in durable gateway for one typed GitHub issue page. */
   githubIssueGateway?: GitHubIssueGatewayConfig;
+  /** Programmatic opt-in for POST /exercise with operation notion.bot.get and an admission_id. */
+  notionBotGateway?: NotionBotGatewayConfig;
   /**
    * Opt-in external identity (off when absent). Each source verifies a
    * credential Cred did not issue (a WIMSE WIT with its WPT, a Tailscale node

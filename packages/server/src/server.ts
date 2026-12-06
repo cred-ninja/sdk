@@ -86,8 +86,8 @@ import {
 import type { RevokeDelegationResponse } from '@credninja/protocol';
 import { verifyReceiptChain } from './receipt-chain.js';
 import { auditOriginAndRoute, createRefusalAggregator } from './audit-route.js';
-import { capabilitiesSubsumed, inheritCapabilityExpirations, isUntypedGitHubIssueList, matchedPageParam, matchingCapabilityDeadline, resolveOperationExercise, validateCapabilities } from './capabilities.js';
-import { createGitHubIssueGateway } from './egress-gateway.js';
+import { capabilitiesSubsumed, inheritCapabilityExpirations, isUntypedGitHubIssueList, matchedPageParam, matchingCapabilityDeadline, resolveOperationExercise, validateCapabilities, type GatewayOperation } from './capabilities.js';
+import { createGitHubIssueGateway, createNotionBotGateway } from './egress-gateway.js';
 import { ITEM_KEYS, REQUEST_METERS, RESPONSE_METERS, countItems, destinationWithinPrefix, meterSide } from './metering.js';
 import { ApprovalCapacityError, ApprovalStore, CIBA_GRANT_TYPE, createExternalCibaClient, type ApprovalRequest } from './ciba.js';
 import { BROWSER_APPROVAL_CALLBACK, browserApprovalRequestId, createBrowserApproval, validBrowserApprovalCsrf, type ApprovalBrowserIdentity } from './browser-approval.js';
@@ -492,8 +492,21 @@ export function createServer(config: ServerConfig) {
   if (config.githubIssueGateway && config.vaultStorage !== 'sqlite') {
     throw new Error('The GitHub issue gateway requires a SQLite vault');
   }
+  if (config.notionBotGateway && config.vaultStorage !== 'sqlite') {
+    throw new Error('The Notion bot gateway requires a SQLite vault');
+  }
   const githubIssueGateway = config.githubIssueGateway
     && createGitHubIssueGateway(config.githubIssueGateway, config.redirectBaseUri, vault, MAX_BROKER_RESPONSE_BYTES);
+  let notionBotGateway: ReturnType<typeof createNotionBotGateway> | undefined;
+  try {
+    if (config.notionBotGateway) {
+      notionBotGateway = createNotionBotGateway(config.notionBotGateway, config.redirectBaseUri, vault, MAX_BROKER_RESPONSE_BYTES);
+    }
+  } catch (error) {
+    githubIssueGateway?.close();
+    throw error;
+  }
+  const gateways = { 'github.issues.list': githubIssueGateway, 'notion.bot.get': notionBotGateway };
   const tofu = new AgentVault({
     storage: config.tofuStorage,
     path: config.tofuPath,
@@ -5853,7 +5866,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     expiresAtSeconds: number,
     out: { connection: ScopeConnectionSnapshot | null },
     allowProviderRefresh: boolean,
-    metadataOnly: boolean,
+    gatewayOperation: GatewayOperation['kind'] | undefined,
   ): Promise<BrokeredDelegation | null | 'cumulative_unenforceable' | { revokedBy: string } | RestoreRefusal> {
     const record = await vault.getDelegation(delegationId);
     if (!record?.grant || !record.agentDid) return null;
@@ -5880,9 +5893,10 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       if (limits === null || (limits.length === 0 && !allowAgentsWithoutPermission)) {
         return { refused: 'permission_lapsed', ...refusedFor };
       }
-      if (metadataOnly) {
+      if (gatewayOperation) {
         const metadata = await vault.getStoredMetadata({ provider: record.service, userId: record.userId });
-        if (!metadata || !getProviderConfig(record.service) || !githubIssueReachCovers(grant.githubIssueReach, metadata.scopes)) return null;
+        if (!metadata || !getProviderConfig(record.service)
+          || (gatewayOperation === 'github.issues.list' && !githubIssueReachCovers(grant.githubIssueReach, metadata.scopes))) return null;
         credentialScopes = metadata.scopes;
       } else {
         const xaaCredential = record.service === XAA_SERVICE ? await xaa?.load(record.userId) : undefined;
@@ -5995,9 +6009,13 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         refuseDelegationToken(res, 'Present the Delegation Token as Authorization: DPoP <token>', true);
         return;
       }
-      const operation = path === '/exercise' ? resolveOperationExercise(operationExerciseBodies.get(req)) : null;
+      const exerciseBody = operationExerciseBodies.get(req);
+      const operation = path === '/exercise' ? resolveOperationExercise(exerciseBody) : null;
       if (path === '/exercise' && operation === null) {
-        res.status(400).json({ error: 'invalid_request', message: 'Expected a supported GitHub issue operation with a repository resource and valid parameters' });
+        const notion = exerciseBody && typeof exerciseBody === 'object' && 'operation' in exerciseBody && exerciseBody.operation === 'notion.bot.get';
+        res.status(400).json({ error: 'invalid_request', message: notion
+          ? 'Expected an admission_id and optional lookup for notion.bot.get'
+          : 'Expected a supported GitHub issue operation with a repository resource and valid parameters' });
         return;
       }
       const { url, method } = operation ?? { url: legacyUrl, method: legacyMethod };
@@ -6014,7 +6032,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         res.status(400).json({ error: 'GET requests cannot have a body' });
         return;
       }
-      const issuePage = operation?.kind === 'github.issues.list' ? operation : null;
+      const gatewayOperation = operation && 'admissionId' in operation ? operation : null;
+      const gateway = gatewayOperation ? gateways[gatewayOperation.kind] : undefined;
       const legacyIssuePage = githubIssueGateway?.dispatchEnabled === true && path === '/api/v1/use'
         && normalizedMethod === 'GET' && isUntypedGitHubIssueList(url);
 
@@ -6054,22 +6073,22 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         return false;
       };
 
-      const brokered = issuePage ? null : getBrokeredDelegation(delegationId);
+      const brokered = gatewayOperation ? null : getBrokeredDelegation(delegationId);
       const cached = legacyIssuePage && !brokered?.link ? null : brokered;
       let proofChecked = false;
       if (!cached) {
         const record = await vault.getDelegation(delegationId);
         if (record?.grant && record.agentDid) {
           if (tokenBinding.agentDid !== record.agentDid || tokenBinding.jkt !== record.grant.jkt
-            || ((issuePage || record.service === XAA_SERVICE) && tokenBinding.credentialHandle !== record.grant.credentialHandle)
-            || (issuePage && consentId !== record.grant.consentId)) {
+            || ((gatewayOperation || record.service === XAA_SERVICE) && tokenBinding.credentialHandle !== record.grant.credentialHandle)
+            || (gatewayOperation && consentId !== record.grant.consentId)) {
             refuseDelegationToken(res, 'The Delegation Token does not match its delegation');
             return;
           }
           if (!checkExerciseProof(record.agentDid, record.service, record.userId)) return;
           proofChecked = true;
           if (await refusedByConsent()) return;
-          if (issuePage && !githubIssueGateway) {
+          if (gatewayOperation && !gateway) {
             res.status(404).json({ error: 'gateway_not_enrolled' });
             return;
           }
@@ -6077,7 +6096,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
             res.status(403).json({ error: 'typed_exercise_required' });
             return;
           }
-          if (issuePage && (record.service !== issuePage.provider || record.grant.link)) {
+          if (gatewayOperation && (record.service !== gatewayOperation.provider || record.grant.link)) {
             res.status(403).json({ error: 'exercise_not_supported' });
             return;
           }
@@ -6085,7 +6104,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       }
       const consentChecked = proofChecked;
       const restored: { connection: ScopeConnectionSnapshot | null } = { connection: null };
-      const found = cached ?? await restoreTokenDelegation(delegationId, tokenExpiresAt!, restored, path === '/api/v1/use', issuePage !== null);
+      const found = cached ?? await restoreTokenDelegation(delegationId, tokenExpiresAt!, restored, path === '/api/v1/use', gatewayOperation?.kind);
       if (found === 'cumulative_unenforceable') {
         res.status(403).json({
           error: CUMULATIVE_CONSTRAINT_UNENFORCEABLE,
@@ -6166,7 +6185,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       }
       const allConstraints = delegation.constraints ?? [];
       const cumulative = cumulativeConstraints(allConstraints);
-      if (issuePage && cumulative.length > 0) {
+      if (gatewayOperation && cumulative.length > 0) {
         // Existing cumulative bounds are shared with ordinary exercises. Until
         // they use the gateway writer too, this route cannot reserve them.
         denyCumulative(delegationId, delegation, CUMULATIVE_CONSTRAINT_UNENFORCEABLE, cumulative.map((c) => c.key), url);
@@ -6218,7 +6237,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       const gatewayConnectionScopes = (scopes: string[], row: ScopeConnectionSnapshot) => scopes.filter((scope) =>
         connectionCovers(delegation.service, row.held, scope)
         && !publicRepoOverWiderToken(delegation.service, scope, row.storedScopes ?? []));
-      if (issuePage && restored.connection && scopesNow !== PERMISSION_LINEAGE_INCOMPLETE) {
+      if (gatewayOperation && restored.connection && scopesNow !== PERMISSION_LINEAGE_INCOMPLETE) {
         scopesNow = gatewayConnectionScopes(scopesNow, restored.connection);
       }
       if (scopesNow === PERMISSION_LINEAGE_INCOMPLETE || scopesNow.length === 0) {
@@ -6327,8 +6346,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           return classifyOperation
             ? evaluateOperation({ service: delegation.service, method: normalizedMethod, url: upstreamUrl, body }, named).outcome === 'allowed'
             : resolveBrokerUrl(delegation.service, url, named) !== null;
-        }, issuePage?.kind,
-      ) : issuePage ? -Infinity : Infinity;
+        }, gatewayOperation?.kind,
+      ) : gatewayOperation ? -Infinity : Infinity;
       const refuseCapability = () => {
         writeAuditEventIfSupported({
           id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
@@ -6387,18 +6406,19 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         }
       }
 
-      if (issuePage && githubIssueGateway && consentId !== undefined && tokenExpiresAt !== undefined) {
+      if (gatewayOperation && gateway && consentId !== undefined && tokenExpiresAt !== undefined) {
+        const { provider, kind, admissionId } = gatewayOperation;
         const { credentialHandle, agentDid, jkt } = tokenBinding;
         const gatewayConsentId = consentId;
         const tokenDeadline = tokenExpiresAt * 1000;
         const authorize = async () => {
-          const connection = await vault.getStoredMetadata({ provider: issuePage.provider, userId: delegation.userId });
+          const connection = await vault.getStoredMetadata({ provider, userId: delegation.userId });
           const consent = await vault.getConsent(gatewayConsentId);
-          if (!connection || !consent || consent.subject !== delegation.userId || consent.service !== issuePage.provider) {
+          if (!connection || !consent || consent.subject !== delegation.userId || consent.service !== provider) {
             res.status(403).json({ error: 'gateway_authority_unavailable' });
             return null;
           }
-          const snapshot = scopeSnapshot(issuePage.provider, connection.scopes);
+          const snapshot = scopeSnapshot(provider, connection.scopes);
           const timing = { deadline: Infinity };
           const allowed = await scopesAllowedNow(delegationId, delegation, snapshot, timing);
           const agent = await vault.getAgentByDid?.(agentDid);
@@ -6419,29 +6439,31 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
             authorityDeadline({ consentExpiresAt: consentNow.expiresAt }).deadline * 1000);
           const expired = () => !(deadline > Date.now()) || (txn !== undefined && txnTokenExpired(txn.token.exp, txn.trust));
           if (consentNow.revocation || expired()
-            || record?.status !== 'active' || record.userId !== delegation.userId || record.service !== issuePage.provider
+            || record?.status !== 'active' || record.userId !== delegation.userId || record.service !== provider
             || record.agentDid !== agentDid || record.grant?.jkt !== jkt || record.grant.credentialHandle !== credentialHandle
             || record.grant.consentId !== gatewayConsentId || record.grant.link
-            || !githubIssueReachCovers(record.grant.githubIssueReach, connection.scopes)
-            || !githubIssueReachCovers(consent.chainContext.githubIssueReach, connection.scopes)) {
+            || (kind === 'github.issues.list'
+              ? !githubIssueReachCovers(record.grant.githubIssueReach, connection.scopes)
+                || !githubIssueReachCovers(consent.chainContext.githubIssueReach, connection.scopes)
+              : !record.grant.permissionId)) {
             res.status(403).json({ error: 'gateway_authority_changed' });
             return null;
           }
           return { version: connection.version, expired };
         };
         try {
-          const correlationId = crypto.createHash('sha256').update(JSON.stringify([delegation.userId, agentDid, issuePage.admissionId])).digest('hex');
-          const result = await githubIssueGateway.execute({
-            operation: issuePage, perPage: Number(new URL(meteredUrl).searchParams.get('per_page')),
+          const correlationId = crypto.createHash('sha256').update(JSON.stringify([delegation.userId, agentDid, admissionId])).digest('hex');
+          const result = await gateway.execute({
+            operation: gatewayOperation, meteredUrl,
             subject: delegation.userId, holder: agentDid, delegationId, credentialHandle,
             consentId: gatewayConsentId, tokenExpiresAt: tokenDeadline, constraints: perExercise, authorize,
             audit: (stage, policy, status) => vault.writeAuditEvent(withAuditContext({
               id: `evt_${crypto.randomUUID().replace(/-/g, '')}`, timestamp: new Date(), actor: brokeredActor(delegation),
-              action: 'access', resource: { type: 'connection', id: `${issuePage.provider}/${delegation.userId}` },
+              action: 'access', resource: { type: 'connection', id: `${provider}/${delegation.userId}` },
               outcome: stage === 'disclosure_withheld' ? 'denied'
                 : stage === 'outcome_unknown' || (status !== undefined && status >= 400) ? 'error' : 'success',
               correlationId,
-              metadata: { delegationId, operation: issuePage.kind, policy, stage, ...(status === undefined ? {} : { status }) },
+              metadata: { delegationId, operation: kind, policy, stage, ...(status === undefined ? {} : { status }) },
             })),
           });
           if (result && await authorize()) res.set('Cache-Control', 'no-store').json(result);
@@ -6454,7 +6476,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         }
         return;
       }
-      if (issuePage) {
+      if (gatewayOperation) {
         res.status(403).json({ error: 'gateway_authority_unavailable' });
         return;
       }
@@ -9788,5 +9810,6 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
     app, vault, tofu, link: linkService, ...(xaa ? { xaa: xaa.application } : {}),
     purgeExpiredConsents, flushAuditAggregates: () => refusals.flush(),
     ...(githubIssueGateway ? { closeGitHubIssueGateway: githubIssueGateway.close } : {}),
+    ...(notionBotGateway ? { closeNotionBotGateway: notionBotGateway.close } : {}),
   };
 }
