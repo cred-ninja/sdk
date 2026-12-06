@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { CredGuard, maxTtlPolicy, urlAllowlistPolicy } from '@credninja/guard';
 import { createSessionWithCred } from '@credninja/managed-agents';
 import { CredVault } from '@credninja/vault';
@@ -18,7 +21,9 @@ const agentId = 'did:key:fixture-a1-agent';
 
 export function runA1() {
   return withFixtures(async (cleanup) => {
-    const vault = new CredVault({ storage: 'sqlite', path: ':memory:', passphrase });
+    const directory = await mkdtemp(join(tmpdir(), 'cred-managed-agents-a1-'));
+    cleanup(() => rm(directory, { recursive: true, force: true }));
+    const vault = new CredVault({ storage: 'sqlite', path: join(directory, 'vault.sqlite'), passphrase });
     await vault.init();
     await vault.store({ provider, userId: subject, accessToken: storedAccess, refreshToken: refresh, scopes });
     const permission = await vault.createPermission({

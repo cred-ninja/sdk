@@ -95,7 +95,7 @@ export function runPathB() {
     ] });
     server = createServer({
       host: '127.0.0.1', port: 0, redirectBaseUri: gateway, adminToken: admin,
-      vaultStorage: 'sqlite', vaultPath: ':memory:', vaultPassphrase: passphrase,
+      vaultStorage: 'sqlite', vaultPath: join(directory, 'vault.sqlite'), vaultPassphrase: passphrase,
       tofuStorage: 'file', tofuPath: join(directory, 'tofu.json'), guard,
       requireBoundAgentUser: true, requireSubjectScopedPermissions: true,
       agentRequestVerifier: (request) => request.headers.authorization === `Bearer ${launcher}`
