@@ -2908,6 +2908,7 @@ export function createServer(config: ServerConfig) {
         metadata: { agentId: permission.agentId, connectionId: permission.connectionId, subject, ...(regranted > 0 ? { revocationsEnded: regranted } : {}) },
       });
 
+      notifyCommittedRevocation(config.onCommittedRevocation, vault, { kind: 'permission_changed', permissionId: permission.id });
       res.status(201).json({ permission });
     } catch (err) {
       mapPermissionErrorResponse(res, err, 'Failed to create permission');
@@ -3049,6 +3050,7 @@ export function createServer(config: ServerConfig) {
         metadata: { changed: Object.keys(input), ...(delegationsRevoked > 0 ? { delegationsRevoked } : {}) },
       });
 
+      notifyCommittedRevocation(config.onCommittedRevocation, vault, { kind: 'permission_changed', permissionId: permission.id });
       res.json({ permission });
     } catch (err) {
       mapPermissionErrorResponse(res, err, 'Failed to update permission');
@@ -4192,6 +4194,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       correlationId: crypto.randomUUID(),
       metadata: { handlesRevoked, delegationsRevoked: cascade.count },
     });
+    notifyCommittedRevocation(config.onCommittedRevocation, vault, { kind: 'connection', provider: slug, userId });
   }
 
   function makeBrokeredDelegation(input: {

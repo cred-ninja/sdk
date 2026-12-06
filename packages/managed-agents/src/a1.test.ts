@@ -279,7 +279,7 @@ describe('Managed Agents A1 HTTP boundaries', () => {
     f.http.settings.archiveFails = true;
     const removed = await f.remove(`/admin/permissions/${f.permission.id}`, adminToken);
     expect(removed.status).toBe(204);
-    expect(f.vault.queryAuditEvents({ action: 'revoke', resourceId: f.permission.id })).toHaveLength(1);
+    expect(f.vault.queryAuditEvents({ action: 'revoke', actorId: 'admin', resourceId: f.permission.id })).toHaveLength(1);
     await vi.waitFor(() => expect(f.options.onArchiveFailure).toHaveBeenCalled());
     expect((await f.binding()).state).toBe('archive_pending');
     f.http.settings.archiveFails = false;
@@ -287,6 +287,15 @@ describe('Managed Agents A1 HTTP boundaries', () => {
     expect(f.http.credentials.get(synced.credentialId)?.archived_at).toEqual(expect.any(String));
     await reconcileAnthropicVaultRevocations({ ...f.options, vault: f.vault, store: f.newStore() });
     expect(f.http.writes.filter(({ operation }) => operation === 'archive')).toHaveLength(2);
+    const attempts = f.vault.queryAuditEvents({
+      action: 'revoke', actorId: 'managed-agents', resourceId: f.permission.id,
+    });
+    expect(attempts).toHaveLength(2);
+    expect(attempts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ outcome: 'error', metadata: expect.objectContaining({ stage: 'archive' }) }),
+      expect.objectContaining({ outcome: 'success', metadata: expect.objectContaining({ stage: 'archive' }) }),
+    ]));
+    expect(attempts.every((event) => event.correlationId === attempts[0]?.correlationId)).toBe(true);
     expect(JSON.stringify({ archiveReports: f.options.onArchiveFailure.mock.calls, audits: f.vault.queryAuditEvents({}),
       sdkLogs: f.http.logs })).not.toContain(refreshSecret);
   });
@@ -469,21 +478,42 @@ describe('Managed Agents A1 HTTP boundaries', () => {
     expect(f.http.writes.map(({ operation }) => operation)).toEqual(['create', 'archive']);
   });
 
-  it('archives a synced credential when its Permission TTL is shortened', async () => {
-    const f = await setup();
+  it.each(['vault', 'server'] as const)('archives immediately when its Permission TTL is shortened via %s', async (mode) => {
+    const f = await setup(mode);
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const synced = await syncToAnthropicVault(f.input);
       expect(Date.parse(synced.expiresAt)).toBeGreaterThan(Date.now() + 2000);
       await reconcileAnthropicVaultRevocations({ ...f.options, vault: f.vault });
       expect((await f.binding()).state).toBe('active');
-      await f.vault.updatePermission(f.permission.id, { ttlOverride: 2 });
-      await reconcileAnthropicVaultRevocations({ ...f.options, vault: f.vault });
-      expect((await f.binding()).state).toBe('archived');
+      if (mode === 'server') {
+        const response = await f.request(`/admin/permissions/${f.permission.id}`, adminToken, {
+          method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ttlOverride: 2 }),
+        });
+        expect(response.status).toBe(200);
+      } else {
+        await f.vault.updatePermission(f.permission.id, { ttlOverride: 2 });
+      }
+      await vi.waitFor(async () => expect((await f.binding()).state).toBe('archived'));
+      expect(f.http.credentials.get(synced.credentialId)?.archived_at).toEqual(expect.any(String));
       expect(f.http.writes.map(({ operation }) => operation)).toEqual(['create', 'archive']);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each(['vault', 'server'] as const)('archives a Permission-only credential after disconnect via %s', async (mode) => {
+    const f = await setup(mode);
+    const synced = await syncToAnthropicVault(f.input);
+    if (mode === 'server') {
+      const response = await f.remove(`/api/v1/connections/${provider}?user_id=${subject}`, agentToken);
+      expect(response.status).toBe(204);
+    } else {
+      await f.vault.delete({ provider, userId: subject });
+    }
+    await vi.waitFor(async () => expect((await f.binding()).state).toBe('archived'));
+    expect(f.http.credentials.get(synced.credentialId)?.archived_at).toEqual(expect.any(String));
+    expect(f.http.writes.map(({ operation }) => operation)).toEqual(['create', 'archive']);
   });
 
   it('redacts upstream errors even with SDK debug logging configured', async () => {
