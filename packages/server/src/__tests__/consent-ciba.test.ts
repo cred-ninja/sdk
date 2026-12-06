@@ -19,6 +19,7 @@ import { createServer } from '../server.js';
 import type { ServerConfig } from '../config.js';
 import { createVerificationKey, mintDelegationToken } from '@credninja/attenuation';
 import { actorTokenFor, newAgent, delegateAs, exerciseAs, type App, type AgentIdentity } from './token-helpers.js';
+import type { ApprovalBrowserIdentity } from '../browser-approval.js';
 
 const TOKEN = `cred_at_${crypto.randomBytes(32).toString('hex')}`;
 const ADMIN = `cred_admin_${crypto.randomBytes(32).toString('hex')}`;
@@ -73,15 +74,15 @@ function mockNetwork() {
 const delegate = (app: App, agent: AgentIdentity, scopes = ['openid']) =>
   delegateAs(app, agent, { service: 'google', user_id: 'alice', scopes }, { bearer: TOKEN, base: BASE });
 
-function bcAuthorize(app: App, agent: AgentIdentity, body: Record<string, unknown> = {}) {
+function bcAuthorize(app: App, agent: AgentIdentity, body: Record<string, unknown> = {}, base = BASE) {
   return request(app).post('/bc-authorize').set('Authorization', `Bearer ${TOKEN}`)
-    .set('DPoP', createDpopProof(agent, 'POST', `${BASE}/bc-authorize`))
+    .set('DPoP', createDpopProof(agent, 'POST', `${base}/bc-authorize`))
     .send({ login_hint: 'alice', service: 'google', agent_did: agent.did, scopes: ['openid'], binding_message: 'K7-42', ...body });
 }
 
-function poll(app: App, agent: AgentIdentity, authReqId: string) {
+function poll(app: App, agent: AgentIdentity, authReqId: string, base = BASE) {
   return request(app).post('/api/v1/token').set('Authorization', `Bearer ${TOKEN}`)
-    .set('DPoP', createDpopProof(agent, 'POST', `${BASE}/api/v1/token`))
+    .set('DPoP', createDpopProof(agent, 'POST', `${base}/api/v1/token`))
     .send({ grant_type: 'urn:openid:params:grant-type:ciba', auth_req_id: authReqId });
 }
 
@@ -207,6 +208,13 @@ describe('external CIBA over HTTP', () => {
       const agent = await newAgent();
       const { app, vault } = await setup(agent, 'subject', {
         approvalWebhookUrl: undefined,
+        ...(testCase.valid ? {
+          approvalBrowserOidc: {
+            issuer, clientId, clientSecret, jwksUri: `${issuer}/keys`,
+            authorizationEndpoint: `${issuer}/authorization`, tokenEndpoint: `${issuer}/token`,
+            resolveAccount: () => { throw new Error('External CIBA should not use the browser account resolver'); },
+          },
+        } : {}),
         cibaProvider: {
           backchannelAuthenticationEndpoint: `${issuer}/bc`,
           tokenEndpoint: `${issuer}/token`,
@@ -340,6 +348,272 @@ describe('the subject approves through the built-in page', () => {
     const url = new URL(hooks[0]!.approve_url);
     expect((await request(app).get(`${url.pathname}?sig=forged`)).status).toBe(404);
     expect((await request(app).post(url.pathname).type('form').send({ sig: 'forged', decision: 'approve' })).status).toBe(404);
+  });
+});
+
+describe('strict built-in browser approval', () => {
+  const base = 'https://cred.example';
+  const redirectUri = `${base}/approve/oidc/callback`;
+  const opSubject = 'op-account-42';
+  const clientId = 'browser:client';
+  const clientSecret = 'fixture secret+';
+  const signingKey = generateKeyPairSync('rsa', { modulusLength: 2048 });
+
+  // Loopback stands in for the notification service and configured OIDC provider.
+  // Supertest manually carries browser cookies for the advertised HTTPS origin.
+  async function strictFixture(options: {
+    approver?: 'subject' | 'both';
+    tokenClaims?: Record<string, unknown>;
+    withoutIdToken?: boolean;
+    signingKeyOverride?: typeof signingKey.privateKey;
+  } = {}) {
+    const jwk = { ...await exportJWK(signingKey.publicKey), kid: 'browser-key', alg: 'RS256' };
+    const codes = new Map<string, { challenge: string; nonce: string }>();
+    const approvals: string[] = [];
+    const identityLookups: ApprovalBrowserIdentity[] = [];
+    let mappedAccount: string | null | Error = 'alice';
+    let exchanges = 0;
+    const op = createHttpServer(async (req, res) => {
+      const url = new URL(req.url ?? '/', issuer);
+      if (url.pathname === '/authorization' && req.method === 'GET') {
+        const { searchParams } = url;
+        const challenge = searchParams.get('code_challenge');
+        const state = searchParams.get('state');
+        const nonce = searchParams.get('nonce');
+        if (!challenge || !state || !nonce || searchParams.get('code_challenge_method') !== 'S256'
+          || searchParams.get('client_id') !== clientId || searchParams.get('redirect_uri') !== redirectUri
+          || searchParams.get('scope') !== 'openid' || searchParams.get('response_type') !== 'code') {
+          res.writeHead(400).end();
+          return;
+        }
+        const code = crypto.randomUUID();
+        codes.set(code, { challenge, nonce });
+        res.writeHead(302, { Location: `${redirectUri}?${new URLSearchParams({ code, state })}` }).end();
+        return;
+      }
+      if (url.pathname === '/jwks' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ keys: [jwk] }));
+        return;
+      }
+      req.setEncoding('utf8');
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      if (url.pathname === '/notify' && req.method === 'POST') {
+        approvals.push(JSON.parse(body).approve_url);
+        res.writeHead(204).end();
+        return;
+      }
+      if (url.pathname === '/token' && req.method === 'POST') {
+        exchanges++;
+        const params = new URLSearchParams(body);
+        const code = params.get('code') ?? '';
+        const grant = codes.get(code);
+        const basic = `Basic ${Buffer.from('browser%3Aclient:fixture+secret%2B').toString('base64')}`;
+        const challenge = crypto.createHash('sha256').update(params.get('code_verifier') ?? '').digest('base64url');
+        if (!grant || grant.challenge !== challenge || req.headers.authorization !== basic
+          || params.get('redirect_uri') !== redirectUri || params.get('grant_type') !== 'authorization_code') {
+          res.writeHead(400).end();
+          return;
+        }
+        codes.delete(code);
+        const now = Math.floor(Date.now() / 1000);
+        const token = options.withoutIdToken ? {} : {
+          id_token: await new SignJWT({
+            iss: issuer, aud: clientId, sub: opSubject, nonce: grant.nonce, iat: now, exp: now + 120,
+            ...options.tokenClaims,
+          }).setProtectedHeader({ alg: 'RS256', kid: jwk.kid }).sign(options.signingKeyOverride ?? signingKey.privateKey),
+        };
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(token));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    op.listen(0, '127.0.0.1');
+    await once(op, 'listening');
+    const address = op.address();
+    if (!address || typeof address === 'string') throw new Error('Missing browser OP fixture port');
+    const issuer = `http://127.0.0.1:${address.port}`;
+    cleanups.push(async () => {
+      const closed = once(op, 'close');
+      op.close();
+      op.closeAllConnections();
+      await closed;
+    });
+    const agent = await newAgent();
+    const config: Partial<ServerConfig> = {
+      redirectBaseUri: base, approvalWebhookUrl: `${issuer}/notify`, approvalBrowserOidc: {
+        issuer, clientId, clientSecret, authorizationEndpoint: `${issuer}/authorization`,
+        tokenEndpoint: `${issuer}/token`, jwksUri: `${issuer}/jwks`,
+        async resolveAccount(identity) {
+          identityLookups.push(identity);
+          if (mappedAccount instanceof Error) throw mappedAccount;
+          return identity.issuer === issuer && identity.subject === opSubject ? mappedAccount : null;
+        },
+      },
+    };
+    const server = await setup(agent, options.approver ?? 'subject', config);
+    return {
+      ...server, agent, config, issuer, identityLookups,
+      setMapping(account: string | null | Error) { mappedAccount = account; },
+      exchanges: () => exchanges,
+      async ask() {
+        const asked = await bcAuthorize(server.app, agent, {}, base);
+        expect(asked.status).toBe(200);
+        const link = new URL(approvals[approvals.length - 1]!);
+        expect(link.pathname).toBe(`/approve/${asked.body.auth_req_id}`);
+        expect(link.origin).toBe(base);
+        return { id: asked.body.auth_req_id, link };
+      },
+    };
+  }
+
+  const cleanups: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    await Promise.all(cleanups.splice(0).map(close => close()));
+  });
+
+  async function beginLogin(app: App, link: URL) {
+    const login = await request(app).get(`${link.pathname}${link.search}`);
+    expect(login.status).toBe(303);
+    expect(login.headers['cache-control']).toBe('no-store');
+    expect(login.headers['referrer-policy']).toBe('no-referrer');
+    const cookie = login.headers['set-cookie'][0];
+    expect(cookie).toMatch(/^__Host-cred-approval-/);
+    expect(cookie).toMatch(/; Path=\/;/);
+    expect(cookie).toMatch(/; HttpOnly; Secure; SameSite=Lax/);
+    const authorization = await fetch(login.headers.location, { redirect: 'manual' });
+    expect(authorization.status).toBe(302);
+    const target = new URL(authorization.headers.get('location')!);
+    expect(`${target.origin}${target.pathname}`).toBe(redirectUri);
+    return { cookie: cookie.split(';')[0], callback: `${target.pathname}${target.search}` };
+  }
+
+  async function openApproval(app: App, link: URL) {
+    const login = await beginLogin(app, link);
+    const callback = await request(app).get(login.callback).set('Cookie', login.cookie);
+    expect(callback.status).toBe(303);
+    expect(callback.headers.location).toBe(`${link.origin}${link.pathname}`);
+    const cookie = callback.headers['set-cookie'][0].split(';')[0];
+    expect(cookie).not.toBe(login.cookie);
+    const page = await request(app).get(link.pathname).set('Cookie', cookie);
+    expect(page.status).toBe(200);
+    expect(page.text).toContain('K7-42');
+    expect(page.text).toContain(`action="${link.origin}${link.pathname}"`);
+    const csrf = /name="csrf" value="([A-Za-z0-9_-]+)"/.exec(page.text)?.[1];
+    expect(csrf).toBeTruthy();
+    return { cookie, csrf };
+  }
+
+  it.each(['approve', 'deny'] as const)('records a verified %s decision through the browser and agent endpoints', async decision => {
+    const fixture = await strictFixture();
+    const { app, agent, issuer, identityLookups } = fixture;
+    const { id, link } = await fixture.ask();
+    const session = await openApproval(app, link);
+    const result = await request(app).post(link.pathname).set('Cookie', session.cookie).type('form').send({ decision, csrf: session.csrf });
+    expect(result.status).toBe(200);
+    expect(result.headers['set-cookie'][0]).toContain('Expires=Thu, 01 Jan 1970');
+    expect(identityLookups).toEqual([{ issuer, subject: opSubject }, { issuer, subject: opSubject }]);
+    expect(fixture.exchanges()).toBe(1);
+    const unproved = await request(app).post('/api/v1/token').set('Authorization', `Bearer ${TOKEN}`)
+      .send({ grant_type: 'urn:openid:params:grant-type:ciba', auth_req_id: id });
+    expect(unproved.status).toBe(401);
+    const polled = await poll(app, agent, id, base);
+    if (decision === 'approve') {
+      expect(polled.body.token_type).toBe('DPoP');
+      const consent = await fixture.vault.getConsent(claimsOf(polled.body.access_token).consent_id);
+      expect(consent).toMatchObject({ subject: 'alice', source: 'ciba', approvedBy: 'oidc:alice' });
+    } else {
+      expect(polled.body.error).toBe('access_denied');
+    }
+  });
+
+  it('requires the login cookie before exchanging the code and CSRF before applying a decision', async () => {
+    const fixture = await strictFixture();
+    const { app, agent, identityLookups } = fixture;
+    const { id, link } = await fixture.ask();
+    const signedLinkOnly = await request(app).post(link.pathname).type('form').send({ decision: 'approve', sig: link.searchParams.get('sig') });
+    expect(signedLinkOnly.status).toBe(401);
+    const { callback } = await beginLogin(app, link);
+    expect((await request(app).get(callback)).status).toBe(401);
+    expect(fixture.exchanges()).toBe(0);
+    const session = await openApproval(app, link);
+    const response = await request(app).post(link.pathname).set('Cookie', session.cookie).type('form').send({ decision: 'approve' });
+    expect(response.status).toBe(403);
+    expect(response.body.error).toBe('approval_csrf_invalid');
+    expect(identityLookups).toHaveLength(1);
+    expect((await poll(app, agent, id, base)).body.error).toBe('authorization_pending');
+  });
+
+  it.each([
+    ['missing ID token', { withoutIdToken: true }],
+    ['issuer mismatch', { tokenClaims: { iss: 'https://issuer.example' } }],
+    ['audience mismatch', { tokenClaims: { aud: 'another-client' } }],
+    ['nonce mismatch', { tokenClaims: { nonce: 'another-login' } }],
+    ['untrusted signature', { signingKeyOverride: generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey }],
+  ] satisfies Array<[string, NonNullable<Parameters<typeof strictFixture>[0]>]>)('refuses a %s before resolving the local account', async (_, options) => {
+    const fixture = await strictFixture(options);
+    const { app, agent, identityLookups } = fixture;
+    const { id, link } = await fixture.ask();
+    const login = await beginLogin(app, link);
+    const response = await request(app).get(login.callback).set('Cookie', login.cookie);
+    expect(response.status).toBe(401);
+    expect(response.body.error).toBe('approval_authentication_required');
+    expect(response.headers['set-cookie']).toBeUndefined();
+    expect(identityLookups).toEqual([]);
+    expect((await poll(app, agent, id, base)).body.error).toBe('authorization_pending');
+  });
+
+  it('checks the account during login and again at the decision', async () => {
+    const fixture = await strictFixture();
+    const { app, agent } = fixture;
+    const { id, link } = await fixture.ask();
+    fixture.setMapping('bob');
+    const login = await beginLogin(app, link);
+    const response = await request(app).get(login.callback).set('Cookie', login.cookie);
+    expect(response.status).toBe(403);
+    expect(response.body.error).toBe('approval_account_mismatch');
+    fixture.setMapping('alice');
+    const session = await openApproval(app, link);
+    const decide = () => request(app).post(link.pathname).set('Cookie', session.cookie).type('form').send({ decision: 'approve', csrf: session.csrf });
+    fixture.setMapping(null);
+    expect((await decide()).body.error).toBe('approval_account_mismatch');
+    fixture.setMapping(new Error('fixture account store offline'));
+    const unavailable = await decide();
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.body.error).toBe('approval_identity_unavailable');
+    expect((await poll(app, agent, id, base)).body.error).toBe('authorization_pending');
+  });
+
+  it('binds the decision to one request and still requires separate admin authentication', async () => {
+    const fixture = await strictFixture({ approver: 'both' });
+    const { app, agent } = fixture;
+    const first = await fixture.ask();
+    const second = await fixture.ask();
+    const session = await openApproval(app, first.link);
+    const subjectDecision = (link: URL) => request(app).post(link.pathname).set('Cookie', session.cookie).type('form').send({ decision: 'approve', csrf: session.csrf });
+    expect((await subjectDecision(second.link)).status).toBe(401);
+    expect((await subjectDecision(first.link)).status).toBe(200);
+    expect((await subjectDecision(first.link)).status).toBe(401);
+    expect((await poll(app, agent, first.id, base)).body.error).toBe('authorization_pending');
+
+    const adminDecision = () => request(app).post(`/admin/approvals/${first.id}`).set('Cookie', session.cookie).send({ decision: 'approve' });
+    expect((await adminDecision()).status).toBe(401);
+    expect((await adminDecision().set('Authorization', `Bearer ${ADMIN}`)).status).toBe(200);
+    expect((await poll(app, agent, first.id, base)).body.token_type).toBe('DPoP');
+    expect((await poll(app, agent, second.id, base)).body.error).toBe('authorization_pending');
+  });
+
+  it('drops browser sessions and pending requests on restart with the same vault', async () => {
+    const fixture = await strictFixture();
+    const { id, link } = await fixture.ask();
+    const session = await openApproval(fixture.app, link);
+    const existing = dirs.at(-1)!;
+    const { app } = await setup(fixture.agent, null, {
+      ...fixture.config, vaultPath: path.join(existing, 'vault.sqlite'), tofuPath: path.join(existing, 'tofu.json'),
+    });
+    expect((await request(app).post(link.pathname).set('Cookie', session.cookie).type('form').send({ decision: 'approve', csrf: session.csrf })).status).toBe(404);
+    expect((await poll(app, fixture.agent, id, base)).body.error).toBe('invalid_grant');
+    expect((await bcAuthorize(app, fixture.agent, {}, base)).status).toBe(200);
   });
 });
 

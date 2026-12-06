@@ -277,6 +277,47 @@ Cred's outbound connection to an external OpenID Provider uses
 [OpenID CIBA Poll](https://openid.net/specs/openid-client-initiated-backchannel-authentication-core-1_0.html#token_response).
 Configure that provider separately with the `CRED_CIBA_*` settings.
 
+### Require OIDC for built-in browser approval
+
+By default, a built-in approval webhook delivers a time-limited signed URL.
+Possession of that URL authorizes the subject's decision until the URL expires
+or the request ends. To require the browser user to sign in before deciding,
+set `approvalBrowserOidc` when creating the server.
+
+```typescript
+const app = createServer({
+  ...config,
+  redirectBaseUri: 'https://cred.example.com',
+  approvalBrowserOidc: {
+    issuer: 'https://login.example.com',
+    authorizationEndpoint: 'https://login.example.com/authorize',
+    tokenEndpoint: 'https://login.example.com/token',
+    jwksUri: 'https://login.example.com/jwks',
+    clientId: approvalClientId,
+    clientSecret: approvalClientSecret,
+    resolveAccount: ({ issuer, subject }) => accounts.findActiveUserId(issuer, subject),
+  },
+});
+```
+
+Keep `approvalWebhookUrl` configured. Register the public redirect URI ending
+in `/approve/oidc/callback` with the trusted OpenID Provider. Use a confidential
+OIDC client that supports authorization code flow, S256 PKCE, query response
+mode, and `client_secret_basic`. Configure the issuer and endpoints from trusted
+provider metadata. The registered ID-token signing algorithm defaults to
+`RS256` and can be set to `PS256` or `ES256` with `idTokenSigningAlg`.
+
+Implement `resolveAccount` against the deployment's account store. Return one
+current Cred user ID for the exact verified `(issuer, subject)` pair, and return
+`null` when no unique active mapping exists. Surface account-store outages by
+throwing. Cred checks the mapping at login and again at the decision. The
+browser must present its request-bound session cookie and the form's CSRF
+token when it approves or denies the request.
+
+This option applies to the built-in subject channel. A configured external
+CIBA provider takes precedence. When a Permission requires both roles, the
+admin still decides separately on `/admin/approvals` using admin authentication.
+
 ### Single-process deployment for approvals and grants
 
 Run CIBA approvals and delegation-grant exchange on one Cred server process.
@@ -290,8 +331,8 @@ revoke existing delegations.
 
 Send all `POST /api/v1/subdelegate` requests and grant redemptions to the
 same process. Cred keeps pending approvals, approval link signing keys,
-outstanding delegation grants and the actor-token replay history for direct
-subdelegation and grant exchange in that process.
+strict browser logins and sessions, outstanding delegation grants, and the
+actor-token replay history for direct subdelegation and grant exchange there.
 
 After a restart, request approval again for pending requests that did not
 produce a token, and obtain fresh grants for exchanges still in progress.

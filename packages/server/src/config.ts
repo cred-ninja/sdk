@@ -14,6 +14,7 @@ import type { JwsSigner, JwsVerificationKey } from '@credninja/attenuation';
 import type { ExternalIdentitySource, ExternalIdentityMapping } from './identity/types.js';
 import type { TxnTokenTrust } from './identity/txn-token.js';
 import { isCibaSigningAlgorithm, type ExternalCibaProvider } from './ciba.js';
+import type { ApprovalBrowserOidcConfig } from './browser-approval.js';
 import { parseDpopAcceptedAlgs, type DpopAlgorithm } from './dpop.js';
 import type { XaaBrokerConfig } from './xaa.js';
 import type { GitHubIssueGatewayConfig } from './egress-gateway.js';
@@ -147,6 +148,8 @@ export interface ServerConfig {
   consentRetentionDays?: number;
 
   approvalWebhookUrl?: string;
+  /** Require OIDC and a verified local account for built-in browser approval. */
+  approvalBrowserOidc?: ApprovalBrowserOidcConfig;
   cibaProvider?: ExternalCibaProvider;
   cibaConsentTtlSeconds?: number;
 
