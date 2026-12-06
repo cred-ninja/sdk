@@ -88,7 +88,7 @@ export function createGitHubIssueGateway(
     tokenExpiresAt: number;
     constraints: readonly DelegationConstraint[];
     // Supplied by the DS and re-run after credential resolution. A refusal has already answered the requester.
-    authorize: () => Promise<{ version: string; deadline: number } | null>;
+    authorize: () => Promise<{ version: string; expired: () => boolean } | null>;
     audit: (stage: Stage, policy: string, status?: number) => void;
   }) {
     const { operation, perPage, subject, holder, authorize, audit } = input;
@@ -130,15 +130,17 @@ export function createGitHubIssueGateway(
     const reserved = store.reserve(context, key, prepared);
     if (reserved.state !== 'reserved') return outcome(operation.admissionId, reserved);
     audit('admission_ready', policyVersion);
-    if (Math.min(current.deadline, deadline) <= Date.now()) {
+    const authorityExpired = () => !(deadline > Date.now()) || current.expired();
+    if (authorityExpired()) {
       store.cancel(context, key, prepared);
       throw new BudgetAdmissionError('authority_expired');
     }
 
-    const claim = store.claim(context, key, prepared, executor);
+    const claim = store.claim(context, key, prepared, executor, authorityExpired);
     if (!claim.dispatch) return outcome(operation.admissionId, claim.request);
     let upstream: IncomingMessage | undefined;
     try {
+      if (authorityExpired()) throw new BudgetAdmissionError('authority_expired');
       upstream = await sendIssuePage(target, headers);
       const status = upstream.statusCode;
       if (status === undefined) throw new Error('Missing provider status');

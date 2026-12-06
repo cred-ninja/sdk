@@ -8,7 +8,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import Database from 'better-sqlite3';
+import request from 'supertest';
 import { Cred, createDpopProof, generateAgentIdentity, type GitHubIssuePageParams } from '@credninja/sdk';
+import { DurableBudgetStore } from '@credninja/vault';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createServer } from '../server.js';
 import type { ServerConfig } from '../config.js';
@@ -35,7 +37,10 @@ async function listen(listener: RequestListener) {
   return `http://127.0.0.1:${address.port}`;
 }
 
-async function setup(initialMode: 'off' | 'dispatch' = 'dispatch', nonce = false, limit = 20) {
+async function setup(
+  initialMode: 'off' | 'dispatch' = 'dispatch', nonce = false, limit = 20,
+  options: { storedScopes?: string[]; grantedScopes?: string[]; requiresApproval?: boolean } = {},
+) {
   const dir = mkdtempSync(path.join(tmpdir(), 'cred-gateway-'));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const sends: string[] = [];
@@ -90,14 +95,19 @@ async function setup(initialMode: 'off' | 'dispatch' = 'dispatch', nonce = false
   }
   cleanups.push(() => active?.closeGitHubIssueGateway?.());
   await restart(initialMode, initialMode === 'dispatch');
-  await active.vault.store({ provider: 'github', userId: 'alice', accessToken: ACCESS, refreshToken: REFRESH, scopes: SCOPE });
+  const storeConnection = (scopes = options.storedScopes ?? SCOPE, expiresAt?: Date) => active.vault.store({
+    provider: 'github', userId: 'alice', accessToken: ACCESS, refreshToken: REFRESH, scopes, expiresAt,
+  });
+  await storeConnection();
+  const scopes = options.grantedScopes ?? SCOPE;
   const agentIdentity = await generateAgentIdentity();
   const permission = await active.vault.createPermission({ subject: 'alice', agentId: agentIdentity.did, connectionId: 'github',
-    allowedScopes: SCOPE, requiresApproval: false, delegatable: false, maxDelegationDepth: 1, createdBy: 'fixture' });
+    allowedScopes: scopes, requiresApproval: options.requiresApproval ?? false, approver: 'admin',
+    delegatable: true, maxDelegationDepth: 3, createdBy: 'fixture' });
   const sdk = new Cred({ baseUrl: base, agentToken: TOKEN });
-  const delegated = await sdk.delegateHandle({ service: 'github', agentIdentity, userId: 'alice', appClientId: 'fixture',
-    scopes: SCOPE, authorizationDetails: [LIST] });
-  const { token } = delegated;
+  const rootParams = { service: 'github', agentIdentity, userId: 'alice', appClientId: 'fixture', scopes };
+  const delegated = options.requiresApproval ? undefined : await sdk.delegateHandle({ ...rootParams, authorizationDetails: [LIST] });
+  const token = delegated?.token ?? '';
   const params = { token, agentIdentity, owner: 'Acme', repo: 'App', page: 1, perPage: 2 };
   const list = (options: Partial<GitHubIssuePageParams> = {}) => sdk.listGitHubIssues({ ...params, admissionId: randomUUID(), ...options });
   function query(dbPath: string, sql: string) {
@@ -108,8 +118,8 @@ async function setup(initialMode: 'off' | 'dispatch' = 'dispatch', nonce = false
     const db = new Database(vaultPath, { fileMustExist: true });
     try { db.exec(sql); } finally { db.close(); }
   }
-  return { sends, config, restart, sdk, params, list, delegated, permission, execute, query, budgetPath, vaultPath, pauseNextResponse,
-    get vault() { return active.vault; } };
+  return { sends, config, restart, sdk, params, rootParams, list, delegated, permission, execute, query, budgetPath, vaultPath,
+    pauseNextResponse, storeConnection, get app() { return active.app; }, get vault() { return active.vault; } };
 }
 
 describe('co-located GitHub issue page', () => {
@@ -198,6 +208,125 @@ describe('co-located GitHub issue page', () => {
     await expect(f.list()).rejects.toMatchObject({ code: 'gateway_unavailable' });
     expect(f.sends).toHaveLength(0);
     expect(f.query(f.budgetPath, 'SELECT * FROM admission_requests')).toHaveLength(0);
+  });
+
+  it('carries scope-only root reach through a direct child and an exchanged descendant', async () => {
+    const scopes = ['github.read'];
+    const f = await setup('dispatch', false, 20, { storedScopes: ['public_repo'], grantedScopes: scopes });
+    const { agentIdentity } = f.params;
+    const parent = await f.sdk.delegateHandle(f.rootParams);
+    const parentReceipt = parent.receipt;
+    assert(parentReceipt);
+    expect((await f.vault.getDelegation(parent.delegationId))?.grant?.githubIssueReach).toBe('public');
+    const child = await generateAgentIdentity();
+    const grandchild = await generateAgentIdentity();
+    for (const agent of [child, grandchild]) {
+      await f.vault.createPermission({ subject: 'alice', agentId: agent.did, connectionId: 'github', allowedScopes: scopes,
+        requiresApproval: false, delegatable: true, maxDelegationDepth: 3, createdBy: 'fixture' });
+    }
+    const issueChild = () => f.sdk.subDelegateHandle({
+      parentReceipt, agentDid: child.did, delegatorIdentity: agentIdentity,
+      service: 'github', scopes, userId: 'alice', appClientId: f.rootParams.appClientId, authorizationDetails: [LIST],
+    });
+    const childGrant = await issueChild();
+    await expect(f.list({ token: childGrant.token, agentIdentity: child })).resolves.toMatchObject({ state: 'finalized' });
+    await f.storeConnection(['repo']);
+    const laterChild = await issueChild();
+    assert(laterChild.receipt);
+    expect((await f.vault.getDelegation(laterChild.delegationId))?.grant?.githubIssueReach).toBe('public');
+    await expect(f.list({ token: laterChild.token, agentIdentity: child })).rejects.toMatchObject({ code: 'invalid_token' });
+    const exchange = await f.sdk.subDelegateGrant({
+      parentReceipt: laterChild.receipt, agentDid: grandchild.did, delegatorIdentity: child,
+      service: 'github', scopes, userId: 'alice', appClientId: f.rootParams.appClientId,
+    });
+    const redeemed = await f.sdk.redeemDelegationGrant({ delegationGrant: exchange.delegationGrant, agentIdentity: grandchild });
+    expect((await f.vault.getDelegation(redeemed.delegationId))?.grant?.githubIssueReach).toBe('public');
+    await expect(f.list({ token: redeemed.token, agentIdentity: grandchild })).rejects.toMatchObject({ statusCode: 401 });
+    expect(f.sends).toHaveLength(1);
+  });
+
+  it('requires a new root when a stored grant has only a legacy reach snapshot', async () => {
+    const f = await setup();
+    assert(f.delegated);
+    f.execute(`UPDATE vault_delegations SET grant_json =
+      json_set(json_remove(grant_json, '$.githubIssueReach'), '$.githubIssueCredentialScopes', json_array('repo'))`);
+    await expect(f.list()).rejects.toMatchObject({ code: 'invalid_token' });
+    expect(f.sends).toHaveLength(0);
+    const fresh = await f.sdk.delegateHandle({ ...f.rootParams, authorizationDetails: [LIST] });
+    await expect(f.list({ token: fresh.token })).resolves.toMatchObject({ state: 'finalized' });
+  });
+
+  it('requires fresh approval when the underlying GitHub reach widens and reuses matching approval', async () => {
+    const scopes = ['github.read'];
+    const f = await setup('dispatch', false, 20, { storedScopes: ['public_repo'], grantedScopes: scopes, requiresApproval: true });
+    const base = f.config.redirectBaseUri;
+    const { agentIdentity: agent } = f.params;
+    async function requestApproval() {
+      const result = await request(f.app).post('/bc-authorize').set('Authorization', `Bearer ${TOKEN}`)
+        .set('DPoP', createDpopProof(agent, 'POST', `${base}/bc-authorize`))
+        .send({ login_hint: 'alice', service: 'github', agent_did: agent.did, scopes, appClientId: 'fixture', authorization_details: [LIST] })
+        .expect(200);
+      const id = String(result.body.auth_req_id);
+      await request(f.app).post(`/admin/approvals/${id}`).set('Authorization', `Bearer ${f.config.adminToken}`)
+        .send({ decision: 'approve' }).expect(200);
+      return id;
+    }
+    const poll = (id: string) => request(f.app).post('/api/v1/token').set('Authorization', `Bearer ${TOKEN}`)
+      .set('DPoP', createDpopProof(agent, 'POST', `${base}/api/v1/token`))
+      .send({ grant_type: 'urn:openid:params:grant-type:ciba', auth_req_id: id });
+    const reuse = () => f.sdk.delegateHandle({ ...f.rootParams, authorizationDetails: [LIST] });
+
+    const approved = await poll(await requestApproval()).expect(200);
+    const reused = await reuse();
+    expect((await f.vault.getDelegation(reused.delegationId))?.grant?.githubIssueReach).toBe('public');
+    const pendingRedemption = await requestApproval();
+    await f.storeConnection(['repo']);
+    expect((await poll(pendingRedemption).expect(400)).body.error).toBe('invalid_grant');
+    await expect(reuse()).rejects.toMatchObject({ code: 'approval_required' });
+    await expect(f.list({ token: approved.body.access_token })).rejects.toMatchObject({ statusCode: 401 });
+    expect(f.sends).toHaveLength(0);
+    await poll(await requestApproval()).expect(200);
+    const fresh = await reuse();
+    expect((await f.vault.getDelegation(fresh.delegationId))?.grant?.githubIssueReach).toBe('private');
+    await expect(f.list({ token: fresh.token })).resolves.toMatchObject({ state: 'finalized' });
+  });
+
+  it.each(['before claim', 'after claim'] as const)('rechecks credential expiry %s without a provider send', async (when) => {
+    const f = await setup();
+    const now = Date.now();
+    const deadline = now + 60_000;
+    await f.storeConnection(SCOPE, new Date(deadline));
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const claim = DurableBudgetStore.prototype.claim;
+    vi.spyOn(DurableBudgetStore.prototype, 'claim').mockImplementationOnce(function (this: DurableBudgetStore, ...args) {
+      if (when === 'before claim') clock.mockReturnValue(deadline);
+      const result = claim.apply(this, args);
+      if (when === 'after claim') clock.mockReturnValue(deadline);
+      return result;
+    });
+    const admissionId = randomUUID();
+    const state = when === 'before claim' ? 'cancelled' : 'unresolved';
+    await expect(f.list({ admissionId })).resolves.toMatchObject({ state });
+    await expect(f.list({ admissionId })).resolves.toMatchObject({ state });
+    expect(f.sends).toHaveLength(0);
+    expect(f.query(f.budgetPath, 'SELECT reserved,charged FROM admission_accounts'))
+      .toEqual([{ reserved: 0, charged: when === 'before claim' ? 0 : 1 }]);
+  });
+
+  it('carries a live Permission deadline through the gateway claim', async () => {
+    const f = await setup();
+    const now = Date.now();
+    const deadline = now + 60_000;
+    await f.vault.updatePermission(f.permission.id, { expiresAt: new Date(deadline) });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const claim = DurableBudgetStore.prototype.claim;
+    vi.spyOn(DurableBudgetStore.prototype, 'claim').mockImplementationOnce(function (this: DurableBudgetStore, ...args) {
+      clock.mockReturnValue(deadline);
+      return claim.apply(this, args);
+    });
+    await expect(f.list()).rejects.toMatchObject({ code: 'gateway_authority_changed' });
+    expect(f.sends).toHaveLength(0);
+    expect(f.query(f.budgetPath, 'SELECT reserved,charged FROM admission_accounts')).toEqual([{ reserved: 0, charged: 0 }]);
   });
 
   it('recovers a reservation through restart and fences competing fresh proofs on SQLite', async () => {

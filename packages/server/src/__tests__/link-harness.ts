@@ -86,10 +86,12 @@ export async function makeHarness(overrides: Partial<ServerConfig> = {}): Promis
     close() {
       fake.restore();
       harness.server.link?.close();
+      harness.server.closeGitHubIssueGateway?.();
       fs.rmSync(dir, { recursive: true, force: true });
     },
     async restart(overrides: Partial<ServerConfig> = {}) {
       harness.server.link?.close();
+      harness.server.closeGitHubIssueGateway?.();
       const next = createServer({ ...harness.config, ...overrides });
       await next.vault.init();
       await next.tofu.init();
@@ -273,6 +275,10 @@ export class FakeProviders {
     }
     if (url === 'https://api.github.com/user') {
       return this.json(200, { id: 4242, login: 'octo' });
+    }
+    if (url === 'https://api.github.com/repos/acme/app/issues?page=1&per_page=2' && (!init?.method || init.method === 'GET')) {
+      this.upstream.push({ url, authorization: headers.get('authorization') });
+      return this.json(200, [{ number: 1, state: 'open' }]);
     }
     if (url === 'https://api.github.com/applications/gh-client/token' && init?.method === 'DELETE') {
       this.revocations.push({ provider: 'github', token: params.access_token });

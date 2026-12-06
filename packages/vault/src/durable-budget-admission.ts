@@ -313,7 +313,11 @@ export class DurableBudgetStore {
     });
   }
 
-  claim(input: BudgetAuthenticatedContext, requestKey: string, operation: PreparedBudgetOperation, executor: string): { request: BudgetRequest; dispatch?: BudgetDispatchFence } {
+  /** Run the caller's synchronous deadline check under the writer lock before charging and claiming. */
+  claim(
+    input: BudgetAuthenticatedContext, requestKey: string, operation: PreparedBudgetOperation,
+    executor: string, authorityExpired?: () => boolean,
+  ): { request: BudgetRequest; dispatch?: BudgetDispatchFence } {
     const context = contextOf(input);
     this.checkIssuer(context.issuer);
     text(executor);
@@ -330,6 +334,7 @@ export class DurableBudgetStore {
         return { request: this.cancelReserved(context, row, error.code) };
       }
       this.checkReservation(row, accounts);
+      if (authorityExpired?.()) return { request: this.cancelReserved(context, row, 'authority_expired') };
       for (const account of accounts) {
         if (account.reserved < 1) throw new BudgetAdmissionError('account_corrupt');
         this.db.prepare('UPDATE admission_accounts SET reserved=reserved-1,charged=charged+1 WHERE issuer=? AND tenant=? AND grant_id=? AND owner=? AND type=?')

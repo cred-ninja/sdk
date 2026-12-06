@@ -12,7 +12,7 @@
  */
 import crypto from 'crypto';
 import { createRemoteJWKSet, customFetch, jwtVerify } from 'jose';
-import type { PermissionApprover } from '@credninja/vault';
+import type { DelegationGrant, PermissionApprover } from '@credninja/vault';
 
 export const CIBA_GRANT_TYPE = 'urn:openid:params:grant-type:ciba';
 /** How long an approval request waits for a decision. */
@@ -53,6 +53,8 @@ export interface ApprovalRequest {
   scopes: string[];
   /** Validated `authorization_details`, when the agent asked for them. */
   capabilities?: unknown[];
+  /** GitHub provider reach when the request was presented for approval. */
+  githubIssueReach?: DelegationGrant['githubIssueReach'];
   constraints: unknown[];
   bindingMessage?: string;
   approver: PermissionApprover;
@@ -155,13 +157,18 @@ export class ApprovalStore {
   /**
    * Record one approver's decision. A denial by either role ends the
    * request; it is approved once every role its approver setting names
-   * has approved.
+   * has approved. A required audit can throw from beforeDecision while
+   * the request still holds its previous decisions.
    */
-  decide(authReqId: string, role: 'subject' | 'admin', decision: 'approve' | 'deny', by: string, now = Date.now()): ApprovalRequest | null {
+  decide(
+    authReqId: string, role: 'subject' | 'admin', decision: 'approve' | 'deny', by: string,
+    now = Date.now(), beforeDecision?: (request: ApprovalRequest) => void,
+  ): ApprovalRequest | null {
     const request = this.get(authReqId, now);
     if (!request || request.status !== 'pending') return null;
     if (role === 'admin' && request.approver === 'subject') return null;
     if (role === 'subject' && request.approver === 'admin') return null;
+    beforeDecision?.(request);
     if (decision === 'deny') {
       request.status = 'denied';
       request.deniedBy = by;

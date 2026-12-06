@@ -177,13 +177,13 @@ export function createBrowserApproval(provider: ApprovalBrowserOidcConfig, publi
       return session;
     },
 
-    session(request: ApprovalRequest, cookie: string): BrowserSession | undefined {
+    session(request: ApprovalRequest, cookie: string, now = Date.now()): BrowserSession | undefined {
       const session = sessions.get(request);
-      return session?.id === cookie && Date.now() < session.expiresAt ? session : undefined;
+      return session?.id === cookie && now < session.expiresAt ? session : undefined;
     },
 
-    consume(request: ApprovalRequest, session: BrowserSession): boolean {
-      if (sessions.get(request) !== session || Date.now() >= session.expiresAt) return false;
+    consume(request: ApprovalRequest, session: BrowserSession, now = Date.now()): boolean {
+      if (sessions.get(request) !== session || now >= session.expiresAt) return false;
       return sessions.delete(request);
     },
   };
