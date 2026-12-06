@@ -1521,6 +1521,16 @@ Credential refusals return one response per source (`401 invalid_workload_identi
 
 In the SDK, set `authenticateRequest` instead of `agentToken` to send these headers on every request.
 
+## GitHub issue page gateway
+
+The optional single-host gateway enables `github.issues.list` through `POST /exercise` on SQLite deployments. Issue a Delegation Token with the named operation and an explicit `repo:owner/name` resource in `authorization_details`. Reissue older list delegations so the gateway can check the credential scope recorded at issuance. The ordinary `github.issues.get` operation remains available. While dispatch is enabled, use the typed route for repository issue listings.
+
+Set `CRED_GITHUB_ISSUE_GATEWAY_MODE=dispatch`, an absolute local SQLite `CRED_GITHUB_ISSUE_GATEWAY_PATH`, a deployment identifier in `CRED_GITHUB_ISSUE_GATEWAY_EPOCH`, and a positive `CRED_GITHUB_ISSUE_GATEWAY_MAX_CALLS` per subject. Use `CRED_GITHUB_ISSUE_GATEWAY_INITIALIZE=true` once to create a new journal. Reopen that same journal with the same deployment identifier and call limit on restart. Keep its database and WAL together. A claim consumes capacity, including when the outcome is unresolved. The limit applies across agents and token reissuance for the subject. Existing delegation-wide cumulative constraints require their existing accounting path, so the typed gateway refuses them.
+
+Send a fresh DPoP proof for each request. The proof binds the body, including the caller-selected admission ID. Pass a positive integer `page` and `per_page` between 1 and 100. Use a new ID for each page, typically a UUID. The SDK methods are `listGitHubIssues` in TypeScript and `list_github_issues` in Python. The first completed response can include issue numbers and states. A retry with the original ID and page returns the recorded state and any recorded provider status. Pass `lookup: true` to query only. An `unresolved` state means a send may have occurred and the gateway will not resend that admission. The record remains available while the original delegation still authorizes disclosure.
+
+To roll back dispatch and retain authorized outcome lookup, use `CRED_GITHUB_ISSUE_GATEWAY_MODE=observe` with the existing journal. Issue-list requests through `/api/v1/use` then follow the ordinary broker path. `off` disables the gateway and leaves the journal on disk.
+
 ## License
 
 Apache License 2.0

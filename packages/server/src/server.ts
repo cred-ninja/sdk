@@ -34,7 +34,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import { CredVault, validateSubDelegation, DelegationChainError, scopeCoveredBy, parseConstraints, constraintsSubsume, unresolvableRankLabels, cumulativeConstraints, producerConstraintViolations, CUMULATIVE_CONSTRAINT_UNENFORCEABLE, parseStrictJson, StrictJsonError, isReservedLinkVaultUserId, ReservedVaultUserIdError, DelegationRevokedError, AGENT_REVOCATION_ALL_USERS } from '@credninja/vault';
 import type { AgentRecord, Permission, UpdatePermissionInput, AuditEvent, AuditActor, ConsentRecord, ConsentRevocation, DelegationConstraint, DelegationRevocationResult, DelegationRecord, RecordDelegationInput, CumulativeLedger, DelegationGrant, VaultEntry } from '@credninja/vault';
-import { SqliteCumulativeLedger } from '@credninja/vault';
+import { BudgetAdmissionError, SqliteCumulativeLedger } from '@credninja/vault';
 import {
   receiptActorClaims,
   readReceiptActor,
@@ -86,7 +86,8 @@ import {
 import type { RevokeDelegationResponse } from '@credninja/protocol';
 import { verifyReceiptChain } from './receipt-chain.js';
 import { auditOriginAndRoute, createRefusalAggregator } from './audit-route.js';
-import { capabilitiesSubsumed, inheritCapabilityExpirations, matchedPageParam, matchingCapabilityDeadline, resolveOperationExercise, validateCapabilities } from './capabilities.js';
+import { capabilitiesSubsumed, inheritCapabilityExpirations, isUntypedGitHubIssueList, matchedPageParam, matchingCapabilityDeadline, resolveOperationExercise, validateCapabilities } from './capabilities.js';
+import { createGitHubIssueGateway } from './egress-gateway.js';
 import { ITEM_KEYS, REQUEST_METERS, RESPONSE_METERS, countItems, destinationWithinPrefix, meterSide } from './metering.js';
 import { ApprovalCapacityError, ApprovalStore, CIBA_GRANT_TYPE, createExternalCibaClient, type ApprovalRequest } from './ciba.js';
 import { dpopBindingFor, dpopRequestHash, parseDpopAcceptedAlgs, readDpopHeader, verifyDpopProof } from './dpop.js';
@@ -485,6 +486,11 @@ export function createServer(config: ServerConfig) {
     storage: config.vaultStorage,
     path: config.vaultPath,
   });
+  if (config.githubIssueGateway && config.vaultStorage !== 'sqlite') {
+    throw new Error('The GitHub issue gateway requires a SQLite vault');
+  }
+  const githubIssueGateway = config.githubIssueGateway
+    && createGitHubIssueGateway(config.githubIssueGateway, config.redirectBaseUri, vault, MAX_BROKER_RESPONSE_BYTES);
   const tofu = new AgentVault({
     storage: config.tofuStorage,
     path: config.tofuPath,
@@ -4578,6 +4584,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     additionalPermission?: EffectivePermission | null;
     /** The version of the XAA connection held in encrypted storage. */
     credentialHandle?: string;
+    credentialScopes?: string[];
   }): DelegationGrant | null {
     const jkt = dpopBindingFor(input.agentDid);
     if (!jkt) return null;
@@ -4592,6 +4599,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       prf: input.prf,
       ...(input.link ? { link: { ...input.link } } : {}),
       ...(input.service === 'salesforce' && input.instanceUrl ? { instanceOrigin: new URL(input.instanceUrl).origin } : {}),
+      ...(input.service === 'github' && input.capabilities?.some((detail) => detail.operations.includes('github.issues.list'))
+        ? { githubIssueCredentialScopes: input.credentialScopes ?? [] } : {}),
       ...(input.permission ? {
         permissionId: input.permission.id,
         ...(requireSubjectScopedPermissions ? {
@@ -5142,7 +5151,12 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
   }
 
   /** One stored row, and what it covers, as a single read returned it. */
-  type ConnectionSnapshot = { entry: VaultEntry | null; held: string[] };
+  type ScopeConnectionSnapshot = { storedScopes: string[] | null; held: string[] };
+  type ConnectionSnapshot = ScopeConnectionSnapshot & { entry: VaultEntry | null };
+
+  function scopeSnapshot(service: string, storedScopes: string[] | null): ScopeConnectionSnapshot {
+    return { storedScopes, held: storedScopes === null ? [] : withStoredDerivedScopes(service, storedScopes) };
+  }
 
   /**
    * What a stored connection covers, from one metadata read of its row: its
@@ -5162,7 +5176,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
    */
   async function connectionSnapshot(service: string, userId: string): Promise<ConnectionSnapshot> {
     const entry = await vault.getStored({ provider: service, userId });
-    return { entry, held: entry ? withStoredDerivedScopes(service, entry.scopes ?? []) : [] };
+    return { entry, ...scopeSnapshot(service, entry ? (entry.scopes ?? []) : null) };
   }
 
   /**
@@ -5265,7 +5279,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
   async function scopesAllowedNow(
     delegationId: string,
     delegation: BrokeredDelegation,
-    connection?: ConnectionSnapshot,
+    connection?: ScopeConnectionSnapshot,
   ): Promise<string[] | typeof PERMISSION_LINEAGE_INCOMPLETE> {
     const { service } = delegation;
     const record = await vault.getDelegation(delegationId);
@@ -5273,14 +5287,14 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     if (limits === PERMISSION_LINEAGE_INCOMPLETE) return limits;
     if (limits === null) return [];
     if (limits.length === 0) return allowAgentsWithoutPermission ? delegation.scopes : [];
-    const row = connection ?? await connectionSnapshot(service, delegation.userId);
-    const credentialScopes = connection ? (connection.entry?.scopes ?? []) : delegation.credentialScopes;
+    const metadata = connection ?? await connectionSnapshot(service, delegation.userId);
+    const credentialScopes = connection ? (connection.storedScopes ?? []) : delegation.credentialScopes;
     if (!credentialScopes) return [];
     const credentialHeld = withStoredDerivedScopes(service, credentialScopes);
     const credentialAuthority = credentialScopes.length > 0 ? credentialScopes : credentialHeld;
-    if (row.entry && credentialAuthority.some((scope) => !connectionCovers(service, row.held, scope))) return [];
-    const held = [...new Set([...credentialHeld, ...row.held, ...delegation.scopes])];
-    const storedScopes = row.entry?.scopes ?? [];
+    if (metadata.storedScopes !== null && credentialAuthority.some((scope) => !connectionCovers(service, metadata.held, scope))) return [];
+    const held = [...new Set([...credentialHeld, ...metadata.held, ...delegation.scopes])];
+    const storedScopes = metadata.storedScopes ?? [];
     return withoutRedundantDerivedScopes(service, withDerivedScopes(service, delegation.scopes)
       .filter((scope) => !publicRepoOverWiderToken(service, scope, credentialScopes))
       .filter((scope) => !publicRepoOverWiderToken(service, scope, storedScopes))
@@ -5776,8 +5790,9 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
   async function restoreTokenDelegation(
     delegationId: string,
     expiresAtSeconds: number,
-    out: { connection: ConnectionSnapshot | null },
+    out: { connection: ScopeConnectionSnapshot | null },
     allowProviderRefresh: boolean,
+    metadataOnly: boolean,
   ): Promise<BrokeredDelegation | null | 'cumulative_unenforceable' | { revokedBy: string } | RestoreRefusal> {
     const record = await vault.getDelegation(delegationId);
     if (!record?.grant || !record.agentDid) return null;
@@ -5804,19 +5819,26 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       if (limits === null || (limits.length === 0 && !allowAgentsWithoutPermission)) {
         return { refused: 'permission_lapsed', ...refusedFor };
       }
-      const xaaCredential = record.service === XAA_SERVICE ? await xaa?.load(record.userId) : undefined;
-      if (record.service === XAA_SERVICE && xaaCredential?.handle !== grant.credentialHandle) return null;
-      const vaultEntry = xaaCredential ? { entry: xaaCredential.entry } : allowProviderRefresh
-        ? await getVaultEntry(record.service, record.userId)
-        : { entry: await vault.getStored({ provider: record.service, userId: record.userId }) };
-      if ('status' in vaultEntry || !vaultEntry.entry) return null;
-      const { entry } = vaultEntry;
-      if (!allowProviderRefresh && (!getProviderConfig(record.service)
-        || (entry.expiresAt !== undefined && entry.expiresAt.getTime() <= Date.now()))) return null;
-      if (!xaaCredential) accessToken = entry.accessToken;
-      providerLifetime = handleLifetimeSeconds(entry.expiresAt);
-      credentialScopes = entry.scopes ?? [];
-      out.connection = { entry, held: withStoredDerivedScopes(record.service, credentialScopes) };
+      if (metadataOnly) {
+        const metadata = await vault.getStoredMetadata({ provider: record.service, userId: record.userId });
+        if (!metadata || !getProviderConfig(record.service) || !grant.githubIssueCredentialScopes
+          || (metadata.scopes.includes('repo') && !grant.githubIssueCredentialScopes.includes('repo'))) return null;
+        credentialScopes = metadata.scopes;
+      } else {
+        const xaaCredential = record.service === XAA_SERVICE ? await xaa?.load(record.userId) : undefined;
+        if (record.service === XAA_SERVICE && xaaCredential?.handle !== grant.credentialHandle) return null;
+        const vaultEntry = xaaCredential ? { entry: xaaCredential.entry } : allowProviderRefresh
+          ? await getVaultEntry(record.service, record.userId)
+          : { entry: await vault.getStored({ provider: record.service, userId: record.userId }) };
+        if ('status' in vaultEntry || !vaultEntry.entry) return null;
+        const { entry } = vaultEntry;
+        if (!allowProviderRefresh && (!getProviderConfig(record.service)
+          || (entry.expiresAt !== undefined && entry.expiresAt.getTime() <= Date.now()))) return null;
+        if (!xaaCredential) accessToken = entry.accessToken;
+        providerLifetime = handleLifetimeSeconds(entry.expiresAt);
+        credentialScopes = entry.scopes ?? [];
+      }
+      out.connection = scopeSnapshot(record.service, credentialScopes);
     }
     cumulativeLedger.register({
       id: delegationId,
@@ -5915,7 +5937,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       }
       const operation = path === '/exercise' ? resolveOperationExercise(operationExerciseBodies.get(req)) : null;
       if (path === '/exercise' && operation === null) {
-        res.status(400).json({ error: 'invalid_request', message: 'Expected github.issues.get with a repository resource and a positive issue number' });
+        res.status(400).json({ error: 'invalid_request', message: 'Expected a supported GitHub issue operation with a repository resource and valid parameters' });
         return;
       }
       const { url, method } = operation ?? { url: legacyUrl, method: legacyMethod };
@@ -5932,6 +5954,9 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         res.status(400).json({ error: 'GET requests cannot have a body' });
         return;
       }
+      const issuePage = operation?.kind === 'github.issues.list' ? operation : null;
+      const legacyIssuePage = githubIssueGateway?.dispatchEnabled === true && path === '/api/v1/use'
+        && normalizedMethod === 'GET' && isUntypedGitHubIssueList(url);
 
       const checkExerciseProof = (agentDid: string | undefined, service: string, userId: string): boolean => {
         const requestHash = useRequestHashes.get(req) ?? null;
@@ -5969,24 +5994,37 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         return false;
       };
 
-      const cached = getBrokeredDelegation(delegationId);
+      const cached = issuePage || legacyIssuePage ? null : getBrokeredDelegation(delegationId);
       let proofChecked = false;
       if (!cached) {
         const record = await vault.getDelegation(delegationId);
         if (record?.grant && record.agentDid) {
           if (tokenBinding.agentDid !== record.agentDid || tokenBinding.jkt !== record.grant.jkt
-            || (record.service === XAA_SERVICE && tokenBinding.credentialHandle !== record.grant.credentialHandle)) {
+            || ((issuePage || record.service === XAA_SERVICE) && tokenBinding.credentialHandle !== record.grant.credentialHandle)
+            || (issuePage && consentId !== record.grant.consentId)) {
             refuseDelegationToken(res, 'The Delegation Token does not match its delegation');
             return;
           }
           if (!checkExerciseProof(record.agentDid, record.service, record.userId)) return;
           proofChecked = true;
           if (await refusedByConsent()) return;
+          if (issuePage && !githubIssueGateway) {
+            res.status(404).json({ error: 'gateway_not_enrolled' });
+            return;
+          }
+          if (legacyIssuePage) {
+            res.status(403).json({ error: 'typed_exercise_required' });
+            return;
+          }
+          if (issuePage && (record.service !== issuePage.provider || record.grant.link)) {
+            res.status(403).json({ error: 'exercise_not_supported' });
+            return;
+          }
         }
       }
       const consentChecked = proofChecked;
-      const restored: { connection: ConnectionSnapshot | null } = { connection: null };
-      const found = cached ?? await restoreTokenDelegation(delegationId, tokenExpiresAt!, restored, path === '/api/v1/use');
+      const restored: { connection: ScopeConnectionSnapshot | null } = { connection: null };
+      const found = cached ?? await restoreTokenDelegation(delegationId, tokenExpiresAt!, restored, path === '/api/v1/use', issuePage !== null);
       if (found === 'cumulative_unenforceable') {
         res.status(403).json({
           error: CUMULATIVE_CONSTRAINT_UNENFORCEABLE,
@@ -6067,6 +6105,13 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       }
       const allConstraints = delegation.constraints ?? [];
       const cumulative = cumulativeConstraints(allConstraints);
+      if (issuePage && cumulative.length > 0) {
+        // Existing cumulative bounds are shared with ordinary exercises. Until
+        // they use the gateway writer too, this route cannot reserve them.
+        denyCumulative(delegationId, delegation, CUMULATIVE_CONSTRAINT_UNENFORCEABLE, cumulative.map((c) => c.key), url);
+        res.status(403).json({ error: CUMULATIVE_CONSTRAINT_UNENFORCEABLE });
+        return;
+      }
       const perExercise = allConstraints.filter((c) => !cumulative.includes(c));
       const unmetered = [
         ...perExercise.filter((c) => meterSide(c.key) === null),
@@ -6109,6 +6154,12 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       let scopesNow = linkAccess
         ? linkAccess.effective_scopes
         : await scopesAllowedNow(delegationId, delegation, restored.connection ?? undefined);
+      const gatewayConnectionScopes = (scopes: string[], row: ScopeConnectionSnapshot) => scopes.filter((scope) =>
+        connectionCovers(delegation.service, row.held, scope)
+        && !publicRepoOverWiderToken(delegation.service, scope, row.storedScopes ?? []));
+      if (issuePage && restored.connection && scopesNow !== PERMISSION_LINEAGE_INCOMPLETE) {
+        scopesNow = gatewayConnectionScopes(scopesNow, restored.connection);
+      }
       if (scopesNow === PERMISSION_LINEAGE_INCOMPLETE || scopesNow.length === 0) {
         const reissue = scopesNow === PERMISSION_LINEAGE_INCOMPLETE;
         refuseBrokeredCall(delegationId, delegation, url, 'scope_insufficient', {
@@ -6215,8 +6266,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           return classifyOperation
             ? evaluateOperation({ service: delegation.service, method: normalizedMethod, url: upstreamUrl, body }, named).outcome === 'allowed'
             : resolveBrokerUrl(delegation.service, url, named) !== null;
-        },
-      ) : Infinity;
+        }, issuePage?.kind,
+      ) : issuePage ? -Infinity : Infinity;
       const refuseCapability = () => {
         writeAuditEventIfSupported({
           id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
@@ -6273,6 +6324,75 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
           res.status(403).json({ error: 'ceiling_exceeded', message: violation, constraint: c.key });
           return;
         }
+      }
+
+      if (issuePage && githubIssueGateway && consentId !== undefined && tokenExpiresAt !== undefined) {
+        const { credentialHandle, agentDid, jkt } = tokenBinding;
+        const gatewayConsentId = consentId;
+        const tokenDeadline = tokenExpiresAt * 1000;
+        const authorize = async () => {
+          const connection = await vault.getStoredMetadata({ provider: issuePage.provider, userId: delegation.userId });
+          const consent = await vault.getConsent(gatewayConsentId);
+          if (!connection || !consent || consent.subject !== delegation.userId || consent.service !== issuePage.provider) {
+            res.status(403).json({ error: 'gateway_authority_unavailable' });
+            return null;
+          }
+          const snapshot = scopeSnapshot(issuePage.provider, connection.scopes);
+          const allowed = await scopesAllowedNow(delegationId, delegation, snapshot);
+          const agent = await vault.getAgentByDid?.(agentDid);
+          const effective = allowed === PERMISSION_LINEAGE_INCOMPLETE ? [] : gatewayConnectionScopes(allowed, snapshot);
+          if (allowed === PERMISSION_LINEAGE_INCOMPLETE || (agent ? agent.status !== 'active' : agentAtAuthorization)
+            || !guardResult.effectiveScopes.every((scope) => effective.includes(scope))) {
+            res.status(403).json({ error: 'gateway_authority_changed' });
+            return null;
+          }
+          const consentNow = await consentAuthority(gatewayConsentId);
+          const record = await vault.getDelegation(delegationId);
+          if (record?.status === 'revoked') {
+            refuseRevokedDelegation(res, delegationId, record.revokedAncestorId ?? delegationId, delegation);
+            return null;
+          }
+          const deadline = Math.min(tokenDeadline, capabilityExpiry,
+            record?.expiresAt ? Date.parse(record.expiresAt) : tokenDeadline,
+            consentNow.expiresAt ? Date.parse(consentNow.expiresAt) : tokenDeadline);
+          if (consentNow.revocation || !(deadline > Date.now()) || (txn && txnTokenExpired(txn.token.exp, txn.trust))
+            || record?.status !== 'active' || record.userId !== delegation.userId || record.service !== issuePage.provider
+            || record.agentDid !== agentDid || record.grant?.jkt !== jkt || record.grant.credentialHandle !== credentialHandle
+            || record.grant.consentId !== gatewayConsentId || record.grant.link || !record.grant.githubIssueCredentialScopes
+            || (connection.scopes.includes('repo') && !record.grant.githubIssueCredentialScopes.includes('repo'))) {
+            res.status(403).json({ error: 'gateway_authority_changed' });
+            return null;
+          }
+          return { version: connection.version, deadline };
+        };
+        try {
+          const correlationId = crypto.createHash('sha256').update(JSON.stringify([delegation.userId, agentDid, issuePage.admissionId])).digest('hex');
+          const result = await githubIssueGateway.execute({
+            operation: issuePage, perPage: Number(new URL(meteredUrl).searchParams.get('per_page')),
+            subject: delegation.userId, holder: agentDid, delegationId, credentialHandle,
+            consentId: gatewayConsentId, tokenExpiresAt: tokenDeadline, constraints: perExercise, authorize,
+            audit: (stage, policy, status) => vault.writeAuditEvent(withAuditContext({
+              id: `evt_${crypto.randomUUID().replace(/-/g, '')}`, timestamp: new Date(), actor: brokeredActor(delegation),
+              action: 'access', resource: { type: 'connection', id: `${issuePage.provider}/${delegation.userId}` },
+              outcome: stage === 'disclosure_withheld' ? 'denied'
+                : stage === 'outcome_unknown' || (status !== undefined && status >= 400) ? 'error' : 'success',
+              correlationId,
+              metadata: { delegationId, operation: issuePage.kind, policy, stage, ...(status === undefined ? {} : { status }) },
+            })),
+          });
+          if (result && await authorize()) res.set('Cache-Control', 'no-store').json(result);
+        } catch (error) {
+          const code = error instanceof BudgetAdmissionError ? error.code : '';
+          if (code === 'idempotency_conflict') res.status(409).json({ error: 'admission_conflict' });
+          else if (code === 'unknown_request') res.status(404).json({ error: 'admission_not_found' });
+          else if (code === 'budget_exceeded') res.status(403).json({ error: 'gateway_budget_exceeded' });
+          else res.status(503).json({ error: 'gateway_unavailable' });
+        }
+        return;
+      }
+      if (issuePage) {
+        res.status(403).json({ error: 'gateway_authority_unavailable' });
+        return;
       }
 
       let upstreamToken = delegation.accessToken;
@@ -6420,7 +6540,10 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       }
       let upstream: globalThis.Response;
       try {
-        upstream = await fetch(meteredUrl, {
+        const target = githubIssueGateway && !githubIssueGateway.dispatchEnabled && delegation.service === 'github'
+          && normalizedMethod === 'GET' && isUntypedGitHubIssueList(meteredUrl)
+          ? githubIssueGateway.providerDestination(meteredUrl) : meteredUrl;
+        upstream = await fetch(target, {
         method: normalizedMethod,
         redirect: 'manual',
         headers: {
@@ -7008,6 +7131,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
         });
         grant = newDelegationGrant({
           ...(xaaCredential ? { credentialHandle: xaaCredential.handle } : {}),
+          credentialScopes: entry.scopes,
           ...(entry.instanceUrl ? { instanceUrl: entry.instanceUrl } : {}),
           permission: authorizingPermission,
           additionalPermission: didPermission,
@@ -8384,6 +8508,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       })).id;
       const grantState = newDelegationGrant({
         ...(entry.instanceUrl ? { instanceUrl: entry.instanceUrl } : {}),
+        credentialScopes: parentGrant?.githubIssueCredentialScopes ?? entry.scopes,
         permission,
         agentDid,
         service,
@@ -8863,6 +8988,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     const consentId = `consent_${crypto.randomBytes(16).toString('hex')}`;
     const grant = newDelegationGrant({
       ...(vaultEntry.entry.instanceUrl ? { instanceUrl: vaultEntry.entry.instanceUrl } : {}),
+      credentialScopes: vaultEntry.entry.scopes,
       permission,
       agentDid: request.agentDid,
       service: request.service,
@@ -9398,5 +9524,6 @@ ${request.bindingMessage ? `<p>Code shown by the agent: <strong>${escapeHtml(req
   return {
     app, vault, tofu, link: linkService, ...(xaa ? { xaa: xaa.application } : {}),
     purgeExpiredConsents, flushAuditAggregates: () => refusals.flush(),
+    ...(githubIssueGateway ? { closeGitHubIssueGateway: githubIssueGateway.close } : {}),
   };
 }

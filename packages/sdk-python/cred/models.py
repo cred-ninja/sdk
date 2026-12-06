@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Literal, Optional, TypedDict
 
 
 @dataclass
@@ -47,6 +47,22 @@ class BrokeredUseResult:
     body: object
     truncated: bool = False
     truncated_at: Optional[int] = None
+
+
+class GitHubIssue(TypedDict):
+    number: int
+    state: Literal["open", "closed"]
+
+
+@dataclass
+class GitHubIssuePageResult:
+    """An admission's durable state and any issues returned by its first dispatch."""
+
+    admission_id: str
+    state: Literal["reserved", "unresolved", "finalized", "cancelled"]
+    provider_status: Optional[int] = None
+    issues: Optional[list[GitHubIssue]] = None
+    withheld: bool = False
 
 
 @dataclass

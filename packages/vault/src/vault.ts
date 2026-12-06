@@ -400,6 +400,21 @@ export class CredVault {
     };
   }
 
+  /** Read connection authority without decrypting or refreshing either credential. */
+  async getStoredMetadata(input: Pick<GetInput, 'provider' | 'userId'>, access?: LinkVaultAccess) {
+    this.assertUserIdAllowed('getStoredMetadata', input.userId, access);
+    await this.ensureInit();
+    const row = this.backend.getForRefresh
+      ? await this.backend.getForRefresh(input.provider, input.userId)
+      : await this.backend.get(input.provider, input.userId);
+    if (!row) return null;
+    const scopes: unknown = row.scopes ? JSON.parse(row.scopes) : [];
+    if (!Array.isArray(scopes) || !scopes.every((scope): scope is string => typeof scope === 'string')) {
+      throw new Error('Invalid stored connection scopes');
+    }
+    return { scopes, version: row.accessTokenIv };
+  }
+
   /**
    * Delete credentials for a provider + user.
    * Idempotent — safe to call even if no entry exists.

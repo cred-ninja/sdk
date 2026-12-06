@@ -16,6 +16,8 @@ import {
   DelegationHandleResult,
   BrokeredUseParams,
   BrokeredUseResult,
+  GitHubIssuePageParams,
+  GitHubIssuePageResult,
   SubDelegateParams,
   SubDelegationResult,
   SubDelegationHandleResult,
@@ -687,6 +689,30 @@ export class Cred {
   }
 
   async use(params: BrokeredUseParams): Promise<BrokeredUseResult> {
+    return this.brokerRequest('/api/v1/use', params, () => ({
+      url: params.url,
+      method: params.method,
+      ...(params.body !== undefined ? { body: params.body } : {}),
+      ...(params.extraHeaders ? { extra_headers: params.extraHeaders } : {}),
+    }));
+  }
+
+  /** Exercise or look up one page in a deployment enrolled for GitHub issue listing. */
+  async listGitHubIssues(params: GitHubIssuePageParams): Promise<GitHubIssuePageResult> {
+    return this.brokerRequest('/exercise', params, () => ({
+      operation: 'github.issues.list',
+      resource: { owner: params.owner, repo: params.repo },
+      parameters: { page: params.page, per_page: params.perPage },
+      admission_id: params.admissionId,
+      ...(params.lookup ? { lookup: true } : {}),
+    }));
+  }
+
+  private async brokerRequest<T>(
+    path: '/api/v1/use' | '/exercise',
+    { token, agentIdentity }: Pick<BrokeredUseParams, 'token' | 'agentIdentity'>,
+    buildBody: () => Record<string, unknown>,
+  ): Promise<T> {
     if (this.isLocal) {
       throw new CredError(
         'use() is only supported with a Cred server broker. Local mode delegates raw tokens in-process.',
@@ -695,19 +721,12 @@ export class Cred {
       );
     }
 
-    const { token, agentIdentity } = params;
     if (!token || !agentIdentity) {
       throw new CredError('use() needs the Delegation Token and the identity of the agent it was issued to', 'invalid_config', 0);
     }
-    const requestBody = JSON.parse(JSON.stringify({
-      url: params.url,
-      method: params.method,
-      ...(params.body !== undefined ? { body: params.body } : {}),
-      ...(params.extraHeaders ? { extra_headers: params.extraHeaders } : {}),
-    })) as Record<string, unknown>;
-    const path = '/api/v1/use';
     const url = `${this.baseUrl}${path}`;
-    const payload = JSON.stringify(requestBody);
+    const payload = JSON.stringify(buildBody());
+    const requestBody: unknown = JSON.parse(payload);
     const send = async (nonce?: string): Promise<Response> => fetch(url, {
       method: 'POST',
       headers: await this.requestHeaders(path, 'POST', {
@@ -715,14 +734,14 @@ export class Cred {
         DPoP: createDpopProof(agentIdentity, 'POST', url, token, requestBody, nonce),
       }, payload),
       body: payload,
-      ...(nonce !== undefined ? { redirect: 'manual' } : {}),
+      ...(path === '/exercise' || nonce !== undefined ? { redirect: 'manual' } : {}),
     });
     const response = await send();
     const nonce = dpopChallengeNonce(response);
-    if (nonce === null) return this.handleResponse<BrokeredUseResult>(response);
+    if (nonce === null) return this.handleResponse<T>(response);
     this.assertSelectedProtocolVersion(response);
     await response.body?.cancel();
-    return this.handleResponse<BrokeredUseResult>(await send(nonce));
+    return this.handleResponse<T>(await send(nonce));
   }
 
   private validateConstraints(value: unknown) {

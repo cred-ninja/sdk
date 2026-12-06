@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { XaaClient, XaaClientError, type XaaClientOptions } from '@credninja/oauth';
 import type { AuditEvent, CredVault } from '@credninja/vault';
+import { readBoundedBrokerResponse } from './broker-response.js';
 
 export const XAA_SERVICE = 'xaa';
 
@@ -20,44 +21,8 @@ const loopback = (url: URL) => url.protocol === 'https:'
 const bearerToken = /^[A-Za-z0-9._~+\/-]+=*$/;
 const digest = (values: readonly string[]) => createHash('sha256').update(JSON.stringify(values)).digest('hex');
 
-export async function readXaaBrokerResponse(response: Response, bearer: string, maxBytes: number) {
-  const { status, ok } = response;
-  const contentType = status === 204 ? '' : 'application/json';
-  let body: unknown = '';
-  let responseBytes = 0;
-  if (contentType) {
-    const mediaType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
-    if (mediaType !== contentType) {
-      void response.body?.cancel().catch(() => undefined);
-      return null;
-    }
-    const reader = response.body?.getReader();
-    if (!reader) return null;
-    try {
-      const chunks: Uint8Array[] = [];
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        responseBytes += value.byteLength;
-        if (responseBytes > maxBytes) return null;
-        chunks.push(value);
-      }
-      const raw = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, responseBytes));
-      if (raw.includes(bearer)) return null;
-      body = JSON.parse(raw);
-    } catch {
-      return null;
-    } finally {
-      void reader.cancel().catch(() => undefined);
-    }
-  }
-  const payload = { status, ok, contentType, body };
-  try {
-    // Check the exact object to be returned, after JSON escape sequences have resolved.
-    return JSON.stringify(payload).includes(bearer) ? null : { payload, responseBytes };
-  } catch {
-    return null;
-  }
+export function readXaaBrokerResponse(response: Response, bearer: string, maxBytes: number) {
+  return readBoundedBrokerResponse(response, [bearer], maxBytes);
 }
 
 export function createXaaConnection(

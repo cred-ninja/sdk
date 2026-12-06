@@ -18,7 +18,7 @@ from .identity import (
 )
 from .jcs import CanonicalJsonError, canonical_json
 from .wimse import WIMSE_SIGNATURE_TAG, create_wimse_http_signer
-from .models import BrokeredUseResult, Connection, DelegationHandleResult, DelegationResult
+from .models import BrokeredUseResult, Connection, DelegationHandleResult, DelegationResult, GitHubIssuePageResult
 
 __all__ = [
     "Cred",
@@ -37,6 +37,7 @@ __all__ = [
     "verify_delegation_receipt",
     "CRED_PUBLIC_KEY_HEX",
     "BrokeredUseResult",
+    "GitHubIssuePageResult",
     "DelegationHandleResult",
     "DelegationResult",
     "Connection",

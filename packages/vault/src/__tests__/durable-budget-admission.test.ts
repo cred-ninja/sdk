@@ -598,6 +598,32 @@ describe('durable budget admission', () => {
     finally { db.close(); }
   });
 
+  it('reclaims expired unclaimed capacity after restart and retains charged dispatches', () => {
+    let now = 1000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const path = pathForStore();
+    const initial = open(path, 'new');
+    initial.registerConnection(connection);
+    initial.registerGrant(grant);
+    initial.registerToken({ ...token, expiresAt: 2000, constraints: [] });
+    initial.reserve(auth, 'old-claimed', operation());
+    expect(initial.claim(auth, 'old-claimed', operation(), 'worker').request.state).toBe('dispatch_claimed');
+    initial.reserve(auth, 'old-reserved', operation());
+    initial.close();
+
+    const reopened = open(path);
+    const replacement = { ...auth, tokenId: 'replacement' };
+    reopened.registerToken({ ...token, ...replacement, constraints: [] });
+    expect(() => reopened.reserve(replacement, 'new-reservation', operation())).toThrow(/budget_exceeded/);
+    now = 2000;
+    expect(reopened.reserve(replacement, 'new-reservation', operation()).state).toBe('reserved');
+    expect(reopened.claim(auth, 'old-reserved', operation(), 'worker').request.state).toBe('cancelled');
+    expect(reopened.claim(auth, 'old-claimed', operation(), 'worker').request.state).toBe('dispatch_claimed');
+    expect(reopened.accounts(replacement)).toEqual([
+      { owner: grant.grantId, type: 'grant', bound: 2, reserved: 1, charged: 1 },
+    ]);
+  });
+
   it.each(['finalize', 'markIndeterminate'] as const)('R2 rejects accessor-fence target switching in %s without changing either request', async action => {
     const path = pathForStore(); const store = open(path, 'new'); register(store);
     store.reserve(auth, 'fence-a', operation());
