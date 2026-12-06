@@ -293,10 +293,13 @@ export class DurableBudgetStore {
     return this.transaction(() => {
       const old = this.request(requestKey);
       if (old) { this.sameRequest(old, fingerprint, context); return view(old); }
-      const accounts = this.authority(context);
-      for (const account of accounts) {
-        if (account.reserved >= account.bound - account.charged) throw new BudgetAdmissionError('budget_exceeded');
+      let accounts = this.authority(context);
+      const atCapacity = (account: AccountRow) => account.reserved >= account.bound - account.charged;
+      if (accounts.some(account => account.reserved > 0 && atCapacity(account))) {
+        this.reclaimInactiveReservations(context);
+        accounts = this.authority(context);
       }
+      if (accounts.some(atCapacity)) throw new BudgetAdmissionError('budget_exceeded');
       this.db.prepare('INSERT INTO admission_requests (issuer,request_key,context,fingerprint,state) VALUES (?,?,?,?,?)')
         .run(this.issuer, requestKey, JSON.stringify(context), fingerprint, 'reserved');
       for (const account of accounts) {
@@ -430,6 +433,26 @@ export class DurableBudgetStore {
       this.sameRequest(row, fingerprint, context);
       return row.state === 'reserved' ? this.cancelReserved(context, row, 'cancelled_by_host') : view(row);
     });
+  }
+
+  private reclaimInactiveReservations(context: BudgetAuthenticatedContext): void {
+    // Reserve and claim take the same write lock, so this cannot release a charged dispatch.
+    const keys = this.db.prepare(`
+      SELECT DISTINCT r.request_key
+      FROM admission_request_accounts AS a
+      JOIN admission_requests AS r ON r.issuer=a.issuer AND r.request_key=a.request_key
+      WHERE a.issuer=? AND a.tenant=? AND a.grant_id=? AND r.state='reserved'
+    `).all(context.issuer, context.tenant, context.grantId) as Array<{ request_key: string }>;
+    for (const { request_key } of keys) {
+      const row = this.request(request_key)!;
+      const previous = contextOf(JSON.parse(row.context));
+      try {
+        this.authority(previous);
+      } catch (error) {
+        if (!(error instanceof BudgetAdmissionError) || !['revoked', 'expired', 'authority_mismatch'].includes(error.code)) throw error;
+        this.cancelReserved(previous, row, error.code);
+      }
+    }
   }
 
   private checkReservation(row: RequestRow, accounts: AccountRow[]): void {
