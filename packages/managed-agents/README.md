@@ -2,6 +2,8 @@
 
 `@credninja/managed-agents` is a private workspace for syncing short-lived MCP OAuth credentials or Cred proxy bearers into an existing Claude Managed Agents vault. It uses the Claude Managed Agents `managed-agents-2026-04-01` beta through the pinned Anthropic TypeScript SDK 1.17.0.
 
+See the [runnable hybrid example](../../examples/managed-agents-hybrid/README.md) for the three local HTTP flows and the [deployment assumptions](../../examples/managed-agents-hybrid/README.md#live-deployment-assumptions).
+
 ## Configure Cred
 
 Supply a Cred-controlled issuer for each target and pass the deployment's Guard to `syncToAnthropicVault`. The target names a provider, its exact canonical HTTPS MCP server URL, its approved concrete scopes, and a maximum lifetime of up to 300 seconds.
