@@ -8,6 +8,7 @@ import {
   capabilitiesSubsumed,
   matchingCapabilityDeadline,
   validateCapabilities,
+  type GatewayOperation,
 } from '../capabilities.js';
 import type { CredDelegationDetail } from '@credninja/attenuation';
 
@@ -28,12 +29,13 @@ it('evaluates capability deadlines independently for each operation and resource
   expect(capabilitiesAllow(details, 'google', 'GET', 'https://www.googleapis.com/drive/v3/files/live', noScopes)).toBe(true);
 });
 
-const CASES: Record<string, { method: string; allow: string; deny: [string, string] }> = {
+const CASES: Record<string, { method: string; allow: string; deny: [string, string]; gateway?: GatewayOperation['kind'] }> = {
   'github.user.get': { method: 'GET', allow: 'https://api.github.com/user', deny: ['GET', 'https://api.github.com/user/emails'] },
   'github.repos.get': { method: 'GET', allow: 'https://api.github.com/repos/acme/app', deny: ['DELETE', 'https://api.github.com/repos/acme/app'] },
   'github.contents.get': { method: 'GET', allow: 'https://api.github.com/repos/acme/app/contents/src/index.ts', deny: ['PUT', 'https://api.github.com/repos/acme/app/contents/src/index.ts'] },
   'github.issues.list': { method: 'GET', allow: 'https://api.github.com/repos/acme/app/issues', deny: ['POST', 'https://api.github.com/repos/acme/app/issues'] },
   'github.issues.get': { method: 'GET', allow: 'https://api.github.com/repos/acme/app/issues/7', deny: ['PATCH', 'https://api.github.com/repos/acme/app/issues/7'] },
+  'notion.bot.get': { method: 'GET', allow: 'https://api.notion.com/v1/users/me', deny: ['GET', 'https://api.notion.com/v1/users'], gateway: 'notion.bot.get' },
   'github.issues.create': { method: 'POST', allow: 'https://api.github.com/repos/acme/app/issues', deny: ['POST', 'https://api.github.com/repos/acme/app/issues/7/lock'] },
   'github.issues.comment': { method: 'POST', allow: 'https://api.github.com/repos/acme/app/issues/7/comments', deny: ['DELETE', 'https://api.github.com/repos/acme/app/issues/7/comments'] },
   'github.pulls.list': { method: 'GET', allow: 'https://api.github.com/repos/acme/app/pulls', deny: ['GET', 'https://api.github.com/repos/acme/app/pulls/7/merge'] },
@@ -53,9 +55,9 @@ describe('operation catalogue', () => {
     it(`${op.name} allows exactly its method and template`, () => {
       const c = CASES[op.name]!;
       const details = [{ type: 'cred_delegation' as const, provider: op.provider, operations: [op.name] }];
-      expect(capabilitiesAllow(details, op.provider, c.method, c.allow, noScopes)).toBe(true);
-      expect(capabilitiesAllow(details, op.provider, c.deny[0], c.deny[1], noScopes)).toBe(false);
-      expect(capabilitiesAllow(details, op.provider === 'github' ? 'google' : 'github', c.method, c.allow, noScopes)).toBe(false);
+      expect(capabilitiesAllow(details, op.provider, c.method, c.allow, noScopes, c.gateway)).toBe(true);
+      expect(capabilitiesAllow(details, op.provider, c.deny[0], c.deny[1], noScopes, c.gateway)).toBe(false);
+      expect(capabilitiesAllow(details, op.provider === 'github' ? 'google' : 'github', c.method, c.allow, noScopes, c.gateway)).toBe(false);
     });
   }
 });

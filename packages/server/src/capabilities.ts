@@ -37,6 +37,8 @@ export interface CatalogueOperation {
   resource?: ResourceKind;
   /** A listing's page-size query parameter and the provider's maximum for it. */
   page?: { param: string; max: number };
+  /** This capability can only be exercised through its typed gateway. */
+  gatewayOnly?: true;
 }
 
 const REPO: ResourceKind = { kind: 'repo', params: ['owner', 'repo'] };
@@ -47,6 +49,8 @@ const DRIVE_READ = ['drive.readonly', 'drive', 'drive.file', 'drive.metadata.rea
 const DRIVE_WRITE = ['drive', 'drive.file'];
 
 export const GITHUB_ORIGIN = 'https://api.github.com';
+export const NOTION_ORIGIN = 'https://api.notion.com';
+export const NOTION_BOT_PATH = '/v1/users/me';
 const GH = GITHUB_ORIGIN;
 const DRIVE = 'https://www.googleapis.com/drive/v3';
 
@@ -69,12 +73,18 @@ const GITHUB_ISSUE_LIST = {
   page: { param: 'per_page', max: 100 },
 } satisfies CatalogueOperation;
 
+const NOTION_BOT_GET = {
+  name: 'notion.bot.get' as const, provider: 'notion' as const, method: 'GET', url: `${NOTION_ORIGIN}${NOTION_BOT_PATH}`,
+  scopes: ['notion.read', 'read_content', 'content'], gatewayOnly: true,
+} satisfies CatalogueOperation;
+
 export const OPERATION_CATALOGUE: readonly CatalogueOperation[] = [
   { name: 'github.user.get', provider: 'github', method: 'GET', url: `${GH}/user`, scopes: ['read:user', 'user'] },
   { name: 'github.repos.get', provider: 'github', method: 'GET', url: `${GH}/repos/{owner}/{repo}`, scopes: GITHUB_REPO_READ_SCOPES, resource: REPO },
   { name: 'github.contents.get', provider: 'github', method: 'GET', url: `${GH}/repos/{owner}/{repo}/contents/{path+}`, scopes: GITHUB_REPO_READ_SCOPES, resource: REPO },
   GITHUB_ISSUE_LIST,
   GITHUB_ISSUE_GET,
+  NOTION_BOT_GET,
   { name: 'github.issues.create', provider: 'github', method: 'POST', url: `${GH}/repos/{owner}/{repo}/issues`, scopes: GITHUB_REPO_SCOPES, resource: REPO },
   { name: 'github.issues.comment', provider: 'github', method: 'POST', url: `${GH}/repos/{owner}/{repo}/issues/{number}/comments`, scopes: GITHUB_REPO_SCOPES, resource: REPO },
   { name: 'github.pulls.list', provider: 'github', method: 'GET', url: `${GH}/repos/{owner}/{repo}/pulls`, scopes: GITHUB_REPO_READ_SCOPES, resource: REPO, page: { param: 'per_page', max: 100 } },
@@ -96,10 +106,18 @@ function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 type GitHubIssueGet = { kind: 'github.issues.get'; provider: 'github'; method: 'GET'; url: string };
-export type GitHubIssuePage = {
+type GatewayAdmission = { admissionId: string; lookup: boolean };
+export type GitHubIssuePage = GatewayAdmission & {
   kind: 'github.issues.list'; provider: 'github'; method: 'GET'; url: string;
-  owner: string; repo: string; page: number; perPage: number; admissionId: string; lookup: boolean;
+  owner: string; repo: string; page: number; perPage: number;
 };
+type NotionBotGet = GatewayAdmission & { kind: typeof NOTION_BOT_GET.name; provider: 'notion'; method: 'GET'; url: string };
+export type GatewayOperation = GitHubIssuePage | NotionBotGet;
+
+function parseGatewayAdmission(admissionId: unknown, lookup: unknown): GatewayAdmission | null {
+  return typeof admissionId === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(admissionId) && typeof lookup === 'boolean'
+    ? { admissionId, lookup } : null;
+}
 
 export function githubIssuePageUrl(page: Pick<GitHubIssuePage, 'owner' | 'repo' | 'page' | 'perPage'>): string {
   const url = GITHUB_ISSUE_LIST.url.replace('{owner}', page.owner).replace('{repo}', page.repo);
@@ -116,22 +134,28 @@ export function isUntypedGitHubIssueList(url: string): boolean {
 }
 
 /** Resolve typed exercises using the same templates as capability matching. */
-export function resolveOperationExercise(input: unknown): GitHubIssueGet | GitHubIssuePage | null {
+export function resolveOperationExercise(input: unknown): GitHubIssueGet | GatewayOperation | null {
   if (!isObject(input)) return null;
   const { operation, resource, parameters } = input;
+  if (operation === NOTION_BOT_GET.name) {
+    const { admission_id: admissionId, lookup = false, ...fields } = input;
+    const admission = parseGatewayAdmission(admissionId, lookup);
+    if (!admission || Object.keys(fields).length !== 1) return null;
+    return { kind: operation, provider: NOTION_BOT_GET.provider, method: NOTION_BOT_GET.method, url: NOTION_BOT_GET.url, ...admission };
+  }
   if (!isObject(resource) || !isObject(parameters) || Object.keys(resource).length !== 2) return null;
   const { owner, repo } = resource;
   if (typeof owner !== 'string' || !/^[A-Za-z0-9-]{1,39}$/.test(owner)
     || typeof repo !== 'string' || !/^[A-Za-z0-9._-]{1,100}$/.test(repo) || repo === '.' || repo === '..') return null;
   if (operation === GITHUB_ISSUE_LIST.name) {
     const { admission_id: admissionId, lookup = false, ...fields } = input;
+    const admission = parseGatewayAdmission(admissionId, lookup);
     const { page, per_page: perPage } = parameters;
     if (Object.keys(fields).length !== 3 || Object.keys(parameters).length !== 2
-      || typeof admissionId !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(admissionId)
-      || typeof lookup !== 'boolean' || typeof page !== 'number' || !Number.isSafeInteger(page) || page < 1
+      || !admission || typeof page !== 'number' || !Number.isSafeInteger(page) || page < 1
       || typeof perPage !== 'number' || !Number.isSafeInteger(perPage) || perPage < 1 || perPage > GITHUB_ISSUE_LIST.page.max) return null;
     const normalized = { owner: owner.toLowerCase(), repo: repo.toLowerCase(), page, perPage };
-    return { kind: 'github.issues.list', provider: 'github', method: 'GET', ...normalized, admissionId, lookup, url: githubIssuePageUrl(normalized) };
+    return { kind: 'github.issues.list', provider: 'github', method: 'GET', ...normalized, ...admission, url: githubIssuePageUrl(normalized) };
   }
 
   const { number } = parameters;
@@ -270,7 +294,7 @@ export function matchingCapabilityDeadline(
   method: string,
   upstreamUrl: string,
   scopeAllows: (scopes: string[]) => boolean,
-  requiredRepositoryOperation?: GitHubIssuePage['kind'],
+  gatewayOperation?: GatewayOperation['kind'],
 ): number {
   let url: URL;
   try {
@@ -280,18 +304,18 @@ export function matchingCapabilityDeadline(
   }
   let deadline = -Infinity;
   for (const detail of details) {
-    if (detail.provider !== provider || (requiredRepositoryOperation && !detail.resources?.length)) continue;
+    if (detail.provider !== provider || (gatewayOperation === GITHUB_ISSUE_LIST.name && !detail.resources?.length)) continue;
     const expiry = capabilityDeadline(detail);
     if (expiry <= deadline) continue;
     const scopeOps = detail.operations.filter((op) => !catalogueOperation(op));
-    if (!requiredRepositoryOperation && scopeOps.length > 0 && !detail.resources && scopeAllows(scopeOps)) {
+    if (!gatewayOperation && scopeOps.length > 0 && !detail.resources && scopeAllows(scopeOps)) {
       deadline = expiry;
       continue;
     }
     for (const name of detail.operations) {
-      if (requiredRepositoryOperation && name !== requiredRepositoryOperation) continue;
+      if (gatewayOperation && name !== gatewayOperation) continue;
       const op = catalogueOperation(name);
-      if (!op || op.method !== method) continue;
+      if (!op || op.method !== method || (op.gatewayOnly && name !== gatewayOperation)) continue;
       const bound = matchTemplate(op.url, url);
       if (!bound) continue;
       if (!detail.resources || detail.resources.some((resource) => {
