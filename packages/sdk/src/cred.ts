@@ -18,6 +18,8 @@ import {
   BrokeredUseResult,
   GitHubIssuePageParams,
   GitHubIssuePageResult,
+  NotionBotParams,
+  NotionBotResult,
   SubDelegateParams,
   SubDelegationResult,
   SubDelegationHandleResult,
@@ -708,6 +710,22 @@ export class Cred {
     }));
   }
 
+  /** Exercise or look up the enrolled Notion bot operation with a Delegation Token and its DPoP key. */
+  static async getNotionBot({ baseUrl, token, agentIdentity, admissionId, lookup }: NotionBotParams): Promise<NotionBotResult> {
+    return Cred.sendBrokerRequest({
+      baseUrl: Cred.validateBaseUrl(baseUrl),
+      path: '/exercise',
+      token,
+      agentIdentity,
+      buildBody: () => ({
+        operation: 'notion.bot.get',
+        admission_id: admissionId,
+        ...(lookup ? { lookup: true } : {}),
+      }),
+      requestHeaders: (proofHeaders) => ({ ...Cred.headers(), ...proofHeaders }),
+    });
+  }
+
   private async brokerRequest<T>(
     path: '/api/v1/use' | '/exercise',
     { token, agentIdentity }: Pick<BrokeredUseParams, 'token' | 'agentIdentity'>,
@@ -720,16 +738,33 @@ export class Cred {
         0,
       );
     }
+    return Cred.sendBrokerRequest({
+      baseUrl: this.baseUrl,
+      path,
+      token,
+      agentIdentity,
+      buildBody,
+      requestHeaders: (proofHeaders, payload) => this.requestHeaders(path, 'POST', proofHeaders, payload),
+    });
+  }
 
+  private static async sendBrokerRequest<T>({
+    baseUrl, path, token, agentIdentity, buildBody, requestHeaders,
+  }: Pick<BrokeredUseParams, 'token' | 'agentIdentity'> & {
+    baseUrl: string | undefined;
+    path: '/api/v1/use' | '/exercise';
+    buildBody: () => Record<string, unknown>;
+    requestHeaders: (proofHeaders: Record<string, string>, payload: string) => Record<string, string> | Promise<Record<string, string>>;
+  }): Promise<T> {
     if (!token || !agentIdentity) {
       throw new CredError('use() needs the Delegation Token and the identity of the agent it was issued to', 'invalid_config', 0);
     }
-    const url = `${this.baseUrl}${path}`;
+    const url = `${baseUrl}${path}`;
     const payload = JSON.stringify(buildBody());
     const requestBody: unknown = JSON.parse(payload);
     const send = async (nonce?: string): Promise<Response> => fetch(url, {
       method: 'POST',
-      headers: await this.requestHeaders(path, 'POST', {
+      headers: await requestHeaders({
         Authorization: `DPoP ${token}`,
         DPoP: createDpopProof(agentIdentity, 'POST', url, token, requestBody, nonce),
       }, payload),
@@ -738,10 +773,10 @@ export class Cred {
     });
     const response = await send();
     const nonce = dpopChallengeNonce(response);
-    if (nonce === null) return this.handleResponse<T>(response);
-    this.assertSelectedProtocolVersion(response);
+    if (nonce === null) return Cred.handleResponse<T>(response);
+    Cred.assertSelectedProtocolVersion(response);
     await response.body?.cancel();
-    return this.handleResponse<T>(await send(nonce));
+    return Cred.handleResponse<T>(await send(nonce));
   }
 
   private validateConstraints(value: unknown) {
@@ -2132,9 +2167,9 @@ export class Cred {
     await this.delete(`/admin/permissions/${encodeURIComponent(id)}`);
   }
 
-  private headers(): Record<string, string> {
+  private static headers(agentToken?: string): Record<string, string> {
     return {
-      ...(this.agentToken ? { 'Authorization': `Bearer ${this.agentToken}` } : {}),
+      ...(agentToken ? { 'Authorization': `Bearer ${agentToken}` } : {}),
       'Content-Type': 'application/json',
       'Accept': 'application/json',
       [CRED_PROTOCOL_VERSION_HEADER]: CRED_PROTOCOL_VERSION,
@@ -2145,7 +2180,7 @@ export class Cred {
     const identity = this.authenticateRequest
       ? await this.authenticateRequest({ method, url: `${this.baseUrl}${path.split('?')[0]}` })
       : {};
-    const headers = { ...this.headers(), ...identity, ...(extra ?? {}) };
+    const headers = { ...Cred.headers(this.agentToken), ...identity, ...(extra ?? {}) };
     if (this.signRequest) {
       return { ...headers, ...(await this.signRequest({ method, url: `${this.baseUrl}${path}`, headers, ...(body !== undefined ? { body } : {}) })) };
     }
@@ -2164,7 +2199,7 @@ export class Cred {
       headers: await this.requestHeaders(path, 'POST', extraHeaders, payload),
       body: payload,
     });
-    return this.handleResponse<T>(res);
+    return Cred.handleResponse<T>(res);
   }
 
   private async get<T>(path: string): Promise<T> {
@@ -2172,7 +2207,7 @@ export class Cred {
       method: 'GET',
       headers: await this.requestHeaders(path, 'GET'),
     });
-    return this.handleResponse<T>(res);
+    return Cred.handleResponse<T>(res);
   }
 
   private async patch<T>(path: string, body: unknown): Promise<T> {
@@ -2182,7 +2217,7 @@ export class Cred {
       headers: await this.requestHeaders(path, 'PATCH', undefined, payload),
       body: payload,
     });
-    return this.handleResponse<T>(res);
+    return Cred.handleResponse<T>(res);
   }
 
   private mapWebBotAuthIdentity(data: WebBotAuthIdentityWire): WebBotAuthIdentity {
@@ -2217,11 +2252,11 @@ export class Cred {
       headers: await this.requestHeaders(path, 'DELETE'),
     });
     if (res.status === 204) return;
-    await this.handleResponse(res);
+    await Cred.handleResponse(res);
   }
 
-  private async handleResponse<T>(res: Response): Promise<T> {
-    this.assertSelectedProtocolVersion(res);
+  private static async handleResponse<T>(res: Response): Promise<T> {
+    Cred.assertSelectedProtocolVersion(res);
 
     if (res.ok) {
       return res.json() as Promise<T>;
@@ -2258,7 +2293,7 @@ export class Cred {
     throw new CredError(message, String(body.error ?? 'unknown'), res.status);
   }
 
-  private assertSelectedProtocolVersion(res: Response): void {
+  private static assertSelectedProtocolVersion(res: Response): void {
     const selectedVersion = res.headers?.get?.(CRED_PROTOCOL_VERSION_HEADER);
     if (!selectedVersion || isCredProtocolVersionSupported(selectedVersion)) {
       return;
