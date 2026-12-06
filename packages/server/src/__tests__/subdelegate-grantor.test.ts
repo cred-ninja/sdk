@@ -236,18 +236,31 @@ describe("the delegating agent's own Permission bounds a sub-delegation", () => 
 
   it('leaves a registered grantor that holds no Permission row working as before', async () => {
     const s = await setup({ child: PERMISSIVE });
+    const delegationId = `del_ghost_${crypto.randomUUID()}`;
     const receipt = signReceipt({
       sub: s.ghost.agent.did,
       service: 'google',
       scopes: SCOPES,
       userId: 'alice',
       appClientId: 'local',
-      delegationId: `del_ghost_${crypto.randomUUID()}`,
+      delegationId,
       chainDepth: 0,
     });
-    const res = await hop(s.app, receipt, s.ghost.agent, s.child.agent);
-    expect(res.status, JSON.stringify(res.body)).toBe(200);
-    expect(res.body.chain_depth).toBe(1);
+    const warn = vi.spyOn(console, 'warn');
+    const direct = await hop(s.app, receipt, s.ghost.agent, s.child.agent).expect(200);
+    expect(direct.body.chain_depth).toBe(1);
+    const exchange = await request(s.app).post('/api/v1/subdelegate').set('Authorization', `Bearer ${BEARER}`).send({
+      parent_receipt: receipt, actor_token: actorTokenFor(s.ghost.agent, '/api/v1/subdelegate', BASE),
+      agent_did: s.child.agent.did, service: 'google', user_id: 'alice', scopes: SCOPES, exchange: 'grant',
+    }).expect(200);
+    expect(exchange.body.delegation_grant).toBeTypeOf('string');
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/DEPRECATED.*recipient Permission/), { grantor: s.ghost.agent.did, service: 'google' });
+    const fallbacks = s.vault.queryAuditEvents({ actorId: s.ghost.agent.did, action: 'delegate', outcome: 'pending' });
+    expect(fallbacks).toHaveLength(2);
+    for (const event of fallbacks) {
+      expect(event.metadata).toMatchObject({ enforcementOptOuts: ['grantor_permission_fallback'], parentDelegationId: delegationId });
+    }
   });
 });
 

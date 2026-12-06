@@ -7973,13 +7973,32 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       const parentPermission = parent.sub.startsWith('did:')
         ? await permissionForDidAgent(parent.sub, await vault.getAgentByDid?.(parent.sub) ?? null, service, userId)
         : null;
+      if (requireSubjectScopedPermissions && !parentPermission) {
+        writeAuditEventIfSupported({
+          id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
+          timestamp: new Date(),
+          actor: { type: 'agent', id: parent.sub },
+          action: 'deny',
+          resource: { type: 'token', id: `${service}/${userId}` },
+          outcome: 'denied',
+          scopesRequested: requestedScopes ?? parent.scopes,
+          errorMessage: 'grantor_permission_missing',
+          correlationId,
+          metadata: { parentDelegationId: parent.delegationId },
+        });
+        res.status(403).json({
+          error: 'delegation_not_allowed',
+          message: 'The delegating agent holds no Permission for this service and subject',
+        });
+        return;
+      }
       const scopedParentLimits = requireSubjectScopedPermissions && (!parentRecord || parentRecord.agentDid === parent.sub)
         ? await scopedDelegationLimits(parentRecord, service, userId) : null;
       if (scopedParentLimits === PERMISSION_LINEAGE_INCOMPLETE) {
         res.status(403).json({ error: 'permission_required', message: PERMISSION_LINEAGE_REISSUE_MESSAGE });
         return;
       }
-      if (requireSubjectScopedPermissions && (!parentPermission || scopedParentLimits === null)) {
+      if (requireSubjectScopedPermissions && scopedParentLimits === null) {
         res.status(403).json({ error: 'permission_required', message: 'The parent needs an active subject-scoped delegation. Ask for a new parent delegation.' });
         return;
       }
@@ -8160,6 +8179,23 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       if (childProducerViolations.length > 0) {
         res.status(400).json({ error: 'invalid_constraints', message: childProducerViolations.join('; ') });
         return;
+      }
+
+      if (!parentPermission) {
+        console.warn('[cred] DEPRECATED: Sub-delegation without a grantor Permission uses the recipient Permission. Provision a grantor Permission before SDK 3.0.', {
+          grantor: parent.sub, service,
+        });
+        writeAuditEventIfSupported({
+          id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
+          timestamp: new Date(),
+          actor: { type: 'agent', id: parent.sub },
+          action: 'delegate',
+          resource: { type: 'token', id: `${service}/${userId}` },
+          outcome: 'pending',
+          scopesRequested: requestedScopes ?? parent.scopes,
+          correlationId,
+          metadata: { enforcementOptOuts: ['grantor_permission_fallback'], parentDelegationId: parent.delegationId },
+        });
       }
 
       const providerConfig = getProviderConfig(service);

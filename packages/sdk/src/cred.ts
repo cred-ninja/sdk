@@ -161,8 +161,9 @@ interface VaultInstance {
     userId: string;
   } | null>;
   delete(input: { provider: string; userId: string }): Promise<void>;
-  getPermission?(agentId: string, connectionId: string): Promise<{
+  getPermission?(agentId: string, connectionId: string, subject?: string): Promise<{
     id: string;
+    subject?: string;
     allowedScopes: string[];
     rateLimit?: { maxRequests: number; windowMs: number };
     ttlOverride?: number;
@@ -226,6 +227,7 @@ interface AuditEventInput {
   delegationChain?: Array<{ delegatorId: string; delegateeId: string; scopes: string[] }>;
   correlationId: string;
   sensitiveFieldsHmac?: Record<string, string>;
+  metadata?: Record<string, unknown>;
   errorMessage?: string;
 }
 
@@ -1115,16 +1117,15 @@ export class Cred {
   }
 
   /**
-   * The Permission a grantor DID holds for one service, at its agent record id
-   * and at its DID, reduced to the tighter of the two: neither row may widen the
-   * other, exactly as the server treats a record-vs-DID pair. Null when the
-   * vault holds no row under either key, which keeps the pre-existing
-   * recipient-only behaviour for legacy chains.
+   * The tighter of the grantor's record-ID and DID Permissions for this service
+   * and subject. An omitted subject selects unscoped rows. Returns null if
+   * neither key has a matching row.
    */
   private async grantorPermissionFor(
     vault: VaultInstance,
     agentDid: string,
     service: string,
+    subject: string | undefined,
   ): Promise<{
     id: string;
     delegatable: boolean;
@@ -1137,8 +1138,8 @@ export class Cred {
     const keys = [...new Set([record?.id, agentDid].filter((key): key is string => typeof key === 'string' && key.length > 0))];
     const rows: Array<{ id: string; delegatable: boolean; maxDelegationDepth: number; allowedScopes: string[]; expiresAt?: Date }> = [];
     for (const key of keys) {
-      const row = await vault.getPermission(key, service);
-      if (!row) continue;
+      const row = await vault.getPermission(key, service, subject);
+      if (!row || row.subject !== subject) continue;
       if (rows.some((seen) => seen.id === row.id)) continue;
       rows.push({
         id: row.id,
@@ -1219,11 +1220,28 @@ export class Cred {
 
     const agentId = agentRecord?.id ?? params.agentDid;
     const permission = await vault.getPermission?.(agentId, params.service) ?? null;
+    const strict = this.localConfig?.requireSubjectScopedPermissions === true;
+    const grantorPermission = await this.grantorPermissionFor(vault, parent.sub, params.service, strict ? params.userId : undefined);
+    if (strict && !grantorPermission) {
+      this.writeAuditEvent({
+        id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
+        timestamp: new Date(),
+        actor: { type: 'agent', id: parent.sub },
+        action: 'deny',
+        resource: { type: 'token', id: `${params.service}/${params.userId}` },
+        outcome: 'denied',
+        scopesRequested: params.scopes ?? parent.scopes,
+        errorMessage: 'grantor_permission_missing',
+        correlationId,
+        metadata: { parentDelegationId: parent.delegationId },
+      });
+      throw new CredError('The delegating agent holds no Permission for this service and subject', 'delegation_not_allowed', 403);
+    }
+
     if (!permission) {
       throw new CredError(`Agent ${params.agentDid} has no permission for ${params.service}`, 'no_permission', 403);
     }
 
-    const grantorPermission = await this.grantorPermissionFor(vault, parent.sub, params.service);
     if (grantorPermission && !grantorPermission.delegatable) {
       throw new CredError(
         `Agent ${parent.sub} may not sub-delegate ${params.service}: its Permission is not delegatable`,
@@ -1323,6 +1341,23 @@ export class Cred {
       );
     }
     validation.grantedScopes = withinCeiling;
+
+    if (!grantorPermission) {
+      console.warn('[cred] DEPRECATED: Sub-delegation without a grantor Permission uses the recipient Permission. Provision a grantor Permission before SDK 3.0.', {
+        grantor: parent.sub, service: params.service,
+      });
+      this.writeAuditEvent({
+        id: `evt_${crypto.randomUUID().replace(/-/g, '')}`,
+        timestamp: new Date(),
+        actor: { type: 'agent', id: parent.sub },
+        action: 'delegate',
+        resource: { type: 'token', id: `${params.service}/${params.userId}` },
+        outcome: 'pending',
+        scopesRequested: params.scopes ?? parent.scopes,
+        correlationId,
+        metadata: { enforcementOptOuts: ['grantor_permission_fallback'], parentDelegationId: parent.delegationId },
+      });
+    }
 
     const childDelegation = await this.delegateLocal(
       {

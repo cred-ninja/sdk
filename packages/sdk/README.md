@@ -124,14 +124,19 @@ For agent-to-agent handoff, the delegating agent calls `cred.subDelegateGrant({ 
 for a single-use grant, and the receiving agent calls
 `cred.redeemDelegationGrant({ delegationGrant, agentIdentity })` for its own Delegation Token.
 
-Every hop is judged against both agents' Permissions: the receiving agent's row must allow the
-requested scopes and depth, and the *delegating* agent's own row (when the deployment or, in local
-mode, the vault holds one) must be `delegatable`, must allow the child's depth, must not have
-`expiresAt` in the past, and must still cover every scope the hop would grant. Otherwise the
-handoff is refused with `delegation_not_allowed`, `depth_exceeded`, `permission_expired` or
-`invalid_scope` before any credential is released. The child holds only what both rows still
-cover: a scope an admin removed from the grantor's row after the receipt was minted is never
-passed on. Where an agent has both a record-id row and a DID row, the tighter of the two applies.
+The receiving agent's Permission must allow the requested scopes and depth. When a grantor
+Permission applies, it must be `delegatable`, allow the child's depth, be unexpired, and still
+cover every scope the hop would grant. The child holds only scopes that both rows still cover.
+Where the grantor has both a record-ID row and a DID row, the tighter of the two applies.
+
+With `requireSubjectScopedPermissions: true`, sub-delegation requires the grantor's exact
+Permission for the receipt's subject and service. Cloud clients inherit the
+[server profile](../server/README.md#subject-scoped-permissions). In local mode, pass the same
+setting to `new Cred()` with a SQLite vault to enable the grantor check for `Cred.subDelegate()`.
+A missing row is audited before the request returns a `CredError` with code
+`delegation_not_allowed` and status `403`. By default, a missing grantor row still falls back to
+the recipient's Permission. Each use logs a deprecation warning and records an audit event with
+the grantor's DID and the `grantor_permission_fallback` marker.
 
 Derived read scopes (`github.read`, `salesforce.read`, `notion.read`) are judged against what the
 stored connection covers, not against what a receipt names: `public_repo` cannot hand on

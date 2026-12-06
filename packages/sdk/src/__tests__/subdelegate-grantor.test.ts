@@ -9,6 +9,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { Cred, generateAgentIdentity, type AgentIdentity } from '../index';
 import { CredVault } from '@credninja/vault';
 
@@ -76,7 +77,7 @@ async function setup(rows: Partial<Record<RoleName | 'parentByDid' | 'ghost', Ro
   }
   if (rows.parentByDid) await grant(agents.parent.did, rows.parentByDid);
   const cred = new Cred({ mode: 'local', vault: options, providers: {}, requireAudit: true });
-  return { cred, vault, agents };
+  return { cred, vault, agents, options };
 }
 
 const PERMISSIVE: Gate = { delegatable: true, maxDelegationDepth: 5 };
@@ -166,14 +167,64 @@ describe("Cred.subDelegate() local mode: the grantor's own Permission", () => {
     })).rejects.toMatchObject({ code: 'scope_escalation_denied' });
   });
 
-  it('leaves a grantor the vault holds no Permission row for working as before', async () => {
+  it('allows and audits the recipient Permission fallback on every use by default', async () => {
     const s = await setup({ child: PERMISSIVE });
     const root = await s.cred.delegate({ service: 'github', userId: 'alice', appClientId: 'local', agentDid: s.agents.ghost.did, scopes: SCOPES });
-    const child = await s.cred.subDelegate({
+    const params = {
       parentReceipt: root.receipt!, service: 'github', userId: 'alice', appClientId: 'local', agentDid: s.agents.child.did, scopes: SCOPES,
-    });
-    expect(child.chainDepth).toBe(1);
-    expect(child.receipt).toBeTypeOf('string');
+    };
+    const warn = vi.spyOn(console, 'warn');
+    for (let hop = 0; hop < 2; hop++) {
+      await expect(s.cred.subDelegate(params)).resolves.toMatchObject({ chainDepth: 1, receipt: expect.any(String) });
+    }
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/DEPRECATED.*recipient Permission/), { grantor: s.agents.ghost.did, service: 'github' });
+    const fallbacks = s.vault.queryAuditEvents({ actorId: s.agents.ghost.did, action: 'delegate', outcome: 'pending' });
+    expect(fallbacks).toHaveLength(2);
+    for (const event of fallbacks) {
+      expect(event.metadata).toMatchObject({ enforcementOptOuts: ['grantor_permission_fallback'], parentDelegationId: root.delegationId });
+    }
+  });
+
+  it('requires the exact grantor row in the strict profile and fails closed on audit failure', async () => {
+    const { cred, vault, agents, options } = await setup({ child: PERMISSIVE });
+    const root = await cred.delegate({ service: 'github', userId: 'alice', agentDid: agents.ghost.did, scopes: SCOPES });
+    const strict = new Cred({ mode: 'local', vault: options, providers: {}, requireAudit: true, requireSubjectScopedPermissions: true });
+    const params = { parentReceipt: root.receipt!, service: 'github', userId: 'alice', agentDid: agents.child.did, scopes: ['repo'] };
+    const warn = vi.spyOn(console, 'warn');
+    const denial = { code: 'delegation_not_allowed', statusCode: 403 };
+    await expect(strict.subDelegate(params)).rejects.toMatchObject(denial);
+    const grantor = {
+      agentId: agents.ghost.did, connectionId: 'github', allowedScopes: SCOPES,
+      requiresApproval: false, createdBy: 'test', ...PERMISSIVE,
+    };
+    await vault.createPermission(grantor);
+    await vault.createPermission({ ...grantor, subject: 'bob' });
+    await expect(strict.subDelegate(params)).rejects.toMatchObject(denial);
+    const denials = () => vault.queryAuditEvents({ action: 'deny', actorId: agents.ghost.did });
+    expect(denials()).toHaveLength(2);
+    for (const event of denials()) {
+      expect(event).toMatchObject({
+        outcome: 'denied', resource: { type: 'token', id: 'github/alice' }, scopesRequested: ['repo'],
+        errorMessage: 'grantor_permission_missing', metadata: { parentDelegationId: root.delegationId },
+      });
+    }
+
+    const db = new Database(options.path);
+    try {
+      db.exec(`CREATE TRIGGER refuse_audit_insert BEFORE INSERT ON vault_audit_events
+        BEGIN SELECT RAISE(ABORT, 'fixture audit storage failure'); END`);
+      await expect(strict.subDelegate(params)).rejects.toMatchObject({ code: 'audit_failure', statusCode: 500 });
+      expect(denials()).toHaveLength(2);
+      expect(vault.queryAuditEvents({ action: 'delegate', actorId: agents.child.did })).toHaveLength(0);
+    } finally {
+      db.exec('DROP TRIGGER IF EXISTS refuse_audit_insert');
+      db.close();
+    }
+
+    await vault.createPermission({ ...grantor, subject: 'alice' });
+    await expect(strict.subDelegate(params)).resolves.toMatchObject({ chainDepth: 1, scopes: ['repo'] });
+    expect(warn).not.toHaveBeenCalled();
   });
 });
 
