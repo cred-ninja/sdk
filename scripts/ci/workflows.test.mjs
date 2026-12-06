@@ -18,11 +18,11 @@ test('CI has no custom review lifecycle or credential-bearing model jobs', () =>
   assert.ok(scripts.every((file) => !/^(?:review-gate|review-policy|publication-race|claude-runtime)(?:\.|$)/.test(file)));
 });
 
-test('Python CI runs for every main PR, including docs-only changes', () => {
+test('Python CI runs for every main and Managed Agents hybrid PR, including docs-only changes', () => {
   const trigger = load('python-ci').on.pull_request;
   assert.equal(trigger.paths, undefined);
   assert.equal(trigger['paths-ignore'], undefined);
-  assert.deepEqual(trigger.branches, ['main']);
+  assert.deepEqual(trigger.branches, ['main', 'feat/managed-agents-hybrid']);
   if (trigger.types) for (const event of ['opened', 'synchronize', 'reopened']) assert.ok(trigger.types.includes(event));
   const jobs = Object.values(load('python-ci').jobs);
   assert.equal(jobs.reduce((count, job) => count + Object.values(job.strategy.matrix)[0].length, 0), 20);
