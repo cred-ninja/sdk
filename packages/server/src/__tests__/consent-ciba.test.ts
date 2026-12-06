@@ -1289,6 +1289,41 @@ describe('finite consent (cibaConsentTtlSeconds)', () => {
     expect(upstream).toHaveBeenCalledTimes(calls + 1);
   });
 
+  it('refuses issuance and redemption against revoked consent before retrieving credentials', async () => {
+    const { app, vault, root, child, approved, subdelegate, redeem } = await approvedChain();
+    const pending = await subdelegate(root, approved.receipt, child, 'grant');
+    expect(pending.status).toBe(200);
+
+    await request(app).post('/admin/consents/revoke').set('Authorization', `Bearer ${ADMIN}`)
+      .send({ agent_did: root.did, reason: 'user consent withdrawn' }).expect(200);
+    const readCredential = vi.spyOn(vault, 'get');
+    for (const exchange of [undefined, 'grant'] as const) {
+      const response = await subdelegate(root, approved.receipt, child, exchange);
+      expect(response.status).toBe(401);
+      expect(response.body.error).toBe('consent_revoked');
+    }
+    const response = await redeem(child, pending.body.delegation_grant);
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ error: 'invalid_grant', error_description: 'The consent behind this grant was revoked' });
+    expect(readCredential).not.toHaveBeenCalled();
+  });
+
+  it('uses current consent at the ordinary provider dispatch boundary', async () => {
+    const { vault, root, approved, use, upstream } = await approvedChain();
+    expect((await use(root, approved.access_token)).status).toBe(200);
+    const alreadyDispatched = upstream.mock.calls.length;
+    const getStored = vault.getStored.bind(vault);
+    vi.spyOn(vault, 'getStored').mockImplementationOnce(async (options) => {
+      const stored = await getStored(options);
+      await vault.revokeConsents({ agentDid: root.did }, 'user consent withdrawn');
+      return stored;
+    });
+    const response = await use(root, approved.access_token);
+    expect(response.status).toBe(401);
+    expect(response.body.error).toBe('consent_revoked');
+    expect(upstream).toHaveBeenCalledTimes(alreadyDispatched);
+  });
+
   it('answers consent_expired for use at and after the deadline, for capped and earlier tokens alike', async () => {
     const held = heldSigner();
     const { app, root, child, approved, start, deadline, subdelegate, redeem, use, upstream } = await approvedChain({ ...held.config, delegationGrantTtlSeconds: 20 });
@@ -1343,7 +1378,7 @@ describe('finite consent (cibaConsentTtlSeconds)', () => {
     expect(upstream).toHaveBeenCalledTimes(4);
   });
 
-  it('applies the same decision on the typed exercise route', async () => {
+  it.each(['entry', 'dispatch'])('applies the consent deadline at typed exercise %s', async (boundary) => {
     const held = heldSigner();
     startClock();
     const agent = await newAgent();
@@ -1380,6 +1415,20 @@ describe('finite consent (cibaConsentTtlSeconds)', () => {
     expect((await operate(approved.body.access_token)).status).toBe(200);
     expect((await operate(uncapped)).status).toBe(200);
     expect(upstream).toHaveBeenCalledTimes(2);
+
+    if (boundary === 'dispatch') {
+      const getStored = vault.getStored.bind(vault);
+      vi.spyOn(vault, 'getStored').mockImplementationOnce(async (options) => {
+        const stored = await getStored(options);
+        vi.setSystemTime(deadline);
+        return stored;
+      });
+      const refused = await operate(approved.body.access_token);
+      expect(refused.status).toBe(401);
+      expect(refused.body.error).toBe('consent_expired');
+      expect(upstream).toHaveBeenCalledTimes(2);
+      return;
+    }
 
     vi.setSystemTime(deadline);
     for (const token of [approved.body.access_token, uncapped]) {

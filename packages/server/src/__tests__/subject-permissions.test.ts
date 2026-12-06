@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { decodeJwt } from 'jose';
 import { Cred, createDpopProof } from '@credninja/sdk';
 import { CredGuard } from '@credninja/guard';
 import { createServer } from '../server.js';
@@ -22,6 +23,7 @@ const directories: string[] = [];
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
   for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -91,6 +93,33 @@ function redeemGrant(app: App, recipient: AgentIdentity, subjectToken: string, w
     actor_token: actorTokenFor(recipient, '/api/v1/token'), actor_token_type: 'urn:ietf:params:oauth:token-type:jwt',
   });
 }
+
+it('caps strict children and exchanged tokens at the recorded parent lifetime', async () => {
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  vi.useFakeTimers({ toFake: ['Date'], now });
+  const { app, vault } = await start(fixtureConfig({ requireExchangeDpop: true, delegationGrantTtlSeconds: 300 }));
+  const parent = await newAgent();
+  const child = await newAgent();
+  const policy = { delegatable: true, maxDelegationDepth: 2, ttlOverride: 600 };
+  await grant(app, parent, 'alice', policy).expect(201);
+  await grant(app, child, 'alice', policy).expect(201);
+  await vault.store({ provider: 'google', userId: 'alice', accessToken: 'fixture-short',
+    expiresAt: new Date(now + 120_000), scopes: [scope] });
+  const { body: root } = await delegate(app, parent, 'alice').expect(200);
+  const deadline = now / 1000 + 120;
+  expect((await vault.getDelegation(root.delegation_id))?.expiresAt).toBe(new Date(deadline * 1000).toISOString());
+  await vault.store({ provider: 'google', userId: 'alice', accessToken: 'fixture-long',
+    expiresAt: new Date(now + 600_000), scopes: [scope] });
+
+  const { body: direct } = await requestChild(app, parent, child, root.receipt).expect(200);
+  expect(decodeJwt(direct.receipt).exp).toBe(deadline);
+  expect(decodeJwt(direct.access_token).exp).toBe(deadline);
+  expect((await vault.getDelegation(direct.delegation_id))?.expiresAt).toBe(new Date(deadline * 1000).toISOString());
+  const { body: pending } = await requestChild(app, parent, child, root.receipt, 'grant').expect(200);
+  expect(pending.expires_in).toBe(120);
+  const { body: exchanged } = await redeemGrant(app, child, pending.delegation_grant).expect(200);
+  expect(decodeJwt(exchanged.access_token).exp).toBe(deadline);
+});
 
 async function registerAgentRecord(vault: Awaited<ReturnType<typeof start>>['vault'], agent: AgentIdentity, id: string) {
   const now = new Date().toISOString();
