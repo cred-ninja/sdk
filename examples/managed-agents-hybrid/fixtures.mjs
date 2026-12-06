@@ -52,7 +52,7 @@ export async function withFixtures(run) {
         cleanupError ??= error;
       }
     }
-    if (!failed && cleanupError) throw cleanupError;
+    if (cleanupError instanceof FixtureFailure || (!failed && cleanupError)) throw cleanupError;
   }
 }
 
@@ -106,7 +106,7 @@ export async function startAnthropic(cleanup, { onCredential, onSession, onEvent
   let credential;
   let sessionCreated = false;
   const baseURL = await listen(cleanup, async (request, response) => {
-    check(request.headers['x-api-key'] === anthropicKey, 'Anthropic fixture received unexpected API authentication');
+    check(request.headers.authorization === `Bearer ${anthropicKey}`, 'Anthropic fixture received unexpected API authentication');
     check(request.headers['anthropic-beta'] === 'managed-agents-2026-04-01', 'Missing Managed Agents beta header');
     const path = new URL(request.url, 'http://localhost').pathname;
     check(request.headers['anthropic-workspace-id'] === workspaceId, 'Unexpected Anthropic workspace');
@@ -145,9 +145,9 @@ export async function startAnthropic(cleanup, { onCredential, onSession, onEvent
       check(new URL(url).origin === baseURL, 'Anthropic SDK request left the local fixture');
       // Forward only the headers used by the fixture API, even if the SDK inherits custom headers.
       const outgoing = new Headers(init.headers);
-      check(outgoing.get('x-api-key') === anthropicKey, 'Unexpected SDK API key');
+      check(outgoing.get('authorization') === `Bearer ${anthropicKey}`, 'Unexpected SDK API authentication');
       const headers = new Headers();
-      for (const name of ['x-api-key', 'anthropic-version', 'anthropic-beta', 'anthropic-workspace-id', 'content-type']) {
+      for (const name of ['authorization', 'anthropic-version', 'anthropic-beta', 'anthropic-workspace-id', 'content-type']) {
         const value = outgoing.get(name);
         if (value !== null) headers.set(name, value);
       }
