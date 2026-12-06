@@ -200,8 +200,12 @@ describe('Managed Agents B-cloud HTTP boundaries', () => {
     })));
     const events = f.vault.queryAuditEvents({ limit: 100 });
     const stages = events.filter((event) => event.metadata?.authorization === 'managed-agents-cloud' && event.action === 'access');
-    expect(stages.map((event) => event.metadata?.stage).sort()).toEqual(['admission_ready', 'authority_checked', 'provider_response']);
-    expect(new Set(stages.map((event) => event.correlationId)).size).toBe(1);
+    const providerResponse = stages.find((event) => event.metadata?.stage === 'provider_response');
+    assert(providerResponse);
+    const dispatchedStages = stages.filter((event) => event.correlationId === providerResponse.correlationId);
+    const deniedStages = stages.filter((event) => event.correlationId !== providerResponse.correlationId);
+    expect(dispatchedStages.map((event) => event.metadata?.stage).sort()).toEqual(['admission_ready', 'authority_checked', 'provider_response']);
+    expect(deniedStages.map((event) => event.metadata?.stage)).toEqual(['authority_checked']);
     const chain = await fetch(`${f.base}/admin/audit/verify`, { headers: { Authorization: `Bearer ${admin}` } });
     expect(await chain.json()).toMatchObject({ ok: true, entries: events.length, unchained: 0 });
     const visible = JSON.stringify({ reply, output, renewal, events, logs: f.http.logs, credential, failure: f.options.onArchiveFailure.mock.calls });
@@ -305,7 +309,13 @@ describe('Managed Agents B-cloud HTTP boundaries', () => {
     const record = await f.vault.getDelegation(f.grant.delegationId);
     assert(token && record?.grant?.consentId);
     f.http.settings.archiveFails = true;
-    await f.vault.revokeConsents({ consentIds: [record.grant.consentId] }, 'fixture-private-revocation-reason');
+    const revoked = await fetch(`${f.base}/admin/consents/revoke`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${admin}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ consent_ids: [record.grant.consentId], reason: 'fixture-private-revocation-reason' }),
+    });
+    expect(revoked.status).toBe(200);
+    expect(await revoked.json()).toMatchObject({ revoked_count: 1, revoked_ids: [record.grant.consentId] });
     const denied = await f.send(`Bearer ${token}`);
     expect(denied.status).toBe(403);
     expect(await denied.json()).toEqual({ error: 'gateway_authority_unavailable' });

@@ -73,7 +73,7 @@ export async function startHttpFixture() {
     return created;
   }
 
-  function addCloudCredential(id: string, auth: EnvironmentCredential['auth'], metadata: Credential['metadata'] = {}, targetVault = vaultId) {
+  function addCloudCredential(id: string, auth: EnvironmentCredential['auth'], metadata: Credential['metadata'] = {}, targetVault = vaultId): EnvironmentCredential {
     const created = {
       id, auth, metadata, archived_at: null, type: 'vault_credential', vault_id: targetVault,
       created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
