@@ -90,6 +90,21 @@ describe('Cred constructor', () => {
   });
 });
 
+describe('Cred problem details', () => {
+  it.each([
+    ['https://cred.example/problems/unsupported-version/', 'unsupported-version'],
+    ['https://cred.example/problems#signatures/invalid-proof/', 'invalid-proof'],
+    ['https://cred.example/problems#', 'unknown'],
+  ])('maps %s to %s', async (type, code) => {
+    mockFetch.mockResolvedValue(mockResponse(400, { type, detail: 'Request refused' }));
+    await expect(cred.getAuditLog({ userId: 'fixture-user' })).rejects.toMatchObject({
+      code,
+      message: 'Request refused',
+      statusCode: 400,
+    });
+  });
+});
+
 describe('Cred — token isolation in errors', () => {
   const SECRET = 'cred_at_super_secret_value_do_not_leak_42';
   const SECRET_PREFIX = SECRET.slice(0, 20);

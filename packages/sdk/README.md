@@ -154,6 +154,30 @@ basis releases no credential. A scope a wildcard parent receipt covers (`crm.*` 
 `crm.read`) is carried into the child's delegation by name, and the receiving agent's ceiling
 bounds the child's returned scopes, its receipt and the hop's audit record.
 
+### `Cred.getNotionBot(params)`
+
+A self-hosted sandbox or its sidecar can call the enrolled `notion.bot.get` operation through
+`POST /exercise`. The Cred server operator enrolls the profile with `notionBotGateway` on SQLite.
+The trusted launcher uses `delegateHandle()` with a Notion read Permission and
+`authorizationDetails: [{ type: 'cred_delegation', provider: 'notion', operations: ['notion.bot.get'] }]`,
+bound to the caller's DPoP identity. Give the caller the handle and its signing identity, and
+configure its Cred server URL. The launcher keeps its issuance credentials and Cred keeps the
+Notion access and refresh tokens in its vault.
+
+```typescript
+import { randomUUID } from 'node:crypto';
+import { Cred } from '@credninja/sdk';
+
+const admissionId = randomUUID();
+const params = { baseUrl, token, agentIdentity, admissionId };
+const result = await Cred.getNotionBot(params);
+const receipt = await Cred.getNotionBot({ ...params, lookup: true });
+```
+
+Each call signs a fresh proof. Reuse the admission ID to recover a recorded outcome without
+another Notion request. The first completed call can return the projected `bot.id`. A duplicate
+or lookup returns the admission state and any recorded provider status.
+
 ### `cred.getConsentUrl(params)`
 
 Get the URL to send a user to for connecting a service.

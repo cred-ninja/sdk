@@ -173,6 +173,19 @@ export type GitHubIssuePageResult = { admission_id: string } & (
   | { state: 'finalized'; provider_status: number; issues?: { number: number; state: 'open' | 'closed' }[]; withheld?: true }
 );
 
+export interface NotionBotParams extends Pick<BrokeredUseParams, 'token' | 'agentIdentity'> {
+  /** The trusted Cred server URL. */
+  baseUrl: string;
+  admissionId: string;
+  /** Query a previous admission without dispatching. */
+  lookup?: boolean;
+}
+
+export type NotionBotResult = { admission_id: string } & (
+  | { state: 'reserved' | 'unresolved' | 'cancelled' }
+  | { state: 'finalized'; provider_status: number; bot?: { id: string }; withheld?: true }
+);
+
 export interface Connection {
   slug: string;
   scopesGranted: string[];

@@ -41,6 +41,8 @@ export type {
   BrokeredUseResult,
   GitHubIssuePageParams,
   GitHubIssuePageResult,
+  NotionBotParams,
+  NotionBotResult,
   DelegationChainLink,
   Connection,
   DelegateParams,
