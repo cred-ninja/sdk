@@ -37,6 +37,7 @@ import {
 import { MemoryConsentStore } from './consent.js';
 import type { ConsentRecord, ConsentRevocation, ConsentRevocationFilter, RecordConsentInput } from './consent.js';
 import { PermissionStore, type CreatePermissionInput } from './permissions.js';
+import { notifyCommittedRevocation, type RevocationObserver } from './revocation-observer.js';
 import { isReservedLinkVaultUserId, ReservedVaultUserIdError } from './link/vault-ids.js';
 import { LINK_VAULT_ACCESS, type LinkVaultAccess } from './link/vault-access.js';
 import type { LinkPermissionPort } from '@credninja/protocol';
@@ -75,6 +76,7 @@ export class CredVault {
   private readonly passphrase: string;
   private readonly saltPath: string;
   private readonly checkPath: string;
+  private readonly onCommittedRevocation: RevocationObserver | undefined;
   private derivedKey: Buffer | null = null;
   private initPromise: Promise<void> | null = null;
   private rotationEngine: RotationEngine | null = null;
@@ -88,6 +90,7 @@ export class CredVault {
     this.passphrase = options.passphrase;
     this.saltPath = options.path + '.salt';
     this.checkPath = options.path + '.check';
+    this.onCommittedRevocation = options.onCommittedRevocation;
 
     if (options.storage === 'sqlite') {
       this.backend = new SQLiteBackend(options.path);
@@ -653,9 +656,13 @@ export class CredVault {
       }
       await this.recordAgentRevocations(holds);
     }
+    const revokedIds = revoked.map((r) => r.id);
+    if (revokedIds.length) {
+      notifyCommittedRevocation(this.onCommittedRevocation, this, { kind: 'delegations', delegationIds: [...revokedIds] });
+    }
     return {
       revoked,
-      revokedIds: revoked.map((r) => r.id),
+      revokedIds,
       count: revoked.length,
       elapsedMs: performance.now() - started,
       truncated,
@@ -684,7 +691,11 @@ export class CredVault {
    */
   async revokePermission(permissionId: string): Promise<Permission | null> {
     await this.ensureInit();
-    return this.getPermissionStore().revoke(permissionId);
+    const removed = await this.getPermissionStore().revoke(permissionId);
+    if (removed) {
+      notifyCommittedRevocation(this.onCommittedRevocation, this, { kind: 'permission', permissionId: removed.id });
+    }
+    return removed;
   }
 
   /** One Permission by its id, or null. */

@@ -8,6 +8,7 @@
 import path from 'path';
 import type { BuiltinAdapterSlug } from '@credninja/oauth';
 import type { CredGuard } from '@credninja/guard';
+import type { RevocationObserver } from '@credninja/vault';
 import type { Request } from 'express';
 import type { KeyObject } from 'node:crypto';
 import type { JwsSigner, JwsVerificationKey } from '@credninja/attenuation';
@@ -101,6 +102,8 @@ export interface ServerConfig {
   adminToken: string;
   agentToken?: string;
   agentRequestVerifier?: AgentRequestVerifier;
+  /** Programmatic observer of committed and audited revocations. */
+  onCommittedRevocation?: RevocationObserver;
   /** Programmatic opt-in for the loopback XAA requesting client. */
   xaa?: XaaBrokerConfig;
   /** Opt-in durable gateway for one typed GitHub issue page. */

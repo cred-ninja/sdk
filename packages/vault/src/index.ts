@@ -10,6 +10,8 @@
  */
 
 export { CredVault, createVault } from './vault.js';
+export { notifyCommittedRevocation } from './revocation-observer.js';
+export type { CommittedRevocation, RevocationObserver } from './revocation-observer.js';
 export { SQLiteAuditBackend, NoopAuditBackend, hmacAuditField, auditChainHash, auditChainGenesis, AUDIT_CHAIN_GENESIS, AUDIT_CHAIN_FIELDS } from './audit.js';
 export type { AuditChainHead, AuditChainVerification } from './audit.js';
 export type { AuditEvent, AuditActor, AuditResource, AuditBackend, AuditFilter } from './audit.js';

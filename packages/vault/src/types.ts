@@ -144,6 +144,8 @@ export interface VaultOptions {
   passphrase: string;
   storage: 'sqlite' | 'file';
   path: string;
+  /** Optional downstream observer for local-mode committed revocations. */
+  onCommittedRevocation?: import('./revocation-observer.js').RevocationObserver;
 }
 
 /**
