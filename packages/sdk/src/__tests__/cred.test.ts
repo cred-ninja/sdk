@@ -97,7 +97,7 @@ describe('Cred problem details', () => {
     ['https://cred.example/problems#', 'unknown'],
   ])('maps %s to %s', async (type, code) => {
     mockFetch.mockResolvedValue(mockResponse(400, { type, detail: 'Request refused' }));
-    await expect(cred.getAuditLog()).rejects.toMatchObject({
+    await expect(cred.getAuditLog({ userId: 'fixture-user' })).rejects.toMatchObject({
       code,
       message: 'Request refused',
       statusCode: 400,
