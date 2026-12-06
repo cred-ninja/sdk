@@ -95,14 +95,15 @@ export function createManagedAgentsCloudClient(options: {
         const { state } = result;
         if (state === 'unresolved' || state === 'reserved' || state === 'cancelled') return { admission_id: admissionId, state };
         if (state !== 'finalized' || !('provider_status' in result) || typeof result.provider_status !== 'number') throw new Error();
+        const exercise: CloudExerciseResult = { admission_id: admissionId, state, provider_status: result.provider_status };
         const bot = 'bot' in result ? result.bot : undefined;
-        if (bot !== undefined && (!bot || typeof bot !== 'object' || !('id' in bot) || typeof bot.id !== 'string'
-          || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(bot.id))) throw new Error();
-        return {
-          admission_id: admissionId, state, provider_status: result.provider_status,
-          ...(bot === undefined ? {} : { bot: { id: bot.id } }),
-          ...('withheld' in result && result.withheld === true ? { withheld: true } : {}),
-        };
+        if (bot !== undefined) {
+          if (!bot || typeof bot !== 'object' || !('id' in bot) || typeof bot.id !== 'string'
+            || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(bot.id)) throw new Error();
+          exercise.bot = { id: bot.id };
+        }
+        if ('withheld' in result && result.withheld === true) exercise.withheld = true;
+        return exercise;
       } catch {
         throw new ManagedAgentsError('cloud_exercise_failed');
       }
