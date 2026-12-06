@@ -362,6 +362,45 @@ describe('Managed Agents A1 HTTP boundaries', () => {
     expect(f.http.issued.size).toBe(0);
   });
 
+  it('applies the current subject Permission for each alias before minting', async () => {
+    const f = await setup();
+    const recordId = 'agt_managed_agents';
+    const now = new Date().toISOString();
+    await f.vault.registerAgent({
+      id: recordId, did: agentId, name: 'Managed Agents fixture', fingerprint: 'fixture-fingerprint',
+      scopeCeiling: [], status: 'active', createdBy: 'fixture', createdAt: now, updatedAt: now,
+    });
+    const alias = await grant(f.vault, recordId);
+    await f.vault.updatePermission(alias.id, { allowedScopes: [] });
+    await expect(syncToAnthropicVault(f.input)).rejects.toMatchObject({ code: 'authority_denied' });
+    await f.vault.updatePermission(alias.id, { allowedScopes: [approvedScope], requiresApproval: true });
+    await expect(syncToAnthropicVault(f.input)).rejects.toMatchObject({ code: 'authority_denied' });
+    expect(f.http.issued.size).toBe(0);
+
+    await f.vault.updatePermission(alias.id, { requiresApproval: false });
+    await expect(syncToAnthropicVault(f.input)).resolves.toMatchObject({ key: resource });
+    await f.vault.revokePermission(alias.id);
+    await vi.waitFor(async () => expect((await f.binding()).state).toBe('archived'));
+    expect(f.http.writes.map(({ operation }) => operation)).toEqual(['create', 'archive']);
+  });
+
+  it('archives a synced credential when its Permission TTL is shortened', async () => {
+    const f = await setup();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const synced = await syncToAnthropicVault(f.input);
+      expect(Date.parse(synced.expiresAt)).toBeGreaterThan(Date.now() + 2000);
+      await reconcileAnthropicVaultRevocations({ ...f.options, vault: f.vault });
+      expect((await f.binding()).state).toBe('active');
+      await f.vault.updatePermission(f.permission.id, { ttlOverride: 2 });
+      await reconcileAnthropicVaultRevocations({ ...f.options, vault: f.vault });
+      expect((await f.binding()).state).toBe('archived');
+      expect(f.http.writes.map(({ operation }) => operation)).toEqual(['create', 'archive']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('redacts upstream errors even with SDK debug logging configured', async () => {
     const f = await setup();
     f.http.settings.create = 'error';

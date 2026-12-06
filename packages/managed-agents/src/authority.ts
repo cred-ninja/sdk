@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { CRED_DELEGATION_TYPE, isValidScope, scopeCoveredBy } from '@credninja/attenuation';
-import { isReservedLinkVaultUserId, type CredVault } from '@credninja/vault';
+import { isReservedLinkVaultUserId, type CredVault, type Permission } from '@credninja/vault';
 import { ManagedAgentsError, type A1Target, type CredentialAuthority, type NarrowAccessTokenRequest } from './types.js';
 
 const supportedPolicies = new Set(['max-ttl', 'scope-filter', 'time-window', 'url-allowlist']);
@@ -55,22 +55,30 @@ async function aliases(vault: CredVault, agentId: string, scopes: readonly strin
   return [...new Set([agentId, record.id, ...(record.did ? [record.did] : [])])];
 }
 
-async function permissionDeadline(
-  vault: CredVault,
-  id: string,
-  ids: readonly string[],
+function permissionDeadline(
+  permission: Permission,
   authority: CredentialAuthority,
   since: number,
-  descendants = 0,
-): Promise<number> {
-  const permission = await vault.getPermissionById(id);
-  if (!permission || !ids.includes(permission.agentId) || permission.subject !== authority.subject
+  descendants: number,
+): number {
+  if (permission.subject !== authority.subject
     || permission.connectionId !== authority.provider || permission.requiresApproval || permission.rateLimit
     || (descendants > 0 && (!permission.delegatable || permission.maxDelegationDepth < descendants))
     || !covers(permission.allowedScopes, authority.scopes)) return NaN;
   const ttl = permission.ttlOverride ?? Infinity;
   if (!(ttl > 0)) return NaN;
   return Math.min(permission.expiresAt?.getTime() ?? Infinity, since + ttl * 1000);
+}
+
+async function aliasPermissionDeadline(
+  vault: CredVault,
+  ids: readonly string[],
+  authority: CredentialAuthority,
+  since: number,
+  descendants: number,
+): Promise<number> {
+  const rows = await Promise.all(ids.map((id) => vault.getPermission(id, authority.provider, authority.subject)));
+  return Math.min(...rows.flatMap((row) => row ? [permissionDeadline(row, authority, since, descendants)] : []));
 }
 
 /** Check live Cred authority only. A failed read propagates so reconciliation can retry. */
@@ -84,7 +92,12 @@ export async function authorityDeadline(
   if (!connection || !scopes.every((scope) => connection.scopes.includes(scope))) return null;
   const ids = await aliases(vault, agentId, scopes);
   if (!ids.length || await vault.getAgentRevocation(ids, provider, subject)) return null;
-  let deadline = await permissionDeadline(vault, permissionId, [agentId], authority, since);
+  const issuancePermission = await vault.getPermissionById(permissionId);
+  if (!issuancePermission || issuancePermission.agentId !== agentId) return null;
+  let deadline = Math.min(
+    permissionDeadline(issuancePermission, authority, since, 0),
+    await aliasPermissionDeadline(vault, ids, authority, since, 0),
+  );
   if (!(deadline > Date.now())) return null;
   if (delegationId === undefined) return deadline;
 
@@ -111,9 +124,15 @@ export async function authorityDeadline(
       || !scopeCapabilities(consent.capabilities, provider, scopes) || await vault.getConsentRevocation(grant.consentId)) return null;
     const issuedAt = Date.parse(hop.createdAt);
     if (!Number.isFinite(issuedAt)) return null;
-    deadline = Math.min(deadline, time(hop.expiresAt), time(consent.expiresAt));
+    const descendants = leafDepth - depth;
+    deadline = Math.min(
+      deadline, time(hop.expiresAt), time(consent.expiresAt),
+      await aliasPermissionDeadline(vault, hopIds, authority, issuedAt, descendants),
+    );
     for (const id of grant.permissionIds) {
-      deadline = Math.min(deadline, await permissionDeadline(vault, id, hopIds, authority, issuedAt, leafDepth - depth));
+      const permission = await vault.getPermissionById(id);
+      if (!permission || !hopIds.includes(permission.agentId)) return null;
+      deadline = Math.min(deadline, permissionDeadline(permission, authority, issuedAt, descendants));
     }
     if (!(deadline > Date.now())) return null;
     if (parentId === null) return deadline;

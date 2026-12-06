@@ -24,8 +24,8 @@ export interface CredentialBinding {
   readonly id: string;
   readonly state: 'syncing' | 'active' | 'archive_pending' | 'archived';
   readonly credentialId?: string;
-  /** Outer bound for every token possibly delivered with this binding. Epoch milliseconds. */
-  readonly upstreamExpiresBy: number;
+  /** The current token and any unresolved writes that might have replaced it. Times are epoch milliseconds. */
+  readonly possibleUploads: readonly { authorizedAt: number; expiresAt: number }[];
 }
 
 export interface CredentialBindingStore {
