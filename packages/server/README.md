@@ -915,6 +915,14 @@ Cred Link is the hosted account-connection flow behind `@credninja/link` and
 never reach the developer's code: the developer receives a `connection_id`,
 and agents receive brokered handles.
 
+The hosted pages bind the browser to its Link transaction with the
+`__Host-cred_link_tx` cookie. It holds a random 256-bit binding value. The
+server keeps only its hash with the transaction. The cookie is
+`Secure`, `HttpOnly`, and `SameSite=Lax`, with `Path=/` and no
+`Domain` attribute. Its lifetime is limited to the transaction.
+If an older deployment used a different binding-cookie name, restart
+any unfinished Link flows when switching to this name.
+
 **Setup**
 
 1. Set `LINK_ENABLED=true` and `VAULT_STORAGE=sqlite`. Optionally set
