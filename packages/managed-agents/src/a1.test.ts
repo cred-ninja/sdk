@@ -563,6 +563,35 @@ describe('Managed Agents A1 HTTP boundaries', () => {
     await reconcileAnthropicVaultRevocations({ ...f.options, vault: f.vault });
   });
 
+  it('creates a session after the vault truncates a credential expiry to whole seconds', async () => {
+    const f = await setup();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Math.floor(Date.now() / 1000) * 1000 + 137);
+      f.http.settings.mcpExpiryResponse = (expiresAt) => expiresAt.replace(/\.\d{3}Z$/, '.000Z');
+      await expect(createSessionWithCred({
+        ...f.options, agent: 'agent_Fixture', environmentId: 'env_Fixture', sync: [f.input],
+      })).resolves.toEqual({ id: 'sesn_Fixture' });
+      expect(f.http.writes.map(({ operation }) => operation)).toEqual(['create', 'session']);
+      expect(f.http.writes[0]?.body).toMatchObject({ auth: { expires_at: expect.stringMatching(/\.137Z$/) } });
+      expect(f.http.credentials.get(f.http.writes[0]?.id ?? '')?.auth.expires_at).toMatch(/\.000Z$/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['one millisecond', (expiresAt: string) => new Date(Date.parse(expiresAt) + 1).toISOString()],
+    ['less than one millisecond', (expiresAt: string) => expiresAt.replace(/Z$/, '1Z')],
+  ] as const)('refuses to create a session when the vault extends the credential expiry by %s', async (_, extend) => {
+    const f = await setup();
+    f.http.settings.mcpExpiryResponse = extend;
+    await expect(createSessionWithCred({
+      ...f.options, agent: 'agent_Fixture', environmentId: 'env_Fixture', sync: [f.input],
+    })).rejects.toMatchObject({ code: 'anthropic_unavailable' });
+    expect(f.http.writes.map(({ operation }) => operation)).toEqual(['create']);
+  });
+
   it.each([false, true])('refuses and reconciles a token outside the final session authority check (archive failure %s)', async (archiveFails) => {
     const f = await setup();
     f.http.settings.archiveFails = archiveFails;
