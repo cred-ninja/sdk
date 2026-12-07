@@ -56,6 +56,7 @@ export async function startHttpFixture() {
     issuer: 'allow' as 'allow' | 'deny' | 'overlong' | 'wrong-scope' | 'wrong-resource' | 'wrong-subject' | 'wrong-provider' | 'expired',
     create: 'normal' as 'normal' | 'conflict-after-create' | 'lost-after-create' | 'error',
     archiveFails: false,
+    mcpExpiryResponse: (expiresAt: string) => expiresAt,
     ignoreCloudPolicy: false,
     cloudCollisionOnCreate: false,
     exerciseTimeOffset: 0,
@@ -205,12 +206,13 @@ export async function startHttpFixture() {
       || !('type' in auth) || auth.type !== 'mcp_oauth') {
       return send(res, 400, { error: 'bad_auth_payload' });
     }
+    const expiresAt = settings.mcpExpiryResponse(auth.expires_at);
     if (id) {
       writes.push({ operation: 'update', id, body });
       const found = credentials.get(id);
       if (!found || found.archived_at !== null || found.vault_id !== pathVault) return send(res, 404, {});
       deposited.set(id, auth.access_token);
-      found.auth.expires_at = auth.expires_at;
+      found.auth.expires_at = expiresAt;
       return send(res, 200, found);
     }
     const addedId = `vcrd_${randomUUID().replaceAll('-', '')}`;
@@ -225,7 +227,7 @@ export async function startHttpFixture() {
       ? Object.fromEntries(Object.entries(body.metadata).filter(([, value]) => typeof value === 'string'))
       : {};
     const created = addCredential(addedId, auth.mcp_server_url, metadata, pathVault);
-    created.auth.expires_at = auth.expires_at;
+    created.auth.expires_at = expiresAt;
     deposited.set(addedId, auth.access_token);
     if (settings.create === 'conflict-after-create') return send(res, 409, { error: { message: refreshSecret } });
     if (settings.create === 'lost-after-create') return send(res, 502, { error: { message: refreshSecret } });

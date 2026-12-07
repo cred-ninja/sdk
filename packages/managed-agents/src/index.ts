@@ -226,6 +226,14 @@ async function uploadAuthorized(
   }
 }
 
+function matchesMcpExpiry(expiresAt: string | null | undefined, requestedExpiry: number): boolean {
+  // Date.parse drops fractional digits beyond milliseconds, which can hide an extension.
+  if (typeof expiresAt !== 'string' || /\.\d{3}0*[1-9]/.test(expiresAt)) return false;
+  const returnedExpiry = Date.parse(expiresAt);
+  const wholeSecondExpiry = Math.floor(requestedExpiry / 1000) * 1000;
+  return returnedExpiry === requestedExpiry || returnedExpiry === wholeSecondExpiry;
+}
+
 async function syncCredential(input: SyncOptions) {
   try {
     const { vault, store, workspaceId, vaultId } = input;
@@ -253,7 +261,7 @@ async function syncCredential(input: SyncOptions) {
         && remote.auth.networking?.type === 'limited' && Array.isArray(remote.auth.networking.allowed_hosts)
         && remote.auth.networking.allowed_hosts.length === 1
         && remote.auth.networking.allowed_hosts[0] === cloud.hostname
-      : remote.auth.type === 'mcp_oauth' && remote.auth.refresh == null && Date.parse(remote.auth.expires_at ?? '') === expiry;
+      : remote.auth.type === 'mcp_oauth' && remote.auth.refresh == null && matchesMcpExpiry(remote.auth.expires_at, expiry);
     return await store.withLock(location, async (current, save) => {
       if (await liveDeadline(Date.now()) === null) throw new ManagedAgentsError('authority_denied');
       let remote = await activeCredential(client, location);
