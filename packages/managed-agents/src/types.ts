@@ -31,7 +31,7 @@ export interface CredentialBinding {
   readonly id: string;
   readonly state: 'syncing' | 'active' | 'archive_pending' | 'archived';
   readonly credentialId?: string;
-  readonly cloud?: { readonly proxyUrl: string; readonly expectedSessionId: string };
+  readonly cloud?: { readonly proxyUrl: string; readonly expectedSessionId: string; readonly requireSessionCorrelation?: true };
   /** The current token and any unresolved writes that might have replaced it. Times are epoch milliseconds. */
   readonly possibleUploads: readonly { authorizedAt: number; expiresAt: number }[];
 }
@@ -91,6 +91,7 @@ export interface BCloudAuthority extends CredentialAuthority {
   readonly provider: 'notion';
   readonly delegationId: string;
   readonly expectedSessionId: string;
+  readonly requireSessionCorrelation?: true;
 }
 
 /** The trusted in-process issuer exposed by the opted-in Cred server. */
@@ -107,6 +108,10 @@ export interface BCloudTarget {
   readonly expectedSessionId: string;
   readonly issuer: BCloudIssuer;
 }
+
+export type InitialBCloudTarget = Omit<BCloudTarget, 'expectedSessionId' | 'issuer'> & {
+  readonly issuer: BCloudIssuer & { mintInert(): Promise<{ accessToken: string; expiresAt: number }> };
+};
 
 export interface VaultOptions {
   readonly anthropic: Anthropic;

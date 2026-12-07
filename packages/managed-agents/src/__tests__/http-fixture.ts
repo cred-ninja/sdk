@@ -21,8 +21,8 @@ type EnvironmentCredential = BetaManagedAgentsCredential & {
   auth: Extract<BetaManagedAgentsCredential['auth'], { type: 'environment_variable' }>;
 };
 
-function send(res: ServerResponse, status: number, body: unknown) {
-  res.writeHead(status, { 'content-type': 'application/json' });
+function send(res: ServerResponse, status: number, body: unknown, headers?: Record<string, string>) {
+  res.writeHead(status, { 'content-type': 'application/json', ...headers });
   res.end(JSON.stringify(body));
 }
 
@@ -49,7 +49,8 @@ export async function startHttpFixture() {
   const credentials = new Map<string, Credential>();
   const cloudCredentials = new Map<string, EnvironmentCredential>();
   const deposited = new Map<string, string>();
-  const writes: Array<{ operation: 'create' | 'update' | 'archive' | 'session'; id: string; body: JsonObject }> = [];
+  const writes: Array<{ operation: 'create' | 'update' | 'archive' | 'session' | 'event' | 'archive-session' | 'delete-session';
+    id: string; body: JsonObject }> = [];
   const logs: unknown[] = [];
   const requests: string[] = [];
   const settings = {
@@ -59,6 +60,8 @@ export async function startHttpFixture() {
     mcpExpiryResponse: (expiresAt: string) => expiresAt,
     ignoreCloudPolicy: false,
     cloudCollisionOnCreate: false,
+    rejectCloudRotation: false,
+    onSession: undefined as ((body: JsonObject) => Promise<void>) | undefined,
     exerciseTimeOffset: 0,
     uploadBarrier: undefined as ReturnType<typeof barrier> | undefined,
     mintBarrier: undefined as ReturnType<typeof barrier> | undefined,
@@ -124,7 +127,20 @@ export async function startHttpFixture() {
       || req.headers['anthropic-workspace-id'] !== workspaceId) return send(res, 400, { error: 'missing_beta_or_workspace' });
     if (url.pathname === '/v1/sessions' && req.method === 'POST') {
       writes.push({ operation: 'session', id: 'sesn_Fixture', body });
+      await settings.onSession?.(body);
       return send(res, 200, { id: 'sesn_Fixture', metadata: { untrusted: refreshSecret } });
+    }
+    if (url.pathname === '/v1/sessions/sesn_Fixture/archive' && req.method === 'POST') {
+      writes.push({ operation: 'archive-session', id: 'sesn_Fixture', body });
+      return send(res, 200, { id: 'sesn_Fixture', archived_at: new Date().toISOString() });
+    }
+    if (url.pathname === '/v1/sessions/sesn_Fixture' && req.method === 'DELETE') {
+      writes.push({ operation: 'delete-session', id: 'sesn_Fixture', body });
+      return send(res, 200, { id: 'sesn_Fixture', type: 'session_deleted' });
+    }
+    if (url.pathname === '/v1/sessions/sesn_Fixture/events' && req.method === 'POST') {
+      writes.push({ operation: 'event', id: 'sesn_Fixture', body });
+      return send(res, 200, {});
     }
 
     const path = /^\/v1\/vaults\/([^/]+)\/credentials(?:\/([^/]+)(\/archive)?)?$/.exec(url.pathname);
@@ -172,13 +188,14 @@ export async function startHttpFixture() {
         const found = cloudCredentials.get(id);
         if (!found || found.archived_at !== null || found.vault_id !== pathVault || 'secret_name' in auth) return send(res, 404, {});
         deposited.set(id, auth.secret_value);
+        if (settings.rejectCloudRotation) return send(res, 502, { error: 'fixture_lost_reply' });
         if (!settings.ignoreCloudPolicy) {
           found.auth.networking = networking;
           found.auth.injection_location = {
             header: header ?? found.auth.injection_location.header, body: injectBody ?? found.auth.injection_location.body,
           };
         }
-        return send(res, 200, found);
+        return send(res, 200, found, { 'request-id': 'req_FixtureRotation' });
       }
       const addedId = `vcrd_${randomUUID().replaceAll('-', '')}`;
       writes.push({ operation: 'create', id: addedId, body });
