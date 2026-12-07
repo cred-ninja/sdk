@@ -1,6 +1,6 @@
-import type { CredentialCreateParams, CredentialUpdateParams } from '@anthropic-ai/sdk/resources/beta/vaults/credentials';
+import type { BetaManagedAgentsCredential, CredentialCreateParams, CredentialUpdateParams } from '@anthropic-ai/sdk/resources/beta/vaults/credentials';
 import { exactScopes } from './authority.js';
-import { ManagedAgentsError, type BCloudAuthority, type BCloudTarget, type CredentialAuthority } from './types.js';
+import { ManagedAgentsError, type BCloudAuthority, type BCloudTarget, type CredentialAuthority, type InitialBCloudTarget } from './types.js';
 
 const cloudPath = '/exercise/managed-agents-cloud';
 
@@ -11,14 +11,22 @@ function parseProxyUrl(value: string) {
   return url;
 }
 
+export function cloudDestination({ issuer, secretName }: Pick<InitialBCloudTarget, 'secretName'> & { issuer: BCloudTarget['issuer'] }) {
+  const url = parseProxyUrl(issuer.proxyUrl);
+  if (!url || !/^[A-Z_][A-Z0-9_]{0,127}$/.test(secretName)) throw new ManagedAgentsError('invalid_configuration');
+  return { proxyUrl: url.href, hostname: url.hostname };
+}
+
 export function cloudContext(authority: CredentialAuthority, target: BCloudTarget) {
   const { delegationId, provider } = authority;
-  const { issuer, expectedSessionId, secretName } = target;
-  const url = parseProxyUrl(issuer.proxyUrl);
-  if (!url || !/^[A-Z_][A-Z0-9_]{0,127}$/.test(secretName) || !/^sesn_[A-Za-z0-9]{1,128}$/.test(expectedSessionId)
+  const { expectedSessionId } = target;
+  if (!validSessionId(expectedSessionId)
     || !delegationId || provider !== 'notion') throw new ManagedAgentsError('invalid_configuration');
-  return { request: { ...authority, provider, delegationId, expectedSessionId } satisfies BCloudAuthority,
-    proxyUrl: url.href, hostname: url.hostname };
+  return { request: { ...authority, provider, delegationId, expectedSessionId } satisfies BCloudAuthority, ...cloudDestination(target) };
+}
+
+export function validSessionId(value: unknown): value is string {
+  return typeof value === 'string' && /^sesn_[A-Za-z0-9]{1,128}$/.test(value);
 }
 
 export async function mintCloudToken(target: BCloudTarget, request: BCloudAuthority & { expiresBy: number }) {
@@ -29,7 +37,7 @@ export async function mintCloudToken(target: BCloudTarget, request: BCloudAuthor
     throw new ManagedAgentsError('issuer_denied');
   }
   if (!result || typeof result !== 'object' || !('accessToken' in result)
-    || typeof result.accessToken !== 'string' || !/^cred_mac_[A-Za-z0-9_.-]+$/.test(result.accessToken)
+    || typeof result.accessToken !== 'string' || !/^cred_mac_(?!pre_)[A-Za-z0-9_.-]+$/.test(result.accessToken)
     || !('expiresAt' in result) || typeof result.expiresAt !== 'number' || !Number.isSafeInteger(result.expiresAt)
     || result.expiresAt <= Date.now() || result.expiresAt > request.expiresBy
     || !('subject' in result) || result.subject !== request.subject
@@ -38,10 +46,18 @@ export async function mintCloudToken(target: BCloudTarget, request: BCloudAuthor
     || !('permissionId' in result) || result.permissionId !== request.permissionId
     || !('delegationId' in result) || result.delegationId !== request.delegationId
     || !('expectedSessionId' in result) || result.expectedSessionId !== request.expectedSessionId
+    || ('requireSessionCorrelation' in result ? result.requireSessionCorrelation : undefined) !== request.requireSessionCorrelation
     || !('scopes' in result) || !Array.isArray(result.scopes) || !exactScopes(result.scopes, request.scopes)) {
     throw new ManagedAgentsError('issuer_authority_mismatch');
   }
   return { access_token: result.accessToken, expiresAt: result.expiresAt };
+}
+
+export function matchesCloudPolicy({ auth }: BetaManagedAgentsCredential, hostname: string): boolean {
+  return auth.type === 'environment_variable'
+    && auth.injection_location?.header === true && auth.injection_location.body === false
+    && auth.networking?.type === 'limited' && Array.isArray(auth.networking.allowed_hosts)
+    && auth.networking.allowed_hosts.length === 1 && auth.networking.allowed_hosts[0] === hostname;
 }
 
 export function cloudCredentialAuth(secretName: string, hostname: string, secretValue: string) {
@@ -70,7 +86,7 @@ export function createManagedAgentsCloudClient(options: {
   const { placeholder, sessionId, fetch: fetcher = fetch } = options;
   const url = parseProxyUrl(options.proxyUrl);
   if (!url || typeof placeholder !== 'string' || !/^[\x21-\x7e]{1,8192}$/.test(placeholder)
-    || (sessionId !== undefined && !/^sesn_[A-Za-z0-9]{1,128}$/.test(sessionId))) {
+    || (sessionId !== undefined && !validSessionId(sessionId))) {
     throw new ManagedAgentsError('invalid_configuration');
   }
   const endpoint = url.href;

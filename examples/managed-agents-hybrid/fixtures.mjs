@@ -100,7 +100,7 @@ export function fixtureBindings() {
   };
 }
 
-export async function startAnthropic(cleanup, { onCredential, onSession, onEvent }) {
+export async function startAnthropic(cleanup, { onCredential, onRotation, onSession, onEvent }) {
   const credentialPath = `/v1/vaults/${vaultId}/credentials`;
   const sessionId = 'sesn_FixtureAssigned';
   let credential;
@@ -114,6 +114,13 @@ export async function startAnthropic(cleanup, { onCredential, onSession, onEvent
       return json(response, 200, { data: credential ? [credential] : [], next_page: null });
     }
     if (request.method === 'GET' && credential && path === `${credentialPath}/${credential.id}`) {
+      return json(response, 200, credential);
+    }
+    if (credential && path === `${credentialPath}/${credential.id}` && onRotation) {
+      check(sessionCreated && !Object.hasOwn(body.auth, 'secret_name'), 'Rotation must keep the create-time variable name');
+      const auth = onRotation(body);
+      credential.auth = { ...credential.auth, ...auth };
+      response.setHeader('request-id', 'req_FixtureRotation');
       return json(response, 200, credential);
     }
     check(request.method === 'POST', 'Unexpected Anthropic fixture method');
@@ -131,7 +138,7 @@ export async function startAnthropic(cleanup, { onCredential, onSession, onEvent
     if (path === '/v1/sessions') {
       check(!sessionCreated && body.agent === agent && body.environment_id === environment
         && body.vault_ids?.length === 1 && body.vault_ids[0] === vaultId, 'Unexpected session or vault attachment');
-      onSession(body);
+      await onSession(body);
       sessionCreated = true;
       return json(response, 200, { id: sessionId });
     }

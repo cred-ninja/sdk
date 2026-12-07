@@ -4,9 +4,10 @@ import type { SessionCreateParams, BetaManagedAgentsSession } from '@anthropic-a
 import type { BetaManagedAgentsCredential } from '@anthropic-ai/sdk/resources/beta/vaults/credentials';
 import type { AuditEvent, CredVault, RevocationObserver } from '@credninja/vault';
 import { authorityDeadline, authorize, exactScopes, mintToken, validateTarget } from './authority.js';
-import { cloudContext, cloudCredentialAuth, mintCloudToken } from './cloud.js';
+import { cloudContext, cloudCredentialAuth, cloudDestination, matchesCloudPolicy, mintCloudToken, validSessionId } from './cloud.js';
 import { credentialLocationKey, ManagedAgentsError } from './types.js';
-import type { A1Target, BCloudTarget, CredentialAuthority, CredentialBinding, CredentialLocation, RevocationOptions, SyncOptions, VaultOptions } from './types.js';
+import type { A1Target, BCloudTarget, CredentialAuthority, CredentialBinding, CredentialLocation, InitialBCloudTarget,
+  RevocationOptions, SyncOptions, VaultOptions } from './types.js';
 
 export * from './types.js';
 export { createManagedAgentsCloudClient, type CloudExerciseResult } from './cloud.js';
@@ -106,7 +107,7 @@ function recordAudit(
   return id;
 }
 
-function authorityOf(input: Omit<SyncOptions, keyof VaultOptions>): CredentialAuthority {
+function authorityOf(input: Omit<SyncOptions, keyof VaultOptions | 'target'> & { target: Pick<A1Target, 'provider'> }): CredentialAuthority {
   return {
     permissionId: input.permissionId,
     delegationId: input.delegationId,
@@ -256,11 +257,7 @@ async function syncCredential(input: SyncOptions) {
       isOwned(remote, binding) && (remote.auth.type === 'environment_variable'
         || (remote.auth.type === 'mcp_oauth' && remote.auth.refresh == null));
     const matchesPolicy = (remote: BetaManagedAgentsCredential, expiry: number) => cloud
-      ? remote.auth.type === 'environment_variable'
-        && remote.auth.injection_location?.header === true && remote.auth.injection_location.body === false
-        && remote.auth.networking?.type === 'limited' && Array.isArray(remote.auth.networking.allowed_hosts)
-        && remote.auth.networking.allowed_hosts.length === 1
-        && remote.auth.networking.allowed_hosts[0] === cloud.hostname
+      ? matchesCloudPolicy(remote, cloud.hostname)
       : remote.auth.type === 'mcp_oauth' && remote.auth.refresh == null && matchesMcpExpiry(remote.auth.expires_at, expiry);
     return await store.withLock(location, async (current, save) => {
       if (await liveDeadline(Date.now()) === null) throw new ManagedAgentsError('authority_denied');
@@ -277,6 +274,10 @@ async function syncCredential(input: SyncOptions) {
           || current.cloud?.proxyUrl !== cloud?.proxyUrl || current.cloud?.expectedSessionId !== cloud?.request.expectedSessionId))) {
         throw new ManagedAgentsError('binding_conflict');
       }
+      if (current?.cloud?.requireSessionCorrelation && (current.state === 'archived' || !remote)) {
+        // A replacement credential would miss the existing sandbox's create-time vault attachment.
+        throw new ManagedAgentsError('binding_conflict');
+      }
       let binding: CredentialBinding = current && current.state !== 'archived' && (!current.credentialId || remote)
         ? current
         : { id: randomUUID(), location, authority, state: 'syncing', possibleUploads: [],
@@ -288,7 +289,8 @@ async function syncCredential(input: SyncOptions) {
       recordAudit(vault, binding, 'pending');
       const key = credentialLocationKey(location);
       const token = target.kind === 'b-cloud'
-        ? await mintCloudToken(target, { ...cloudContext(authority, target).request, expiresBy })
+        ? await mintCloudToken(target, { ...cloudContext(authority, target).request, expiresBy,
+          ...(binding.cloud?.requireSessionCorrelation && { requireSessionCorrelation: true }) })
         : await mintToken(target, { ...authority, resource: key, expiresBy });
       const expiresAt = new Date(token.expiresAt).toISOString();
       const mcpAuth = { type: 'mcp_oauth' as const, access_token: token.access_token, expires_at: expiresAt };
@@ -370,6 +372,136 @@ export async function syncToAnthropicVault(input: SyncOptions): Promise<{
 }> {
   const { result } = await syncCredential(input);
   return result;
+}
+
+export type CloudSessionOptions = VaultOptions & Omit<SyncOptions, keyof VaultOptions | 'target' | 'delegationId'> & {
+  readonly delegationId: string;
+  readonly target: InitialBCloudTarget;
+  readonly session: Omit<SessionCreateParams, 'initial_events' | 'vault_ids' | 'workspace_id'>;
+  /** Receives the known idle session ID when best-effort deletion fails. */
+  readonly onIdleSessionDeleteFailure?: (sessionId: string) => void | Promise<void>;
+};
+
+async function anthropicCall<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch {
+    throw new ManagedAgentsError('anthropic_unavailable');
+  }
+}
+
+/** Create the credential before the idle session. Return only after rotating to the bound bearer. */
+export async function createCloudSessionWithCred(input: CloudSessionOptions): Promise<{
+  id: string;
+  credentialId: string;
+  key: string;
+  expiresAt: string;
+  auditEventId: string;
+  rotation: { requestId: string | null; completedAt: string };
+}> {
+  try {
+    const { workspaceId, vaultId, store, vault } = input;
+    const target = { ...input.target };
+    const authority = authorityOf(input);
+    const sessionInput = { ...input.session };
+    if (!/^wrkspc_[A-Za-z0-9]+$/.test(workspaceId) || !/^vlt_[A-Za-z0-9]+$/.test(vaultId)
+      || target.kind !== 'b-cloud' || authority.provider !== 'notion' || !authority.delegationId
+      || ('initial_events' in sessionInput && sessionInput.initial_events !== undefined)) {
+      throw new ManagedAgentsError('invalid_configuration');
+    }
+    const { proxyUrl, hostname } = cloudDestination(target);
+    const location = { kind: 'b-cloud', workspaceId, vaultId, secretName: target.secretName } satisfies CredentialLocation;
+    const client = quietClient(input.anthropic);
+    const credentials = client.beta.vaults.credentials;
+    const workspace = { workspace_id: workspaceId };
+
+    return await store.withLock(location, async (current, save) => {
+      if ((current && current.state !== 'archived') || await activeCredential(client, location)) {
+        throw new ManagedAgentsError('binding_conflict');
+      }
+      const startedAt = Date.now();
+      const inert = await target.issuer.mintInert().catch(() => { throw new ManagedAgentsError('issuer_denied'); });
+      if (!/^cred_mac_pre_[A-Za-z0-9_.-]{1,8179}$/.test(inert.accessToken)
+        || !Number.isSafeInteger(inert.expiresAt) || inert.expiresAt > Date.now() + 1000) {
+        throw new ManagedAgentsError('issuer_authority_mismatch');
+      }
+      let binding: CredentialBinding = {
+        id: randomUUID(), location, authority, state: 'syncing',
+        possibleUploads: [{ authorizedAt: startedAt, expiresAt: inert.expiresAt }],
+      };
+      recordAudit(vault, binding, 'pending');
+      await save(binding);
+      let sessionId: string | undefined;
+      try {
+        const created = await anthropicCall(() => credentials.create(vaultId, {
+          ...workspace, auth: cloudCredentialAuth(target.secretName, hostname, inert.accessToken).create,
+          metadata: { [cloudCorrelationKey]: binding.id },
+        }));
+        if (!isOwned(created, binding) || created.archived_at !== null || !matchesCloudPolicy(created, hostname)) {
+          throw new ManagedAgentsError('anthropic_unavailable');
+        }
+        binding = { ...binding, credentialId: created.id };
+        await save(binding);
+
+        const session = await anthropicCall(() => client.beta.sessions.create({
+          ...sessionInput, ...workspace, vault_ids: [vaultId],
+          metadata: { ...sessionInput.metadata, [cloudCorrelationKey]: binding.id },
+        }));
+        if (!validSessionId(session.id)) throw new ManagedAgentsError('anthropic_unavailable');
+        sessionId = session.id;
+        const boundTarget = { ...target, expectedSessionId: sessionId };
+        const request = { ...cloudContext(authority, boundTarget).request, requireSessionCorrelation: true } as const;
+        const authorizedAt = Date.now();
+        const expiresBy = await target.issuer.authorityDeadline(request, authorizedAt);
+        if (expiresBy === null) throw new ManagedAgentsError('authority_denied');
+        const token = await mintCloudToken(boundTarget, { ...request, expiresBy });
+        const upload = { authorizedAt, expiresAt: token.expiresAt };
+        binding = { ...binding, cloud: { proxyUrl, expectedSessionId: sessionId, requireSessionCorrelation: true },
+          possibleUploads: [upload] };
+        await save(binding);
+        if (!await uploadAuthorized(vault, binding, boundTarget, upload)) throw new ManagedAgentsError('sync_revoked');
+
+        const rotated = await anthropicCall(() => credentials.update(created.id, {
+          ...workspace, vault_id: vaultId, auth: cloudCredentialAuth(target.secretName, hostname, token.access_token).update,
+        }).withResponse());
+        const completedAt = new Date().toISOString();
+        const requestId = rotated.response.headers.get('request-id');
+        if (!isOwned(rotated.data, binding) || rotated.data.archived_at !== null || !matchesCloudPolicy(rotated.data, hostname)) {
+          throw new ManagedAgentsError('anthropic_unavailable');
+        }
+        binding = { ...binding, state: 'active' };
+        await save(binding);
+        if (!await uploadAuthorized(vault, binding, boundTarget, upload)) throw new ManagedAgentsError('sync_revoked');
+        return {
+          id: sessionId, credentialId: created.id, key: target.secretName, expiresAt: new Date(token.expiresAt).toISOString(),
+          auditEventId: recordAudit(vault, binding, 'success'),
+          rotation: { completedAt, requestId: requestId && /^req_[A-Za-z0-9_-]{1,128}$/.test(requestId) ? requestId : null },
+        };
+      } catch (error) {
+        await archiveSafely(input, client, binding, save);
+        if (sessionId) {
+          try {
+            const archived = await client.beta.sessions.archive(sessionId, workspace);
+            if (archived.id !== sessionId || typeof archived.archived_at !== 'string') throw new Error();
+            await client.beta.sessions.delete(sessionId, workspace);
+          } catch (cleanupError) {
+            if (!(cleanupError instanceof Anthropic.NotFoundError)) {
+              try {
+                if (input.onIdleSessionDeleteFailure) await input.onIdleSessionDeleteFailure(sessionId);
+                else console.error('[managed-agents] Idle session cleanup failed', sessionId);
+              } catch {
+                console.error('[managed-agents] Idle session cleanup reporter failed', sessionId);
+              }
+            }
+          }
+        }
+        throw error;
+      }
+    });
+  } catch (error) {
+    if (error instanceof ManagedAgentsError) throw new ManagedAgentsError(error.code);
+    throw new ManagedAgentsError('storage_unavailable');
+  }
 }
 
 async function uploadsRemainAuthorized(

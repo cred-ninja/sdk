@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CredGuard, maxTtlPolicy, urlAllowlistPolicy } from '@credninja/guard';
-import { createManagedAgentsCloudClient, syncToAnthropicVault } from '@credninja/managed-agents';
+import { createCloudSessionWithCred, createManagedAgentsCloudClient } from '@credninja/managed-agents';
 import { Cred, CredError, generateAgentIdentity } from '@credninja/sdk';
 import { createServer, MANAGED_AGENTS_CLOUD_PATH, MANAGED_AGENTS_SESSION_HEADER } from '@credninja/server';
 import {
@@ -67,13 +67,16 @@ export function runPathB() {
     let server;
     let cloudBearer;
     let sessionId;
+    let inert;
     const exchanges = [];
     const proofs = [];
     const gateway = await listen(cleanup, (request, response) => {
       // Capture the actual exercise response before either client can project it.
       if (request.url === '/exercise' || request.url === MANAGED_AGENTS_CLOUD_PATH) {
         const isCloud = request.url === MANAGED_AGENTS_CLOUD_PATH;
-        if (isCloud) {
+        if (isCloud && inert && request.headers.authorization === `Bearer ${inert}`) {
+          check(!request.headers[MANAGED_AGENTS_SESSION_HEADER], 'The inert control runs before the session ID exists');
+        } else if (isCloud) {
           check(cloudBearer && request.headers.authorization === `Bearer ${cloudBearer}`
             && request.headers[MANAGED_AGENTS_SESSION_HEADER] === sessionId && !request.headers.dpop,
           'Cloud gateway did not receive the substituted bearer and session correlation');
@@ -165,24 +168,41 @@ export function runPathB() {
 
     const store = fixtureBindings();
     const anthropic = await startAnthropic(cleanup, {
-      onSession(body) {
-        check(order.length === 0 && !Object.hasOwn(body, 'initial_events'), 'B-cloud session must start idle before sync');
+      async onSession(body) {
+        check(order.at(-1) === 'inert credential written' && !Object.hasOwn(body, 'initial_events'),
+          'The vault credential must exist when B-cloud creates the idle session');
+        const reply = await fetch(`${gateway}${MANAGED_AGENTS_CLOUD_PATH}`, {
+          method: 'POST', headers: { Authorization: `Bearer ${inert}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ operation, admission_id: randomUUID() }),
+        });
+        check(reply.status === 401 && (await reply.json()).error === 'invalid_token' && providerCalls === 1,
+          'An inert bearer must be denied before provider egress');
         order.push('idle session created');
       },
       onCredential(body) {
         const auth = body.auth;
         const host = new URL(proxyOrigin).hostname;
-        check(sessionId && order.at(-1) === 'idle session created' && auth?.type === 'environment_variable'
-          && auth.secret_name === secretName && /^cred_mac_/.test(auth.secret_value)
+        check(order.length === 0 && auth?.type === 'environment_variable'
+          && auth.secret_name === secretName && /^cred_mac_pre_/.test(auth.secret_value)
           && auth.networking?.type === 'limited' && auth.networking.allowed_hosts?.length === 1
           && auth.networking.allowed_hosts[0] === host && auth.injection_location?.header === true
           && auth.injection_location.body === false, 'B-cloud credential must be host-limited and header-only');
         checkRedacted(body, [access, refresh, grant.token, placeholder, clientSecret, launcher, admin,
           passphrase, signingKey.toString('hex'), Buffer.from(identity.privateKey).toString('hex')]);
         const { secret_value, ...publicAuth } = auth;
-        cloudBearer = secret_value;
+        inert = secret_value;
         injection = publicAuth;
-        order.push('credential written');
+        order.push('inert credential written');
+        return publicAuth;
+      },
+      onRotation({ auth }) {
+        const { secret_value, ...publicAuth } = auth;
+        check(order.at(-1) === 'idle session created' && /^cred_mac_(?!pre_)/.test(secret_value)
+          && publicAuth.type === injection.type && JSON.stringify(publicAuth.networking) === JSON.stringify(injection.networking)
+          && JSON.stringify(publicAuth.injection_location) === JSON.stringify(injection.injection_location),
+        'Rotate the same credential value with its original egress policy');
+        cloudBearer = secret_value;
+        order.push('credential rotated');
         return publicAuth;
       },
       async onEvent(body) {
@@ -205,18 +225,15 @@ export function runPathB() {
       },
     });
 
-    // The session ID is assigned by the HTTP fixture, just as it would be by Anthropic.
-    const session = await anthropic.beta.sessions.create({
-      agent, environment_id: environment, workspace_id: workspaceId, vault_ids: [vaultId],
-    });
-    sessionId = session.id;
-    const sync = await syncToAnthropicVault({
+    const sync = await createCloudSessionWithCred({
       anthropic, workspaceId, vaultId, store, vault, permissionId: permission.id, delegationId: grant.delegationId,
       agentId: identity.did, subject, scopes,
-      target: { kind: 'b-cloud', provider, secretName, expectedSessionId: sessionId, issuer },
+      target: { kind: 'b-cloud', provider, secretName, issuer },
+      session: { agent, environment_id: environment },
     });
-    check(order.at(-1) === 'credential written' && sync.key === secretName && Date.parse(sync.expiresAt) > Date.now(),
-      'B-cloud sync did not return the active credential');
+    sessionId = sync.id;
+    check(order.at(-1) === 'credential rotated' && sync.key === secretName && Date.parse(sync.expiresAt) > Date.now()
+      && sync.rotation.requestId === 'req_FixtureRotation', 'B-cloud did not return a rotation receipt');
     order.push('sync verified');
     await anthropic.beta.sessions.events.send(sessionId, {
       workspace_id: workspaceId,
@@ -225,12 +242,13 @@ export function runPathB() {
 
     const { events, entries } = verifyAudit(vault);
     check(events.some((event) => event.id === sync.auditEventId && event.outcome === 'success'), 'Missing B-cloud sync audit receipt');
-    check(providerCalls === 2 && exchanges.map(({ status }) => status).join(',') === '200,401,200'
-      && order.join(',') === 'idle session created,credential written,sync verified,event accepted,placeholder substituted',
+    check(events.some((event) => event.outcome === 'denied' && event.metadata?.reason === 'pre_session'), 'Missing inert refusal audit');
+    check(providerCalls === 2 && exchanges.map(({ status }) => status).join(',') === '200,401,401,200'
+      && order.join(',') === 'inert credential written,idle session created,credential rotated,sync verified,event accepted,placeholder substituted',
     'Unexpected provider dispatch count or B-cloud session order');
     verifyReceipt(JSON.parse(exchanges[0].body), selfHosted.admission_id);
-    verifyReceipt(JSON.parse(exchanges[2].body), cloudResult.admission_id);
-    const [selfWire, , cloudWire] = exchanges;
+    verifyReceipt(JSON.parse(exchanges[3].body), cloudResult.admission_id);
+    const [selfWire, , , cloudWire] = exchanges;
     const output = [
       { flow: 'self-hosted B', auth: 'DPoP', denial: denied.code, upstreamCalls: 1,
         receipt: { state: selfHosted.state, providerStatus: selfHosted.provider_status, auditedStages: selfAudit } },
@@ -242,7 +260,7 @@ export function runPathB() {
     check(selfWire.headers['cache-control'] === 'no-store' && cloudWire.headers['cache-control'] === 'no-store',
       'Gateway exercise responses must be non-cacheable');
     checkRedacted({ output, events, sync, exchanges, selfHosted, cloudResult, binding: (await store.list(workspaceId).next()).value },
-      [access, refresh, cloudBearer, grant.token, placeholder, clientSecret, passphrase, launcher, admin, anthropicKey,
+      [access, refresh, inert, cloudBearer, grant.token, placeholder, clientSecret, passphrase, launcher, admin, anthropicKey,
         signingKey.toString('hex'), privateName, Buffer.from(identity.privateKey).toString('hex'),
         Buffer.from(wrongKey.privateKey).toString('hex'), ...proofs]);
     return output;

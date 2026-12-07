@@ -10,7 +10,7 @@ import { Cred, createDpopProof, generateAgentIdentity } from '@credninja/sdk';
 import { createServer, MANAGED_AGENTS_CLOUD_PATH, MANAGED_AGENTS_SESSION_HEADER } from '@credninja/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  createAnthropicRevocationAdapter, createManagedAgentsCloudClient, reconcileAnthropicVaultRevocations,
+  createAnthropicRevocationAdapter, createCloudSessionWithCred, createManagedAgentsCloudClient, reconcileAnthropicVaultRevocations,
   revokeFromAnthropicVault, syncToAnthropicVault, type BCloudAuthority, type BCloudTarget, type RevocationOptions, type SyncOptions,
 } from './index.js';
 import { bindings } from './__tests__/binding-store.js';
@@ -121,20 +121,105 @@ async function setup({ disabled = false, constraints, scopeOnly = false }: {
     active, base, vault, http, guard, grant, agent, authority, permission, managedAgentsCloud, options, providerCalls,
     setResponse(body: unknown) { providerBody = body; },
     async sync() { assert(input); return syncToAnthropicVault(input); },
+    async start() {
+      assert(managedAgentsCloud);
+      return createCloudSessionWithCred({
+        ...options, vault, vaultId, ...authority,
+        target: { kind: 'b-cloud', provider, secretName, issuer: managedAgentsCloud },
+        session: { agent: 'agent_Fixture', environment_id: 'env_Fixture' },
+      });
+    },
     async binding() {
       for await (const binding of store.list(workspaceId)) return binding;
       throw new Error('Missing fixture binding');
     },
     reopenStore() { return bindings(storeDirectory); },
-    async send(authorization: string, body = JSON.stringify(authBody()), path = MANAGED_AGENTS_CLOUD_PATH, headers?: Record<string, string>) {
+    async send(authorization: string, body = JSON.stringify(authBody()), path = MANAGED_AGENTS_CLOUD_PATH, headers?: HeadersInit) {
+      const sent = new Headers(headers);
+      sent.set('Authorization', authorization);
+      sent.set('Content-Type', 'application/json');
       return fetch(`${base}${path}`, {
-        method: 'POST', body, headers: { Authorization: authorization, 'Content-Type': 'application/json', ...headers },
+        method: 'POST', body, headers: sent,
       });
     },
   };
 }
 
 describe('Managed Agents B-cloud HTTP boundaries', () => {
+  it('creates an inert credential, attaches the vault at idle creation, and rotates that credential before the first event', async () => {
+    const f = await setup();
+    let inert: string | undefined;
+    const request = JSON.stringify(authBody());
+    const exact = { [MANAGED_AGENTS_SESSION_HEADER]: expectedSessionId };
+    f.http.settings.onSession = async (body) => {
+      const [write] = f.http.writes;
+      assert(write?.operation === 'create');
+      inert = f.http.cloudSecret(write.id);
+      assert(inert);
+      const [, payload] = inert.split('.');
+      const claims = JSON.parse(Buffer.from(payload, 'base64url').toString());
+      expect(claims).toMatchObject({ purpose: 'managed-agents-cloud-pre-session',
+        aud: `${proxyOrigin}${MANAGED_AGENTS_CLOUD_PATH}` });
+      expect(claims.exp - claims.iat).toBe(1);
+      expect(claims).not.toHaveProperty('expectedSessionId');
+      expect(claims).not.toHaveProperty('operation');
+      expect(body.initial_events).toBeUndefined();
+      expect(body.vault_ids).toEqual([vaultId]);
+      for (const [path, operationBody] of [[MANAGED_AGENTS_CLOUD_PATH, request], [MANAGED_AGENTS_CLOUD_PATH, '{'],
+        ['/exercise', request], ['/api/v1/use', request]]) {
+        const response = await f.send(`Bearer ${inert}`, operationBody, path, exact);
+        expect(response.status).toBe(401);
+        expect(await response.json()).toEqual({ error: 'invalid_token' });
+      }
+      expect(f.providerCalls).toHaveLength(0);
+      expect(f.vault.queryAuditEvents({ actorId: 'managed-agents-cloud', action: 'deny' })).toEqual([
+        expect.objectContaining({ outcome: 'denied', metadata: { authorization: 'managed-agents-cloud', reason: 'pre_session' } }),
+      ]);
+    };
+    const out = await f.start();
+    expect(out).toMatchObject({ id: expectedSessionId, key: secretName,
+      rotation: { requestId: 'req_FixtureRotation', completedAt: expect.any(String) } });
+    expect(Date.parse(out.rotation.completedAt)).toBeLessThanOrEqual(Date.parse(out.expiresAt));
+    await f.http.anthropic.beta.sessions.events.send(out.id, {
+      workspace_id: workspaceId, events: [{ type: 'user.message', content: [{ type: 'text', text: 'Look up the fixture bot.' }] }],
+    });
+    expect(f.http.writes.map(({ operation }) => operation)).toEqual(['create', 'session', 'update', 'event']);
+    expect(f.http.writes[0]).toMatchObject({ id: out.credentialId, body: { auth: { secret_name: secretName, secret_value: inert } } });
+    expect(f.http.writes[2]).toMatchObject({ id: out.credentialId, body: { auth: {
+      networking: { type: 'limited', allowed_hosts: ['cred-proxy.fixture.test'] }, injection_location: { header: true, body: false },
+    } } });
+    expect(f.http.writes[2]?.body.auth).not.toHaveProperty('secret_name');
+    expect(f.http.cloudCredentials.get(out.credentialId)?.auth.secret_name).toBe(secretName);
+    expect(await f.binding()).toMatchObject({ state: 'active', cloud: { expectedSessionId, requireSessionCorrelation: true } });
+    expect(JSON.stringify(out)).not.toContain(inert);
+
+    for (const credentialId of [out.credentialId, undefined]) {
+      const rotated = f.http.cloudSecret(credentialId ?? (await f.sync()).credentialId);
+      assert(rotated && rotated !== inert);
+      for (const headers of [undefined, { [MANAGED_AGENTS_SESSION_HEADER]: 'sesn_Different' },
+        { [MANAGED_AGENTS_SESSION_HEADER]: 'bad-id' },
+        [[MANAGED_AGENTS_SESSION_HEADER, expectedSessionId], [MANAGED_AGENTS_SESSION_HEADER, expectedSessionId]] satisfies HeadersInit]) {
+        expect((await f.send(`Bearer ${rotated}`, request, MANAGED_AGENTS_CLOUD_PATH, headers)).status).toBe(401);
+      }
+      expect((await f.send(`Bearer ${rotated}`, request, MANAGED_AGENTS_CLOUD_PATH, exact)).status).toBe(200);
+    }
+    expect(f.providerCalls).toHaveLength(1);
+  });
+
+  it('archives an ambiguously rotated credential and retires the idle session without a task event', async () => {
+    const f = await setup();
+    f.http.settings.rejectCloudRotation = true;
+    await expect(f.start()).rejects.toMatchObject({ code: 'anthropic_unavailable' });
+    expect(f.http.writes.map(({ operation }) => operation)).toEqual([
+      'create', 'session', 'update', 'archive', 'archive-session', 'delete-session',
+    ]);
+    const binding = await f.binding();
+    assert(binding.credentialId);
+    expect(binding.state).toBe('archived');
+    expect(f.http.cloudSecret(binding.credentialId)).toBeUndefined();
+    expect(f.providerCalls).toHaveLength(0);
+  });
+
   it('deposits only the scoped bearer, renews header-only injection, and reuses a durable admission', async () => {
     const f = await setup();
     const output = await f.sync();

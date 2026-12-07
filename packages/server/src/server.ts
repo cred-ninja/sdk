@@ -89,7 +89,7 @@ import { auditOriginAndRoute, createRefusalAggregator } from './audit-route.js';
 import { capabilitiesSubsumed, inheritCapabilityExpirations, isUntypedGitHubIssueList, matchedPageParam, matchingCapabilityDeadline, resolveOperationExercise, validateCapabilities, type GatewayOperation } from './capabilities.js';
 import { createGitHubIssueGateway, createNotionBotGateway } from './egress-gateway.js';
 import {
-  createManagedAgentsCloudTokens, isManagedAgentsCloudBearer, isManagedAgentsSessionId,
+  createManagedAgentsCloudTokens, isManagedAgentsCloudBearer, isManagedAgentsCloudInertBearer, isManagedAgentsSessionId,
   MANAGED_AGENTS_CLOUD_OPERATION, MANAGED_AGENTS_CLOUD_PATH, MANAGED_AGENTS_CLOUD_RESOURCE,
   MANAGED_AGENTS_CLOUD_TTL_SECONDS, MANAGED_AGENTS_SESSION_HEADER, type ManagedAgentsCloudAuthority,
 } from './managed-agents-cloud.js';
@@ -430,9 +430,15 @@ export function createServer(config: ServerConfig) {
   const capturesWorkloadBody = (req: { headers: Record<string, unknown> }) =>
     Boolean(config.externalIdentity) && req.headers['workload-identity-token'] !== undefined;
 
-  app.use((req, res, next) => {
+  app.use(async (req, res, next) => {
     res.setHeader(CRED_PROTOCOL_VERSION_HEADER, CRED_PROTOCOL_VERSION);
-    if (cloudTokens && isManagedAgentsCloudBearer(req.headers.authorization) && !isCloudExercise(req)) {
+    const authorization = req.headers.authorization;
+    if (cloudTokens && authorization && isManagedAgentsCloudInertBearer(authorization)) {
+      const authentic = await cloudTokens.isAuthenticInert(authorization);
+      refuseManagedAgentsCloud(res, authentic ? 'pre_session' : 'invalid_bearer', 401, { error: 'invalid_token' });
+      return;
+    }
+    if (cloudTokens && isManagedAgentsCloudBearer(authorization) && !isCloudExercise(req)) {
       refuseManagedAgentsCloud(res, 'wrong_route', 401, { error: 'invalid_token' });
       return;
     }
@@ -2162,7 +2168,7 @@ export function createServer(config: ServerConfig) {
 
   function refuseManagedAgentsCloud(
     res: Response,
-    reason: 'invalid_bearer' | 'session_mismatch' | 'backing_authority_unavailable' | 'operation_not_enrolled' | 'wrong_route',
+    reason: 'invalid_bearer' | 'pre_session' | 'session_mismatch' | 'backing_authority_unavailable' | 'operation_not_enrolled' | 'wrong_route',
     status: 400 | 401 | 403 | 503,
     body: { error: string; message?: string },
   ): void {
@@ -6120,6 +6126,7 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
 
   const managedAgentsCloud = cloudTokens && {
     proxyUrl: cloudTokens.proxyUrl,
+    mintInert: () => cloudTokens.mintInert(crypto.randomUUID()),
     async authorityDeadline(input: ManagedAgentsCloudAuthority, issuedAt: number): Promise<number | null> {
       try {
         return (await cloudLifecycleAuthority(input, issuedAt))?.deadline ?? null;
@@ -6129,8 +6136,9 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
     },
     async mint(input: ManagedAgentsCloudAuthority & { expiresBy: number }) {
       try {
-        const { permissionId, delegationId, agentId, subject, provider, expectedSessionId } = input;
-        const authority = { permissionId, delegationId, agentId, subject, provider, expectedSessionId, scopes: [...input.scopes] };
+        const { permissionId, delegationId, agentId, subject, provider, expectedSessionId, requireSessionCorrelation } = input;
+        const authority = { permissionId, delegationId, agentId, subject, provider, expectedSessionId, scopes: [...input.scopes],
+          ...(requireSessionCorrelation && { requireSessionCorrelation }) };
         const issuedAt = Math.floor(Date.now() / 1000);
         const current = await cloudLifecycleAuthority(authority, issuedAt * 1000);
         if (!current || !Number.isSafeInteger(input.expiresBy)) throw new Error();
@@ -7042,7 +7050,8 @@ for (const button of document.querySelectorAll('[data-revoke-provider]')) {
       res.set('Cache-Control', 'no-store');
       const cloud = isCloudExercise(req) && await cloudTokens.verify(req.headers.authorization);
       const session = req.headers[MANAGED_AGENTS_SESSION_HEADER];
-      if (!cloud || (session !== undefined && session !== cloud.authority.expectedSessionId)) {
+      if (!cloud || ((session !== undefined || cloud.authority.requireSessionCorrelation)
+        && session !== cloud.authority.expectedSessionId)) {
         refuseManagedAgentsCloud(res, cloud ? 'session_mismatch' : 'invalid_bearer', 401, { error: 'invalid_token' });
         return;
       }
