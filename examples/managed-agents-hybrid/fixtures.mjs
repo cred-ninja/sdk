@@ -116,6 +116,8 @@ export async function startAnthropic(cleanup, { onCredential, onRotation, onSess
     if (request.method === 'GET' && credential && path === `${credentialPath}/${credential.id}`) {
       return json(response, 200, credential);
     }
+    check(request.method === 'POST', 'Unexpected Anthropic fixture method');
+    const body = JSON.parse(await requestBody(request));
     if (credential && path === `${credentialPath}/${credential.id}` && onRotation) {
       check(sessionCreated && !Object.hasOwn(body.auth, 'secret_name'), 'Rotation must keep the create-time variable name');
       const auth = onRotation(body);
@@ -123,8 +125,6 @@ export async function startAnthropic(cleanup, { onCredential, onRotation, onSess
       response.setHeader('request-id', 'req_FixtureRotation');
       return json(response, 200, credential);
     }
-    check(request.method === 'POST', 'Unexpected Anthropic fixture method');
-    const body = JSON.parse(await requestBody(request));
     if (path === credentialPath) {
       check(!credential, 'Unexpected second credential write');
       const auth = onCredential(body);

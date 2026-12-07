@@ -430,12 +430,18 @@ export function createServer(config: ServerConfig) {
   const capturesWorkloadBody = (req: { headers: Record<string, unknown> }) =>
     Boolean(config.externalIdentity) && req.headers['workload-identity-token'] !== undefined;
 
-  app.use(async (req, res, next) => {
+  const inertRefusal = express.Router();
+  if (cloudTokens) {
+    inertRefusal.use(rateLimit(rateLimitOptions(120)), async (req, res) => {
+      const authentic = await cloudTokens.isAuthenticInert(req.headers.authorization ?? '');
+      refuseManagedAgentsCloud(res, authentic ? 'pre_session' : 'invalid_bearer', 401, { error: 'invalid_token' });
+    });
+  }
+  app.use((req, res, next) => {
     res.setHeader(CRED_PROTOCOL_VERSION_HEADER, CRED_PROTOCOL_VERSION);
     const authorization = req.headers.authorization;
     if (cloudTokens && authorization && isManagedAgentsCloudInertBearer(authorization)) {
-      const authentic = await cloudTokens.isAuthenticInert(authorization);
-      refuseManagedAgentsCloud(res, authentic ? 'pre_session' : 'invalid_bearer', 401, { error: 'invalid_token' });
+      inertRefusal(req, res, next);
       return;
     }
     if (cloudTokens && isManagedAgentsCloudBearer(authorization) && !isCloudExercise(req)) {
