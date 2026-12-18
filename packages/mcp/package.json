@@ -55,9 +55,9 @@
   },
   "devDependencies": {
     "typescript": "^6.0.3",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "fast-check": "^4.11.0",
-    "tsx": "^4.7.0",
+    "tsx": "^4.23.16",
     "vitest": "^5.1.2"
   },
   "repository": {
