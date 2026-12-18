@@ -2,6 +2,7 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "module": "CommonJS",
+    "ignoreDeprecations": "6.0",
     "moduleResolution": "node",
     "outDir": "./dist/cjs",
     "declaration": false,
