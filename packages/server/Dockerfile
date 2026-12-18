@@ -6,7 +6,7 @@
 # Build context must be the repo root (so workspace deps resolve):
 #   docker build -f packages/server/Dockerfile -t cred-server .
 
-FROM node:26-alpine AS builder
+FROM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS builder
 
 WORKDIR /build
 
@@ -47,7 +47,7 @@ RUN npm run build --workspace=packages/protocol && \
 
 # ── Production image ─────────────────────────────────────────────────────────
 
-FROM node:26-alpine
+FROM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 
 WORKDIR /app
 
