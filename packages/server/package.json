@@ -48,18 +48,18 @@
     "@types/express": "^5.0.5",
     "better-sqlite3": "^13.2.0",
     "express": "^5.2.1",
-    "express-rate-limit": "^8.7.5",
+    "express-rate-limit": "^8.7.6",
     "jose": "^6.3.1"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "fast-check": "^4.11.0",
     "typescript": "^6.0.3",
-    "tsx": "^4.7.0",
+    "tsx": "^4.23.16",
     "vitest": "^5.1.2",
     "supertest": "^7.3.2",
     "@types/supertest": "^7.2.1",
-    "jsdom": "^31.0.1"
+    "jsdom": "^31.3.0"
   },
   "repository": {
     "type": "git",
